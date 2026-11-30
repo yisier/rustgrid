@@ -101,7 +101,7 @@ struct TreeTable {
 }
 
 /// Split a schema-qualified object name (`dbo.users`) into `(schema, object)`.
-fn split_schema(name: &str) -> Option<(String, &str)> {
+pub(super) fn split_schema(name: &str) -> Option<(String, &str)> {
     name.split_once('.')
         .filter(|(schema, object)| !schema.is_empty() && !object.is_empty())
         .map(|(schema, object)| (schema.to_string(), object))
@@ -733,6 +733,7 @@ impl TreePane {
             scroll: ScrollHandle::new(),
             selected: None,
             selected_table: None,
+            pending_reveal: None,
             rename_row: None,
             group_renaming: false,
             focus: cx.focus_handle(),
@@ -901,6 +902,52 @@ impl TreePane {
         if let Some(row) = self.row_bounds.borrow().get(id).copied() {
             ui::reveal_vertically(&self.scroll, row);
         }
+    }
+
+    /// Put the tree's cursor on `id` and scroll it into view. Used by the tree's locate action: the
+    /// row's path is expanded by `AppView` first, but the leaf itself may only appear once its
+    /// database finishes loading, so the reveal is retried on every render until the row is drawn.
+    pub(super) fn locate(
+        &mut self,
+        id: String,
+        table: Option<(usize, usize, String, bool)>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.selected = Some(id.clone());
+        self.selected_table = table;
+        self.pending_reveal = Some(id);
+        self.reveal_pending(cx);
+        cx.notify();
+    }
+
+    /// Scroll a located row into view once it is part of the drawn rows, then reveal it again after
+    /// this frame's prepaint publishes its bounds (a newly drawn row has none yet).
+    fn reveal_pending(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(id) = self.pending_reveal.clone() else {
+            return;
+        };
+        // Another selection (a click, a keyboard move, a tab switch) cancels the pending reveal.
+        if self.selected.as_deref() != Some(id.as_str()) {
+            self.pending_reveal = None;
+            return;
+        }
+        if !self.nav_rows.iter().any(|row| row.id == id) {
+            return;
+        }
+        self.pending_reveal = None;
+        self.reveal(&id);
+        let reveal_id = id;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(NAV_SETTLE).await;
+            let _ = this.update(cx, |tree, cx| {
+                // Another selection in the meantime cancels the scroll.
+                if tree.selected.as_deref() == Some(reveal_id.as_str()) {
+                    tree.reveal(&reveal_id);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Put the tree's cursor on a database row and scroll it into view. Used when a table/view tab
@@ -3192,6 +3239,9 @@ impl Render for TreePane {
             );
         }
         self.visible_ids = self.nav_rows.iter().map(|row| row.id.clone()).collect();
+        // A locate action retries here until its row is drawn (an object leaf appears only after
+        // its database's tables load), then scrolls it into view.
+        self.reveal_pending(cx);
         // Rows that are no longer drawn must not keep stale bounds.
         let drawn: BTreeSet<&str> = self.nav_rows.iter().map(|row| row.id.as_str()).collect();
         self.row_bounds

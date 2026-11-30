@@ -296,6 +296,10 @@ impl Render for SidebarHost {
             }
         });
 
+        // The search box's two tree actions: locate the active tab and collapse everything.
+        let locate_app = self.app.clone();
+        let collapse_app = self.app.clone();
+
         div()
             .id("sidebar-column")
             .flex()
@@ -321,7 +325,50 @@ impl Render for SidebarHost {
                         MouseButton::Right,
                         cx.listener(|_, _, _, cx| cx.stop_propagation()),
                     )
-                    .child(div().w_full().h(px(24.0)).child(search)),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .w_full()
+                            .h(px(24.0))
+                            .child(div().flex_1().min_w(px(0.0)).h_full().child(search))
+                            .child(
+                                ui::icon_button(
+                                    "sidebar-locate-active",
+                                    "icons/locate.svg",
+                                    theme.text_muted,
+                                    20.0,
+                                    20.0,
+                                    false,
+                                    theme,
+                                    move |_event, _window, cx| {
+                                        if let Some(app) = locate_app.upgrade() {
+                                            app.update(cx, |app, cx| app.locate_active_tab(cx));
+                                        }
+                                    },
+                                )
+                                .tooltip(ui::text_tooltip(t!("sidebar.locate_active").to_string())),
+                            )
+                            .child(
+                                ui::icon_button(
+                                    "sidebar-collapse-all",
+                                    "icons/collapse-all.svg",
+                                    theme.text_muted,
+                                    20.0,
+                                    20.0,
+                                    false,
+                                    theme,
+                                    move |_event, _window, cx| {
+                                        if let Some(app) = collapse_app.upgrade() {
+                                            app.update(cx, |app, cx| app.collapse_tree(cx));
+                                        }
+                                    },
+                                )
+                                .tooltip(ui::text_tooltip(t!("sidebar.collapse_all").to_string())),
+                            ),
+                    ),
             )
             .child(tree.cached(cached_style(|d| {
                 d.flex().flex_col().flex_1().min_h(px(0.0)).w_full()

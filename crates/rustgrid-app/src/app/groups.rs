@@ -164,6 +164,32 @@ pub(super) fn collapse_all(entries: &mut [GroupEntry]) {
     }
 }
 
+/// Whether `connection_id` sits anywhere below these entries.
+fn contains_connection(entries: &[GroupEntry], connection_id: &str) -> bool {
+    entries.iter().any(|entry| match entry {
+        GroupEntry::Connection(id) => id == connection_id,
+        GroupEntry::Group(group) => contains_connection(&group.children, connection_id),
+    })
+}
+
+/// Open every group on the way to `connection_id` (its whole ancestor chain, recursively), so a row
+/// located inside a collapsed group is actually drawn. Returns whether any group changed.
+pub(super) fn expand_path_to_connection(entries: &mut [GroupEntry], connection_id: &str) -> bool {
+    for entry in entries.iter_mut() {
+        let GroupEntry::Group(group) = entry else {
+            continue;
+        };
+        if !contains_connection(&group.children, connection_id) {
+            continue;
+        }
+        let mut changed = !group.expanded;
+        group.expanded = true;
+        changed |= expand_path_to_connection(&mut group.children, connection_id);
+        return changed;
+    }
+    false
+}
+
 /// The next free group id (one past the largest in use).
 pub(super) fn next_group_id(entries: &[GroupEntry]) -> u64 {
     let mut ids = Vec::new();
@@ -864,6 +890,28 @@ mod tests {
         collapse_all(&mut layout);
         assert!(!find_group(&layout, 1).unwrap().expanded);
         assert!(!find_group(&layout, 2).unwrap().expanded);
+    }
+
+    #[test]
+    fn locating_a_connection_opens_only_the_groups_on_its_path() {
+        let mut layout = vec![
+            conn("a"),
+            group(
+                1,
+                "outer",
+                vec![conn("b"), group(2, "inner", vec![conn("c")])],
+            ),
+            group(3, "other", vec![conn("d")]),
+        ];
+        collapse_all(&mut layout);
+        assert!(expand_path_to_connection(&mut layout, "c"));
+        assert!(find_group(&layout, 1).unwrap().expanded);
+        assert!(find_group(&layout, 2).unwrap().expanded);
+        assert!(!find_group(&layout, 3).unwrap().expanded);
+        // Nothing left to open, so a second locate reports no change.
+        assert!(!expand_path_to_connection(&mut layout, "c"));
+        // A connection at the root has no group to open.
+        assert!(!expand_path_to_connection(&mut layout, "a"));
     }
 
     #[test]

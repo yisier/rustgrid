@@ -1770,6 +1770,9 @@ struct TreePane {
     /// The selected table row (`connection_index`, `database_index`, name, is_view), so F2 knows
     /// what to rename. `None` when the selection is a connection/database/category row.
     selected_table: Option<(usize, usize, String, bool)>,
+    /// A row the locate action asked to scroll to. The row may not be drawn yet (its database can
+    /// still be loading), so the reveal is retried on each render until the row exists.
+    pending_reveal: Option<String>,
     /// The in-place rename editor to draw in the matching row this frame, if it belongs here.
     rename_row: Option<RenameRow>,
     /// Whether a connection-group rename editor is open somewhere in this tree. Typing then

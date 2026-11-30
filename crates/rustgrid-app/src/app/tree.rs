@@ -1,4 +1,17 @@
+use super::objects::ObjectLeafKind;
 use super::*;
+
+/// Where the active tab sits in the connection tree, resolved by
+/// [`AppView::active_tab_target`] for the locate action.
+struct ActiveTabTarget {
+    connection_index: usize,
+    /// The database's name as the tab holds it; `None` when the tab has no database.
+    database: Option<String>,
+    /// The schema to open on the way to the leaf (schema-qualified engines).
+    schema: Option<String>,
+    /// The table/view/routine leaf to select; `None` when only the database/schema is located.
+    leaf: Option<(String, ObjectLeafKind)>,
+}
 
 impl AppView {
     pub(super) fn connection_arc(&self, index: usize) -> Option<Arc<dyn Connection>> {
@@ -1436,6 +1449,264 @@ impl AppView {
                 }
                 _ => None,
             })
+    }
+
+    /// Where the tab on screen sits in the connection tree ("定位到活动标签位置").
+    fn active_tab_target(&self, cx: &App) -> Option<ActiveTabTarget> {
+        if let Some(grid) = self.active_grid.and_then(|index| self.grids.get(index)) {
+            let grid = grid.read(cx);
+            let state = &grid.state;
+            let connection_index = self.connection_index_of(&state.connection)?;
+            // A SQL result and a key page have no SQL table leaf: they locate their database
+            // (a key list, messages or list page does the same).
+            let leaf =
+                (state.sql.is_none() && state.key_status.is_none() && !state.table.is_empty())
+                    .then(|| {
+                        let kind = if state.is_view {
+                            ObjectLeafKind::View
+                        } else {
+                            ObjectLeafKind::Table
+                        };
+                        (state.table.clone(), kind)
+                    });
+            return Some(ActiveTabTarget {
+                connection_index,
+                database: Some(state.database.clone()),
+                schema: leaf
+                    .as_ref()
+                    .and_then(|(name, _)| sidebar::split_schema(name))
+                    .map(|(schema, _)| schema),
+                leaf,
+            });
+        }
+        if let Some(design) = self.active_design.and_then(|index| self.designs.get(index)) {
+            let design = design.read(cx);
+            let connection_index = self.connection_index_of(&design.connection)?;
+            // A brand-new table has no row in the tree yet.
+            let leaf = (!design.is_new).then(|| {
+                let kind = if design.is_view {
+                    ObjectLeafKind::View
+                } else {
+                    ObjectLeafKind::Table
+                };
+                (design.table.clone(), kind)
+            });
+            return Some(ActiveTabTarget {
+                connection_index,
+                database: Some(design.database.clone()),
+                schema: leaf
+                    .as_ref()
+                    .and_then(|(name, _)| sidebar::split_schema(name))
+                    .map(|(schema, _)| schema),
+                leaf,
+            });
+        }
+        if let Some(tab) = self.active_query.and_then(|index| self.queries.get(index)) {
+            let connection_index = tab.connection_index?;
+            // A routine/view designer only locates the routine/view once it exists on the server;
+            // its tab is a query tab otherwise, which locates the tab's database.
+            let leaf = if let Some(routine) = &tab.routine {
+                routine
+                    .original_name
+                    .clone()
+                    .map(|name| (name, ObjectLeafKind::Routine))
+            } else if let Some(view) = &tab.view {
+                view.original_name
+                    .clone()
+                    .map(|name| (name, ObjectLeafKind::View))
+            } else {
+                None
+            };
+            return Some(ActiveTabTarget {
+                connection_index,
+                database: tab.database.clone(),
+                schema: leaf
+                    .as_ref()
+                    .and_then(|(name, _)| sidebar::split_schema(name))
+                    .map(|(schema, _)| schema)
+                    .or_else(|| tab.schema.clone()),
+                leaf,
+            });
+        }
+        // A list page (Tables/Views/Functions/Queries/Backups) locates the scope the object list
+        // is showing.
+        if let Some(pane) = self.object_pane.as_ref() {
+            let pane = pane.read(cx);
+            return Some(ActiveTabTarget {
+                connection_index: pane.connection_index,
+                database: self.database_name(pane.connection_index, pane.database_index),
+                schema: pane.schema.clone(),
+                leaf: None,
+            });
+        }
+        None
+    }
+
+    /// Scroll the connection tree to the active tab's node and put its cursor on it (Navicat's
+    /// locate action): expand the groups/connection/database/schema/category path as needed, because
+    /// a located row has to be drawn to be scrolled to.
+    pub(super) fn locate_active_tab(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(target) = self.active_tab_target(cx) else {
+            return;
+        };
+        // A filter overrides the tree — it hides what does not match and opens only the branches
+        // on the way to a hit — so locating shows the real tree again.
+        if !self.tree_search.trim().is_empty() {
+            self.clear_tree_search(cx);
+        }
+        let connection_index = target.connection_index;
+        let supports_schemas = self.driver_supports(connection_index, DriverCapability::Schemas);
+
+        // An open group hides its connections until it is expanded.
+        if let Some(id) = self
+            .connections
+            .get(connection_index)
+            .map(|node| node.profile.id.clone())
+        {
+            groups::expand_path_to_connection(&mut self.tree_layout, &id);
+        }
+        if let Some(node) = self.connections.get_mut(connection_index) {
+            node.expanded = true;
+        }
+
+        let database_index = target
+            .database
+            .as_deref()
+            .and_then(|name| self.database_index_by_name(connection_index, name));
+        let mut load_tables = false;
+        let mut load_routines = false;
+        let mut load_schemas = false;
+        if let Some(database_index) = database_index
+            && let Some(node) = self.connections.get_mut(connection_index)
+            && let Loadable::Loaded(databases) = &mut node.databases
+            && let Some(database) = databases.get_mut(database_index)
+        {
+            database.opened = true;
+            database.expanded = true;
+            if let Some(schema) = target.schema.as_deref() {
+                database.opened_schemas.insert(schema.to_string());
+                database.expanded_schemas.insert(schema.to_string());
+            }
+            if let Some((_, kind)) = &target.leaf {
+                match kind {
+                    ObjectLeafKind::Table => database.categories.tables = true,
+                    ObjectLeafKind::View => database.categories.views = true,
+                    ObjectLeafKind::Routine => database.categories.functions = true,
+                }
+            }
+            // A locate never reloads objects the tree already has; it only fills in what was
+            // never opened (or failed), so the leaf exists to be drawn.
+            load_tables = matches!(database.tables, Loadable::Idle | Loadable::Failed(_));
+            load_routines = target
+                .leaf
+                .as_ref()
+                .is_some_and(|(_, kind)| *kind == ObjectLeafKind::Routine)
+                && matches!(database.routines, Loadable::Idle | Loadable::Failed(_));
+            load_schemas = supports_schemas
+                && target.schema.is_some()
+                && (database.schemas.is_none()
+                    || matches!(database.schemas, Some(Loadable::Idle | Loadable::Failed(_))));
+        }
+        if let Some(connection) = self.connection_arc(connection_index)
+            && let Some(database_index) = database_index
+            && let Some(database_name) = self.database_name(connection_index, database_index)
+        {
+            if load_tables {
+                self.load_tables(
+                    connection_index,
+                    database_index,
+                    connection.clone(),
+                    database_name.clone(),
+                    cx,
+                );
+            }
+            if load_routines {
+                self.load_routines(
+                    connection_index,
+                    database_index,
+                    connection.clone(),
+                    database_name.clone(),
+                    cx,
+                );
+            }
+            if load_schemas {
+                self.load_schemas(
+                    connection_index,
+                    database_index,
+                    connection,
+                    database_name,
+                    cx,
+                );
+            }
+        }
+
+        // The row the cursor goes on: the object's leaf, the schema/database it belongs to, or —
+        // while the database list is not loaded yet — just the connection.
+        let row_id = match (&target.leaf, database_index) {
+            (Some((name, kind)), Some(database_index)) => match kind {
+                ObjectLeafKind::Table | ObjectLeafKind::View => {
+                    format!("tbl-{connection_index}-{database_index}-{name}")
+                }
+                ObjectLeafKind::Routine => {
+                    format!("rtn-{connection_index}-{database_index}-{name}")
+                }
+            },
+            (None, Some(database_index)) => match target.schema.as_deref() {
+                Some(schema) => format!("schema-{connection_index}-{database_index}-{schema}"),
+                None => format!("db-{connection_index}-{database_index}"),
+            },
+            _ => format!("conn-{connection_index}"),
+        };
+        let selected_table = match (&target.leaf, database_index) {
+            (Some((name, kind)), Some(database_index)) if *kind != ObjectLeafKind::Routine => {
+                Some((
+                    connection_index,
+                    database_index,
+                    name.clone(),
+                    *kind == ObjectLeafKind::View,
+                ))
+            }
+            _ => None,
+        };
+        self.clear_tree_selection(cx);
+        self.persist_settings();
+        let pane = self.tree_pane.clone();
+        // Deferred like the tree's other cursor moves: `locate_active_tab` may one day be reached
+        // from a tree row listener, which must not update the tree twice in one pass.
+        cx.defer(move |cx| {
+            pane.update(cx, |pane, cx| pane.locate(row_id, selected_table, cx));
+        });
+        cx.notify();
+    }
+
+    /// Collapse every group, connection, database and schema in the connection tree ("全部折叠").
+    /// Opening stays on the rows themselves: a database that was opened keeps its highlight and
+    /// its loaded objects, so re-expanding it needs no catalog query.
+    pub(super) fn collapse_tree(&mut self, cx: &mut Context<'_, Self>) {
+        // The tree ignores the saved expansion while filtering, so collapsing under an active
+        // search would look like a no-op.
+        if !self.tree_search.trim().is_empty() {
+            self.clear_tree_search(cx);
+        }
+        groups::collapse_all(&mut self.tree_layout);
+        for node in &mut self.connections {
+            node.expanded = false;
+            if let Loadable::Loaded(databases) = &mut node.databases {
+                for database in databases {
+                    database.expanded = false;
+                    database.categories = CategoryExpansion::default();
+                    database.expanded_schemas.clear();
+                }
+            }
+        }
+        self.clear_tree_selection(cx);
+        self.tree_pane.update(cx, |tree, cx| {
+            tree.selected_table = None;
+            tree.pending_reveal = None;
+            cx.notify();
+        });
+        self.persist_settings();
+        cx.notify();
     }
 
     /// Select a key-value namespace from the tree: filter the key list and bring it to the front.
