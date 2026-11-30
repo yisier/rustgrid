@@ -214,7 +214,7 @@ impl AppView {
             })
             .child(self.main_button(
                 "main-connect",
-                "icons/connection.svg",
+                "icons/new_connection.svg",
                 t!("main.new_connection").to_string(),
                 MainButtonState {
                     active: self.connect_menu_open,
