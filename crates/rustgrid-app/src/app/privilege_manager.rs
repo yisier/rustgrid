@@ -573,8 +573,9 @@ impl PrivilegeManager {
 }
 
 impl Render for PrivilegeManager {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
+        let radii = ui::window_radii(window, cx);
         let title = format!(
             "{} - {}",
             self.connection_name,
@@ -587,6 +588,10 @@ impl Render for PrivilegeManager {
             .flex_col()
             .size_full()
             .bg(rgb(theme.editor_bg))
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .text_color(rgb(theme.text))
             .text_size(px(12.5))
             .track_focus(&self.focus)
@@ -610,7 +615,7 @@ impl Render for PrivilegeManager {
             .child(ui::window_title_bar(title, theme, None))
             .child(self.render_subtabs(cx))
             .child(self.render_body(cx))
-            .child(self.render_footer(cx));
+            .child(self.render_footer(radii, cx));
         if self.confirm_open {
             root = root.child(self.render_confirm(cx));
         }
@@ -624,7 +629,7 @@ impl Render for PrivilegeManager {
 impl PrivilegeManager {
     /// The window's bottom bar: the error / 未保存 state on the left, the Save button on the right.
     /// Save opens the change-preview popup instead of writing straight away.
-    fn render_footer(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+    fn render_footer(&self, radii: Corners<Pixels>, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
         let enabled = self.selected.is_some() && !self.saving;
         let label = if self.saving {
@@ -643,6 +648,8 @@ impl PrivilegeManager {
             .px_4()
             .py_2()
             .bg(rgb(theme.dialog_bg))
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .border_t_1()
             .border_color(rgb(theme.border))
             .child(self.render_status())

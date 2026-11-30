@@ -71,6 +71,11 @@ fn main() {
         #[cfg(target_os = "macos")]
         dock_icon::install();
         gpui_kit::init(cx);
+        // The kit's client-side window frame takes its corner radii from the theme, which defaults
+        // to a square frame. A server-decorated window (Windows, macOS) stays square, and a tiled
+        // or maximized window drops the radii, so this only rounds a client-decorated window's own
+        // corners. Every window rounds its root background with `ui::window_radii` to match.
+        gpui_kit::component::Theme::update(cx, |theme| theme.window_radius = px(12.0));
         // Register the SQL editing rules (bracket pairs, indentation) for the query editor's
         // gpui-kit `Editor`. The grammar itself (tree-sitter `sql`) is linked in through the
         // `tree-sitter-sql` feature and needs no runtime registration.

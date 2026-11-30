@@ -7,7 +7,7 @@ use std::time::Duration;
 use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context,
+    Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Corners,
     CursorStyle, DismissEvent, DispatchPhase, Div, DragMoveEvent, Entity, ExternalPaths,
     FocusHandle, FontWeight, HighlightStyle, ImageSource, KeyBinding, KeyDownEvent, Keystroke,
     ListHorizontalSizingBehavior, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -5030,8 +5030,9 @@ impl AppView {
     }
 
     /// The window's fixed bottom status bar: the active view's status in the middle and the
-    /// side-pane toggles in the bottom-right corner.
-    fn render_status_bar(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+    /// side-pane toggles in the bottom-right corner. It meets the window's bottom edge, so it
+    /// rounds with the frame's bottom corners.
+    fn render_status_bar(&self, radii: Corners<Pixels>, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
         let center: AnyElement = if self.main_tab == MainTab::Backups {
             let count = self.visible_backup_files(cx).len() + self.visible_backup_configs(cx).len();
@@ -5081,6 +5082,8 @@ impl AppView {
             .flex_none()
             .px_2()
             .bg(rgb(theme.toolbar_bg))
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .border_t_1()
             .border_color(rgb(theme.border))
             .text_size(px(12.0))
@@ -5561,12 +5564,20 @@ impl Render for AppView {
                     ),
             );
 
+        // The window's own background is what covers the kit frame's rounded corners, so it rounds
+        // with the same radii (`ui::window_radii`); the status bar rounds its bottom edge the same
+        // way.
+        let window_radii = ui::window_radii(window, cx);
         let mut root = div()
             .relative()
             .flex()
             .flex_col()
             .size_full()
             .bg(rgb(theme.window_bg))
+            .rounded_tl(window_radii.top_left)
+            .rounded_tr(window_radii.top_right)
+            .rounded_bl(window_radii.bottom_left)
+            .rounded_br(window_radii.bottom_right)
             .text_color(rgb(theme.text))
             .text_size(px(12.5))
             // A file dragged onto the window opens through the generic drop frame (SQLite today).
@@ -5610,7 +5621,7 @@ impl Render for AppView {
             .child(self.render_titlebar(cx))
             .child(self.render_main_toolbar(cx))
             .child(body)
-            .child(self.render_status_bar(cx));
+            .child(self.render_status_bar(window_radii, cx));
 
         // Build (once) the kit menu entities for an open context/tab menu before drawing them.
         self.sync_context_menu(window, cx);
