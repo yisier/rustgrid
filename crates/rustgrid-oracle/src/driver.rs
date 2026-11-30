@@ -14,6 +14,7 @@ use rustgrid_core::{
 };
 
 use crate::connection::OracleConnection;
+use crate::tns;
 
 /// The Oracle driver, built on Oracle's official pure-Rust thin driver (`oracledb`).
 #[derive(Debug, Default)]
@@ -349,11 +350,10 @@ impl Driver for OracleDriver {
         if let Some(dir) = &config_dir {
             builder = builder.set_config_dir(dir);
         }
-        let mut pool_config = builder
-            .set_connect_string(&connect_string)
-            .map_err(|error| Error::Connection(error.to_string()))?
-            .set_min_connections(1)
-            .set_max_connections(5);
+        let mut pool_config =
+            connect_pool_config(&builder, &connect_string, config, config_dir.as_deref())?
+                .set_min_connections(1)
+                .set_max_connections(5);
         if let Some(wallet) = &wallet_location {
             pool_config = pool_config.set_wallet_location(wallet.clone());
         }
@@ -398,14 +398,68 @@ impl Driver for OracleDriver {
     }
 }
 
+/// Applies the connect string to the pool, falling back to the driver's own TNS alias resolution
+/// when `oracledb` rejects a valid `tnsnames.ora`.
+///
+/// `oracledb` 26.0.0-beta.4 drops the first character of an alias that immediately follows a
+/// comment line and the last line of an entry that is not followed by a trailing newline (issue
+/// #65). When its reader fails, resolve the alias from the same file ourselves and hand the
+/// descriptor to it. A connection string or alias that its reader accepts stays on the original
+/// path.
+fn connect_pool_config(
+    builder: &PoolConfig,
+    connect_string: &str,
+    config: &ConnectionConfig,
+    config_dir: Option<&str>,
+) -> Result<PoolConfig> {
+    match builder.clone().set_connect_string(connect_string) {
+        Ok(pool_config) => Ok(pool_config),
+        Err(original) => {
+            // Only the TNS mode (and a legacy profile with no 连接类型) may fall back to the
+            // alias; an explicit descriptor in another mode must never be bypassed.
+            let connect_type = option(config, "oracle.connect_type");
+            let alias = option(config, "oracle.tns_alias");
+            let resolved = match connect_type.as_deref() {
+                None | Some("tns") => alias
+                    .as_deref()
+                    .and_then(|alias| tns::resolve(alias, config_dir)),
+                _ => None,
+            };
+            match resolved {
+                Some(entry) => builder
+                    .clone()
+                    .set_connect_string(&entry.descriptor)
+                    .map_err(|error| {
+                        Error::Connection(format!(
+                            "TNS alias {} ({}): {error}",
+                            alias.as_deref().unwrap_or_default(),
+                            entry.file.display()
+                        ))
+                    }),
+                None => Err(Error::Connection(original.to_string())),
+            }
+        }
+    }
+}
+
 /// The Easy Connect string (or TNS alias / full descriptor) for a profile. A profile supplies the
 /// service through `oracle.service_name` or the database field; TCPS is used whenever TLS is on.
 fn connect_string(config: &ConnectionConfig, host: &str, port: u16) -> String {
-    if let Some(value) = option(config, "oracle.connect_string") {
+    // The selected 连接类型 owns the target. A value left in a field the mode hides (switching
+    // from 连接串 to TNS 别名 keeps the old option in the profile) must not override it. Profiles
+    // written before the setting existed keep the historical precedence: descriptor, alias,
+    // service.
+    let connect_type = option(config, "oracle.connect_type");
+    let selected = match connect_type.as_deref() {
+        Some("tns") => option(config, "oracle.tns_alias"),
+        // `advanced` is the mode name used by the unreleased multi-line form; keep such a profile
+        // working if one exists.
+        Some("connect_string") | Some("advanced") => option(config, "oracle.connect_string"),
+        Some("service") | Some("sid") | Some("basic") => None,
+        _ => option(config, "oracle.connect_string").or_else(|| option(config, "oracle.tns_alias")),
+    };
+    if let Some(value) = selected {
         return value;
-    }
-    if let Some(alias) = option(config, "oracle.tns_alias") {
-        return alias;
     }
     // Oracle has no SSL tab: TCPS is implied by a legacy TLS profile or by a configured wallet
     // (the wallet is only useful over TCPS), matching OCI. A TNS alias / connect string above
@@ -562,6 +616,69 @@ mod tests {
         );
     }
 
+    /// A valid tnsnames.ora whose last entry has no trailing newline is rejected by
+    /// `oracledb` 26.0.0-beta.4; the driver resolves the alias itself (issue #65).
+    #[test]
+    fn falls_back_to_the_drivers_own_tns_alias_resolution() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let dir = std::env::temp_dir().join(format!(
+            "rustgrid-oracle-tns-driver-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("tnsnames.ora"),
+            "RG_HEALTHY =\n  (DESCRIPTION =\n    (ADDRESS = (PROTOCOL = TCP)(HOST = localhost)(PORT = 1521))\n    (CONNECT_DATA =\n      (SERVICE_NAME = FREEPDB1)\n    )\n  )\n# The last entry is deliberately not followed by a newline.\nRG_LAST =\n  (DESCRIPTION =\n    (ADDRESS = (PROTOCOL = TCP)(HOST = localhost)(PORT = 1521))\n    (CONNECT_DATA =\n      (SERVICE_NAME = FREEPDB1)\n    )\n  )",
+        )
+        .unwrap();
+
+        let mut config = ConnectionConfig {
+            driver: DriverId::new("oracle"),
+            host: "localhost".to_string(),
+            port: 1521,
+            username: "system".to_string(),
+            password: None,
+            database: Some("FREEPDB1".to_string()),
+            options: std::collections::BTreeMap::new(),
+            settings: rustgrid_core::ConnectionOptions::default(),
+        };
+        config
+            .options
+            .insert("oracle.connect_type".to_string(), "tns".to_string());
+        config
+            .options
+            .insert("oracle.tns_alias".to_string(), "RG_LAST".to_string());
+        // A value left from 连接串 mode must not override the selected TNS alias.
+        config.options.insert(
+            "oracle.connect_string".to_string(),
+            "(DESCRIPTION=(ADDRESS=(PROTOCOL=tcp)(HOST=stale)(PORT=1521)))".to_string(),
+        );
+        config.options.insert(
+            "oracle.config_dir".to_string(),
+            dir.to_string_lossy().into_owned(),
+        );
+
+        let connect_string = connect_string(&config, "localhost", 1521);
+        assert_eq!(connect_string, "RG_LAST");
+        let builder = PoolConfig::default().set_credentials("system", "secret");
+        let pool = connect_pool_config(
+            &builder,
+            &connect_string,
+            &config,
+            Some(dir.to_str().unwrap()),
+        )
+        .expect("the last TNS alias resolves");
+        let descriptor = pool.get_connect_descriptor();
+        assert!(descriptor.contains("SERVICE_NAME=FREEPDB1"), "{descriptor}");
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     #[test]
     fn builds_easy_connect_and_sid_connect_strings() {
         let mut config = ConnectionConfig {
@@ -588,13 +705,74 @@ mod tests {
             "(DESCRIPTION=(ADDRESS=(PROTOCOL=tcp)(HOST=db.example.com)(PORT=1521))(CONNECT_DATA=(SID=ORCL)))"
         );
 
-        // A TNS alias wins over the SID type (legacy profiles keep working).
+        // The selected SID mode owns the target; an alias left from another mode is ignored.
         config
             .options
             .insert("oracle.tns_alias".to_string(), "ORCL_ALIAS".to_string());
         assert_eq!(
             connect_string(&config, "db.example.com", 1521),
+            "(DESCRIPTION=(ADDRESS=(PROTOCOL=tcp)(HOST=db.example.com)(PORT=1521))(CONNECT_DATA=(SID=ORCL)))"
+        );
+
+        // A profile written before 连接类型 existed keeps the historical precedence: descriptor,
+        // then alias, then the service name.
+        config.options.remove("oracle.connect_type");
+        assert_eq!(
+            connect_string(&config, "db.example.com", 1521),
             "ORCL_ALIAS"
+        );
+        config.options.insert(
+            "oracle.connect_string".to_string(),
+            "(DESCRIPTION=(ADDRESS=(PROTOCOL=tcp)(HOST=db.example.com)(PORT=1521)))".to_string(),
+        );
+        assert_eq!(
+            connect_string(&config, "db.example.com", 1521),
+            "(DESCRIPTION=(ADDRESS=(PROTOCOL=tcp)(HOST=db.example.com)(PORT=1521)))"
+        );
+    }
+
+    /// Switching 连接类型 leaves the previous mode's value in the profile; only the selected
+    /// mode's target may be used.
+    #[test]
+    fn the_selected_connection_type_owns_the_target() {
+        let mut config = ConnectionConfig {
+            driver: DriverId::new("oracle"),
+            host: "db.example.com".to_string(),
+            port: 1521,
+            username: "scott".to_string(),
+            password: None,
+            database: Some("FREEPDB1".to_string()),
+            options: std::collections::BTreeMap::new(),
+            settings: rustgrid_core::ConnectionOptions::default(),
+        };
+        config
+            .options
+            .insert("oracle.tns_alias".to_string(), "ORCL".to_string());
+        config.options.insert(
+            "oracle.connect_string".to_string(),
+            "(DESCRIPTION=(ADDRESS=(PROTOCOL=tcp)(HOST=old)(PORT=1521)))".to_string(),
+        );
+
+        config
+            .options
+            .insert("oracle.connect_type".to_string(), "tns".to_string());
+        assert_eq!(connect_string(&config, "db.example.com", 1521), "ORCL");
+
+        config.options.insert(
+            "oracle.connect_type".to_string(),
+            "connect_string".to_string(),
+        );
+        assert_eq!(
+            connect_string(&config, "db.example.com", 1521),
+            "(DESCRIPTION=(ADDRESS=(PROTOCOL=tcp)(HOST=old)(PORT=1521)))"
+        );
+
+        config
+            .options
+            .insert("oracle.connect_type".to_string(), "service".to_string());
+        assert_eq!(
+            connect_string(&config, "db.example.com", 1521),
+            "db.example.com:1521/FREEPDB1"
         );
     }
 }

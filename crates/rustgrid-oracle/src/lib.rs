@@ -11,6 +11,7 @@ mod driver;
 mod helpers;
 mod routine;
 mod schema;
+mod tns;
 mod user;
 mod view;
 

@@ -103,7 +103,11 @@ not a later refactor.
   `schema.rs` assembles `CREATE/ALTER TABLE` (Oracle has no `SHOW CREATE`; the designer reads
   `ALL_TAB_COLUMNS`/`ALL_CONSTRAINTS`), `routine.rs` reads functions/procedures/packages/triggers
   from `ALL_OBJECTS` and `DBMS_METADATA.GET_DDL`, and `view.rs`/`user.rs`/`backup.rs` cover views,
-  users/roles and `.rgbak`. See `docs/oracle-driver.md`.
+  users/roles and `.rgbak`. A TNS alias is resolved by the driver itself (`tns.rs`, from
+  `oracle.config_dir`, else `TNS_ADMIN`, else `ORACLE_HOME/network/admin`) before asking
+  `oracledb`: its 26.0.0-beta.4 reader drops the first character of an alias right after a comment
+  and the last line of an entry without a trailing newline (issue #65); when the resolver cannot
+  find the alias, the alias is passed to `oracledb` exactly as before. See `docs/oracle-driver.md`.
 - `crates/rustgrid-redis` — the **Redis** driver, built on **`redis` 0.32** (redis-rs: async,
   cluster, sentinel and rustls TLS). Redis has no tables, so the driver maps a numbered database to
   the object container and a **key** to a "table": a hash pages as field/value, a list as index/value,

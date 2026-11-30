@@ -79,6 +79,64 @@ fn connects_and_browses() {
 
 #[test]
 #[ignore = "requires a live Oracle server (RUSTGRID_ORACLE_PASSWORD)"]
+fn connects_through_a_tns_alias_with_no_trailing_newline() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let base = config();
+    let dir = std::env::temp_dir().join(format!(
+        "rustgrid-oracle-tns-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let service = base
+        .database
+        .clone()
+        .unwrap_or_else(|| "FREEPDB1".to_string());
+    let descriptor = |service: &str| {
+        format!(
+            "(DESCRIPTION =\n    (ADDRESS = (PROTOCOL = TCP)(HOST = {})(PORT = {}))\n    (CONNECT_DATA =\n      (SERVER = DEDICATED)\n      (SERVICE_NAME = {service})\n    )\n  )",
+            base.host, base.port
+        )
+    };
+    // The file Oracle itself accepts: two entries, the last one not followed by a newline.
+    std::fs::write(
+        dir.join("tnsnames.ora"),
+        format!(
+            "RG_TNS =\n  {}\nRG_LAST =\n  {}",
+            descriptor(&service),
+            descriptor(&service)
+        ),
+    )
+    .unwrap();
+
+    let mut tns = base;
+    tns.options
+        .insert("oracle.connect_type".to_string(), "tns".to_string());
+    tns.options
+        .insert("oracle.tns_alias".to_string(), "RG_LAST".to_string());
+    tns.options.insert(
+        "oracle.config_dir".to_string(),
+        dir.to_string_lossy().into_owned(),
+    );
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let driver = OracleDriver::new();
+        let connection = driver
+            .connect(&tns)
+            .await
+            .expect("connect through the last TNS alias");
+        connection.close().await.expect("close");
+    });
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+#[ignore = "requires a live Oracle server (RUSTGRID_ORACLE_PASSWORD)"]
 fn edits_a_table() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {

@@ -215,6 +215,8 @@ TNS 别名由 OCI 解析，`tnsnames.ora` 的位置来自：
 3. **字段不随模式收敛**：主机/端口在所有模式下都显示且必填；TNS/描述符模式其实不用它们。
 4. **原始描述符暴露**：连接串/描述符是普通单行 `TextInput`，粘贴多行描述符时换行被压成空格；`oracledb` 的 parse error 直接透传。
 5. **旧字段抢占**：`connect_string` / `tns_alias` 的优先级不检查当前连接类型，切换模式后旧值仍然生效。
+   > 现状：`connect_string()` 现在按 `oracle.connect_type` 只读取当前模式的字段；没有类型的旧 profile 仍保持
+   > 描述符 → TNS 别名 → 服务名的原优先级。
 6. **TNS 配置目录藏在高级**：用户不知道 TNS 别名需要 `tnsnames.ora`。
 
 ## 6. RustGrid 的新设计（提案，已回退）
