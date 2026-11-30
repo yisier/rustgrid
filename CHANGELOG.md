@@ -10,6 +10,26 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [0.1.20] - 2026-11-30
+
+### Added
+
+- Options: a Data page moves connections, queries, backups and session data to another folder,
+  copying the files before the switch.
+- Connection Tree: the search row gains Locate Active Tab and Collapse All buttons; collapsing keeps
+  opened databases loaded.
+
+### Changed
+
+- Toolbar: the New Connection button shows a plug icon.
+
+### Fixed
+
+- Linux: window frames are rounded again, and each window's own background follows the corners
+  ([#75](https://github.com/yisier/rustgrid/issues/75)).
+- Oracle: TNS aliases the driver cannot use resolve before connecting
+  ([#65](https://github.com/yisier/rustgrid/issues/65)).
+
 ## [0.1.19] - 2026-11-28
 
 ### Added

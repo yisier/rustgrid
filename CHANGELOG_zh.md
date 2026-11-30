@@ -6,6 +6,23 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.20] - 2026-11-30
+
+### 新增
+
+- 选项：新增「数据」页，可把连接、查询、备份和会话数据迁移到其他目录（先复制文件再切换）。
+- 连接树：搜索栏新增「定位到活动标签位置」和「全部折叠」按钮，折叠后已打开的数据库仍保持加载。
+
+### 变更
+
+- 工具栏：「新建连接」按钮改用插头图标。
+
+### 修复
+
+- Linux：窗口边框恢复圆角，各窗口自身的背景也随圆角裁切
+  （[#75](https://github.com/yisier/rustgrid/issues/75)）。
+- Oracle：驱动不支持的 TNS 别名会在连接前自行解析（[#65](https://github.com/yisier/rustgrid/issues/65)）。
+
 ## [0.1.19] - 2026-11-28
 
 ### 新增
