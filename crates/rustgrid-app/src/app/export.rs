@@ -1632,8 +1632,13 @@ impl AppView {
     // ----- Window contents ---------------------------------------------------------------------
 
     /// The contents of the Export Wizard window: titlebar, page heading, page body and footer.
-    pub(super) fn export_window_contents(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+    pub(super) fn export_window_contents(
+        &self,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
         let theme = self.theme;
+        let radii = ui::window_radii(window, cx);
         let Some(wizard) = self.export_wizard.as_ref() else {
             return div().into_any_element();
         };
@@ -1689,6 +1694,10 @@ impl AppView {
             .flex_col()
             .size_full()
             .bg(rgb(theme.dialog_face))
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .text_color(rgb(theme.text))
             .track_focus(&self.export_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -2378,11 +2387,11 @@ impl ExportWindow {
 }
 
 impl Render for ExportWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let Some(app) = self.app.upgrade() else {
             return div().into_any_element();
         };
-        app.update(cx, |app, cx| app.export_window_contents(cx))
+        app.update(cx, |app, cx| app.export_window_contents(window, cx))
     }
 }
 

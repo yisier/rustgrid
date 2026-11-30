@@ -3115,8 +3115,13 @@ impl AppView {
 
     /// The contents of the Backup/Restore OS window: a custom titlebar (the OS titlebar is hidden
     /// so it matches the app's theme), the tab body and the footer.
-    pub(super) fn backup_window_contents(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
+    pub(super) fn backup_window_contents(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
         let theme = self.theme;
+        let radii = ui::window_radii(window, cx);
         let title: String = if let Some(dialog) = self.new_backup_dialog.as_ref() {
             if dialog.editing {
                 t!("backup.edit_title").to_string()
@@ -3155,7 +3160,7 @@ impl AppView {
         let (body, footer): (AnyElement, AnyElement) = if self.new_backup_dialog.is_some() {
             (
                 self.new_backup_dialog_body(cx),
-                self.new_backup_dialog_footer(cx).into_any_element(),
+                self.new_backup_dialog_footer(radii, cx).into_any_element(),
             )
         } else if self.restore_dialog.is_some() {
             (
@@ -3206,6 +3211,10 @@ impl AppView {
             .flex_col()
             .size_full()
             .bg(rgb(theme.dialog_face))
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .text_color(rgb(theme.text))
             .track_focus(&self.backup_window_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -3686,7 +3695,11 @@ impl AppView {
                     .collect::<Vec<_>>()
     }
 
-    fn new_backup_dialog_footer(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+    fn new_backup_dialog_footer(
+        &self,
+        radii: Corners<Pixels>,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
         let theme = self.theme;
         let (running, paused) = self
             .new_backup_dialog
@@ -3742,6 +3755,8 @@ impl AppView {
             .border_t_1()
             .border_color(rgb(theme.border))
             .bg(rgb(theme.dialog_face))
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .child(
                 div()
                     .flex()
@@ -4325,11 +4340,11 @@ impl BackupWindow {
 }
 
 impl Render for BackupWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let Some(app) = self.app.upgrade() else {
             return div().into_any_element();
         };
-        app.update(cx, |app, cx| app.backup_window_contents(cx))
+        app.update(cx, |app, cx| app.backup_window_contents(window, cx))
     }
 }
 

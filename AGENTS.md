@@ -542,6 +542,16 @@ touching UI code.
   bar's full-width `WindowControlArea::Drag` hitbox, without which Windows hit-tests those buttons
   as `HTCAPTION` and they never receive a click. Closing goes through the platform close path and
   `Window::on_window_should_close`; do not put the unsaved-work confirmation on a custom button.
+- **Round every window's own background with the frame's corners.** A client-decorated window (the
+  Linux one; Windows and macOS are server-decorated) draws gpui-kit's frame, whose radii come from
+  `Theme::window_radius` — set once in `main.rs`, and zero while the window is tiled, fullscreen or
+  maximized. GPUI clips with a rectangular content mask, so the kit cannot clip the app's elements
+  to that frame: each window's root background rounds with `ui::window_radii(window, cx)` (the main
+  window's root and its status bar, and every `*_window_contents` root), and so does each footer bar
+  that paints its own background at a window's bottom edge (Options', the account window's, the
+  object-privileges window's, the backup window's and the sync window's). A new window — or a new
+  bar that reaches a window edge — must round the same way, or its square corners cover the
+  frame's.
 - **Use gpui-kit components first.** Reach for `gpui_kit::component::*` before hand-drawing a
   control: `button::Button` (via `AppView::win_button` / `dialog_button` / `toolbar_item`),
   `checkbox`, `Dialog`, `Input`, `Combobox`, `Scrollbar`, `Tab`, `Table`, `Theme`. Anything

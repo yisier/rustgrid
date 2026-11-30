@@ -510,9 +510,11 @@ impl AppView {
     /// the error line and the footer. Rebuilt from `AppView` each frame.
     pub(super) fn export_connections_window_contents(
         &self,
+        window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let theme = self.theme;
+        let radii = ui::window_radii(window, cx);
         if self.export_connections_dialog.is_none() {
             return div().into_any_element();
         }
@@ -521,6 +523,10 @@ impl AppView {
             .flex_col()
             .size_full()
             .bg(rgb(theme.dialog_face))
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .text_color(rgb(theme.text))
             .track_focus(&self.export_connections_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -950,10 +956,12 @@ impl ExportConnectionsWindow {
 }
 
 impl Render for ExportConnectionsWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let Some(app) = self.app.upgrade() else {
             return div().into_any_element();
         };
-        app.update(cx, |app, cx| app.export_connections_window_contents(cx))
+        app.update(cx, |app, cx| {
+            app.export_connections_window_contents(window, cx)
+        })
     }
 }

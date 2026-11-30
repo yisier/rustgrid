@@ -77,11 +77,11 @@ impl ConnectionWindow {
 }
 
 impl Render for ConnectionWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let Some(app) = self.app.upgrade() else {
             return div().into_any_element();
         };
-        app.update(cx, |app, cx| app.connection_window_contents(cx))
+        app.update(cx, |app, cx| app.connection_window_contents(window, cx))
     }
 }
 
@@ -209,8 +209,13 @@ impl AppView {
     }
 
     /// The whole window: header, tab bar, the page and the footer.
-    pub(super) fn connection_window_contents(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+    pub(super) fn connection_window_contents(
+        &self,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
         let theme = self.theme;
+        let radii = ui::window_radii(window, cx);
 
         let mut root = div()
             .relative()
@@ -218,6 +223,10 @@ impl AppView {
             .flex_col()
             .size_full()
             .bg(rgb(theme.dialog_bg))
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .text_color(rgb(theme.text))
             .track_focus(&self.form_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {

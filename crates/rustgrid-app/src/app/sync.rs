@@ -3044,8 +3044,13 @@ impl AppView {
 
     /// The child window's contents: a themed titlebar, the comparison workbench and the footer that
     /// names and saves the configuration.
-    pub(super) fn sync_window_contents(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
+    pub(super) fn sync_window_contents(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
         let theme = self.theme;
+        let radii = ui::window_radii(window, cx);
         // Both sides list their schemas independently of the comparison, so 模式 is usable as soon
         // as a connection and database are picked (the comparison is no longer the only loader).
         self.sync_load_schemas(true, cx);
@@ -3071,6 +3076,10 @@ impl AppView {
             .flex_col()
             .size_full()
             .bg(rgb(theme.dialog_face))
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .text_color(rgb(theme.text))
             .track_focus(&self.sync_window_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -3092,7 +3101,7 @@ impl AppView {
             }))
             .child(titlebar)
             .child(self.render_sync_workbench(cx))
-            .child(self.render_sync_footer(cx));
+            .child(self.render_sync_footer(radii, cx));
         if self.sync.options_open {
             root = root.child(self.render_sync_options(cx));
         }
@@ -3350,7 +3359,7 @@ impl AppView {
     }
 
     /// The window footer: the configuration name, its save state and 保存配置.
-    fn render_sync_footer(&self, cx: &mut Context<'_, Self>) -> Div {
+    fn render_sync_footer(&self, radii: Corners<Pixels>, cx: &mut Context<'_, Self>) -> Div {
         let theme = self.theme;
         let name_input: AnyElement = match self.sync.config_name_input.clone() {
             Some(input) => div()
@@ -3380,6 +3389,8 @@ impl AppView {
             .border_t_1()
             .border_color(rgb(theme.border))
             .bg(rgb(theme.dialog_face))
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .child(
                 div()
                     .flex()
@@ -5001,11 +5012,11 @@ impl TransferWindow {
 }
 
 impl Render for TransferWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let Some(app) = self.app.upgrade() else {
             return div().into_any_element();
         };
-        app.update(cx, |app, cx| app.sync_window_contents(cx))
+        app.update(cx, |app, cx| app.sync_window_contents(window, cx))
     }
 }
 

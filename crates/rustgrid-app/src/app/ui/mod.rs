@@ -2,13 +2,13 @@
 //!
 //! Everything user-facing that is not a one-off view belongs here so the classic
 //! Win32/Navicat look stays consistent and a future UI-library swap only has to touch this
-//! module. The rules (square corners, `Theme` colors, `ButtonKind` variants) are described in
-//! `AGENTS.md` under "UI conventions".
+//! module. The rules (compact control metrics, `Theme` colors, `ButtonKind` variants, window
+//! corners) are described in `AGENTS.md` under "UI conventions".
 
 use gpui::{
-    Anchor, AnyView, App, BoxShadow, ClickEvent, CursorStyle, Div, Entity, FontWeight, IntoElement,
-    Pixels, Point, SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px,
-    relative, rgb, rgba, svg,
+    Anchor, AnyView, App, BoxShadow, ClickEvent, Corners, CursorStyle, Div, Entity, FontWeight,
+    IntoElement, Pixels, Point, SharedString, Stateful, Window, anchored, deferred, div,
+    prelude::*, px, relative, rgb, rgba, svg,
 };
 
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -128,6 +128,20 @@ pub(super) fn dialog_button(
         ButtonKind::Normal
     };
     button(id, label, kind, theme, on_click)
+}
+
+/// The corner radii of the kit's client-side window frame for `window`.
+///
+/// The kit rounds the frame, the window surface and the title bar from the theme's
+/// `window_radius` (set in `main.rs`), and reports square corners for a tiled, fullscreen or
+/// server-decorated window.
+///
+/// GPUI clips content with a rectangular mask, so the kit cannot clip an app's elements to the
+/// frame: an element that paints a background in a window corner must round that corner with
+/// these radii itself, or its square corner covers the frame's. Every window's own root background
+/// does, and so does each footer bar that paints its own background in a window's bottom edge.
+pub(super) fn window_radii(window: &Window, cx: &App) -> Corners<Pixels> {
+    gpui_kit::component::window_corner_radii(window, cx)
 }
 
 /// A flat icon+label item used by the main and object toolbars, backed by the kit's ghost

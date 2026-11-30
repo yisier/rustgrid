@@ -1215,11 +1215,11 @@ impl UserCreateWindow {
 }
 
 impl Render for UserCreateWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let Some(app) = self.app.upgrade() else {
             return div().into_any_element();
         };
-        app.update(cx, |app, cx| app.create_user_window_contents(cx))
+        app.update(cx, |app, cx| app.create_user_window_contents(window, cx))
     }
 }
 
@@ -3442,8 +3442,13 @@ fn make_create_combo(
 
 impl AppView {
     /// The window's contents: the child titlebar, the section navigation + content, and the footer.
-    pub(super) fn create_user_window_contents(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
+    pub(super) fn create_user_window_contents(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
         let theme = self.theme;
+        let radii = ui::window_radii(window, cx);
         let Some(title) = self.create_user_dialog.as_ref().map(|dialog| {
             let role = dialog.editor.account.kind == AccountKind::Role;
             match dialog.original_account() {
@@ -3469,6 +3474,10 @@ impl AppView {
             .flex_col()
             .size_full()
             .bg(rgb(theme.dialog_face))
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .text_color(rgb(theme.text))
             .track_focus(&self.create_user_focus)
             // ESC dismisses the open change preview first, then closes the whole window (there is no
@@ -3530,6 +3539,8 @@ impl AppView {
                     .w_full()
                     .px_4()
                     .bg(rgb(theme.dialog_bg))
+                    .rounded_bl(radii.bottom_left)
+                    .rounded_br(radii.bottom_right)
                     .border_t_1()
                     .border_color(rgb(theme.border))
                     .child(self.create_user_footer(cx)),
