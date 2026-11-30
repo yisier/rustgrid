@@ -27,6 +27,23 @@ Configures the interface language, typography and query execution behaviour.
 - **Statement limit per run** runs at most this many statements at a time and skips the rest with a notice. `0` means no limit.
 - **Stop running a script when a statement fails** stops a multi-statement script at the first failed statement.
 
+## Data
+
+Sets where RustGrid keeps its user data. Connections, queries, backups and session data are all stored here; changing the directory moves the existing data to the new location first.
+
+- **Data directory** is the folder that holds everything below. Use **Browse...** to pick another folder.
+- Changing the directory copies the existing data there before switching, so nothing is left behind. A target folder that already contains RustGrid data is refused.
+- **Restore default** points the field back at the platform's default configuration directory.
+
+### What is stored here
+
+| Data | Files |
+| --- | --- |
+| Connections and passwords | `connections.json`, `secrets.json`, `secret.key` |
+| Saved queries | `queries/` |
+| Backups and their configurations | `backups/`, `backups.json` |
+| Options, session and remembered lists | `settings.json`, `session.json`, `databases.json`, `transfers.json` |
+
 ## Editor
 
 Customizes the SQL editor's typography and interactions. Changes apply to editors that are already open, not only to new ones.

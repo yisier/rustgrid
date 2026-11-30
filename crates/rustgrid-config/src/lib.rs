@@ -29,6 +29,11 @@ const DATABASES_VERSION: u32 = 1;
 const DATABASES_FILE: &str = "databases.json";
 const SESSION_FILE: &str = "session.json";
 const SESSION_VERSION: u32 = 1;
+/// The pointer kept in the OS configuration directory when the user data lives elsewhere. It
+/// cannot live in the data directory itself: the app has to find it before it can find anything
+/// else.
+const DATA_DIR_FILE: &str = "data-dir.json";
+const DATA_DIR_VERSION: u32 = 1;
 
 /// What the main window had open when it last saved its session, restored on the next start
 /// ("return to where I was"). Tables are restored lazily, once their connection is connected.
@@ -128,12 +133,24 @@ pub enum ConfigError {
 
     #[error("could not encrypt or decrypt stored credentials")]
     Crypto,
+
+    #[error("the target directory already contains \"{0}\"")]
+    DataDirConflict(String),
+
+    #[error("the new data directory must not be inside the current one, or contain it")]
+    DataDirNested,
+
+    #[error("choose a directory outside the RustGrid configuration directory")]
+    DataDirOutsideHome,
 }
 
 pub type ConfigResult<T> = std::result::Result<T, ConfigError>;
 
 #[derive(Debug, Clone)]
 pub struct ConfigStore {
+    /// The OS configuration directory, where the data-directory pointer lives.
+    home: PathBuf,
+    /// The directory holding the actual user data.
     root: PathBuf,
 }
 
@@ -582,6 +599,13 @@ struct DatabasesFile {
     databases: BTreeMap<String, Vec<String>>,
 }
 
+/// The pointer kept in the home directory when the data lives elsewhere.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct DataDirFile {
+    version: u32,
+    path: PathBuf,
+}
+
 impl Default for BackupsFile {
     fn default() -> Self {
         Self {
@@ -591,6 +615,24 @@ impl Default for BackupsFile {
     }
 }
 
+/// A data-directory move whose entries have been copied but whose pointer has not been written
+/// yet. The caller can copy on a blocking pool and then [`PendingDataDir::finish`] on the UI
+/// thread, where the final reconcile sees a stable file set.
+#[derive(Debug)]
+pub struct PendingDataDir {
+    home: PathBuf,
+    source: PathBuf,
+    target: PathBuf,
+    source_canonical: PathBuf,
+    home_canonical: PathBuf,
+    /// The source and target resolve to the same directory; only the pointer needs recording.
+    same: bool,
+    entries: Vec<std::ffi::OsString>,
+    /// Each copied file's size and modification time at manifest time. Files whose source stamp
+    /// did not change since then are already up to date in the target.
+    manifest: BTreeMap<PathBuf, (u64, Option<std::time::SystemTime>)>,
+}
+
 impl ConfigStore {
     /// The normal per-user configuration directory.
     ///
@@ -598,26 +640,158 @@ impl ConfigStore {
     /// tests (and a portable install) can point the whole store — connections, secrets and
     /// session — at a temporary directory instead of the user's real one.
     pub fn new() -> ConfigResult<Self> {
-        if let Some(root) = std::env::var_os("RUSTGRID_CONFIG_DIR")
-            && !root.is_empty()
-        {
-            return Ok(Self {
-                root: PathBuf::from(root),
-            });
-        }
-        let dirs = ProjectDirs::from("", "", "rustgrid").ok_or(ConfigError::NoConfigDir)?;
-        Ok(Self {
-            root: dirs.config_dir().to_path_buf(),
-        })
+        let home = match std::env::var_os("RUSTGRID_CONFIG_DIR") {
+            Some(root) if !root.is_empty() => PathBuf::from(root),
+            _ => {
+                let dirs = ProjectDirs::from("", "", "rustgrid").ok_or(ConfigError::NoConfigDir)?;
+                dirs.config_dir().to_path_buf()
+            }
+        };
+        let root = load_data_dir(&home).unwrap_or_else(|| home.clone());
+        Ok(Self { home, root })
     }
 
     /// A store rooted at `root`, for tests and tools that already know the directory.
     pub fn with_root(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        let root = root.into();
+        Self {
+            home: root.clone(),
+            root,
+        }
+    }
+
+    /// The OS configuration directory: where the `data-dir.json` pointer is kept. It stays put
+    /// when the data directory moves.
+    pub fn home(&self) -> &Path {
+        &self.home
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The pointer file recording a custom data directory, if one was chosen.
+    pub fn data_dir_pointer_path(&self) -> PathBuf {
+        self.home.join(DATA_DIR_FILE)
+    }
+
+    /// Copy every user-data entry to `root` and return a move that can be finished later.
+    ///
+    /// The data directory is not switched yet: the pointer is written by
+    /// [`PendingDataDir::finish`], after the app has reconciled any edits made while the copy ran.
+    /// A failed copy removes its own partial target entries and leaves the source untouched.
+    pub fn copy_data_dir(&self, root: impl Into<PathBuf>) -> ConfigResult<PendingDataDir> {
+        let target = root.into();
+        let target = if target.is_absolute() {
+            target
+        } else {
+            std::path::absolute(&target)?
+        };
+        fs::create_dir_all(&target)?;
+        let target_canonical = fs::canonicalize(&target)?;
+        let source = fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
+        let home = fs::canonicalize(&self.home).unwrap_or_else(|_| self.home.clone());
+
+        if source == target_canonical {
+            return Ok(PendingDataDir {
+                home: self.home.clone(),
+                source: self.root.clone(),
+                target,
+                source_canonical: source,
+                home_canonical: home,
+                same: true,
+                entries: Vec::new(),
+                manifest: BTreeMap::new(),
+            });
+        }
+        if target_canonical.starts_with(&source) || source.starts_with(&target_canonical) {
+            return Err(ConfigError::DataDirNested);
+        }
+        // Keep the data directory and the pointer directory separate: a data directory that
+        // contains (or sits inside) the pointer directory would drag the pointer into a later
+        // move. Selecting the pointer directory itself is how 恢复默认 works.
+        if target_canonical != home
+            && (target_canonical.starts_with(&home) || home.starts_with(&target_canonical))
+        {
+            return Err(ConfigError::DataDirOutsideHome);
+        }
+
+        // Preflight every entry so a name collision fails before anything is copied.
+        let mut entries: Vec<std::ffi::OsString> = Vec::new();
+        if self.root.exists() {
+            for entry in fs::read_dir(&self.root)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                let name_text = name.to_string_lossy();
+                if name_text == DATA_DIR_FILE || name_text == format!("{DATA_DIR_FILE}.tmp") {
+                    continue;
+                }
+                if target.join(&name).exists() {
+                    return Err(ConfigError::DataDirConflict(
+                        target.join(&name).display().to_string(),
+                    ));
+                }
+                entries.push(name);
+            }
+        }
+
+        // Record the source stamps before copying: a file edited while the copy runs then looks
+        // changed to `finish` and is copied again.
+        let mut manifest = BTreeMap::new();
+        for name in &entries {
+            collect_manifest(&self.root, Path::new(name), &mut manifest)?;
+        }
+
+        // Copy first. A failure removes whatever this call copied and leaves the original intact.
+        for name in &entries {
+            let source_entry = self.root.join(name);
+            let destination = target.join(name);
+            if let Err(error) = copy_entry(&source_entry, &destination) {
+                for name in &entries {
+                    let _ = remove_entry(&target.join(name));
+                }
+                return Err(ConfigError::Io(error));
+            }
+        }
+
+        Ok(PendingDataDir {
+            home: self.home.clone(),
+            source: self.root.clone(),
+            target,
+            source_canonical: source,
+            home_canonical: home,
+            same: false,
+            entries,
+            manifest,
+        })
+    }
+
+    /// Move every user-data entry synchronously to `root` and return a store rooted there.
+    pub fn relocate_to(&self, root: impl Into<PathBuf>) -> ConfigResult<Self> {
+        self.copy_data_dir(root)?.finish()
+    }
+
+    /// Write (or clear) the custom data-directory pointer in the home directory.
+    fn record_data_dir(&self, root: &Path) -> ConfigResult<()> {
+        fs::create_dir_all(&self.home)?;
+        let pointer = self.data_dir_pointer_path();
+        let home = fs::canonicalize(&self.home).unwrap_or_else(|_| self.home.clone());
+        let root_canonical = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        if root_canonical == home {
+            if pointer.exists() {
+                fs::remove_file(pointer)?;
+            }
+            return Ok(());
+        }
+        let file = DataDirFile {
+            version: DATA_DIR_VERSION,
+            path: root.to_path_buf(),
+        };
+        let contents = serde_json::to_string_pretty(&file)?;
+        let temporary = self.home.join(format!("{DATA_DIR_FILE}.tmp"));
+        fs::write(&temporary, contents)?;
+        fs::rename(temporary, pointer)?;
+        Ok(())
     }
 
     pub fn profiles_path(&self) -> PathBuf {
@@ -970,6 +1144,206 @@ impl ConfigStore {
     }
 }
 
+/// The custom data directory recorded in `home`, when its directory is reachable. A pointer whose
+/// directory is missing (an unplugged drive, for instance) falls back to the default location so
+/// the app can still start; the pointer itself is left in place for the next launch.
+fn load_data_dir(home: &Path) -> Option<PathBuf> {
+    let contents = fs::read_to_string(home.join(DATA_DIR_FILE)).ok()?;
+    let file: DataDirFile = serde_json::from_str(&contents).ok()?;
+    if file.path.is_dir() {
+        return Some(file.path);
+    }
+    // A deleted data folder whose parent still exists is recreated instead of silently switching
+    // back to the default location.
+    if file.path.parent().is_some_and(Path::is_dir) {
+        fs::create_dir_all(&file.path).ok()?;
+        if file.path.is_dir() {
+            return Some(file.path);
+        }
+    }
+    None
+}
+
+/// Copy a file or directory tree, used when the data directory moves to another volume.
+fn copy_entry(source: &Path, destination: &Path) -> std::io::Result<()> {
+    let metadata = fs::symlink_metadata(source)?;
+    if metadata.is_dir() {
+        fs::create_dir_all(destination)?;
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            copy_entry(&entry.path(), &destination.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else if metadata.is_file() {
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(source, destination)?;
+        Ok(())
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "unsupported file type in the data directory",
+        ))
+    }
+}
+
+/// Remove a copied file or directory tree again; only used to roll back a failed move.
+fn remove_entry(path: &Path) -> std::io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+impl PendingDataDir {
+    /// Reconcile edits made while the copy ran, write the pointer and drop the old entries.
+    ///
+    /// This runs on the caller's thread (the UI thread in the app), so no new edits can slip in
+    /// between the reconcile and the pointer switch.
+    pub fn finish(self) -> ConfigResult<ConfigStore> {
+        let store = ConfigStore {
+            home: self.home.clone(),
+            root: self.target.clone(),
+        };
+        if self.same {
+            store.record_data_dir(&self.target)?;
+            return Ok(store);
+        }
+        // The app can create a whole new top-level entry (a first backup folder, a new session
+        // file) while the copy runs; reconcile those too.
+        let mut entries = self.entries.clone();
+        if self.source.exists() {
+            for entry in fs::read_dir(&self.source)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                let name_text = name.to_string_lossy();
+                if name_text == DATA_DIR_FILE || name_text == format!("{DATA_DIR_FILE}.tmp") {
+                    continue;
+                }
+                if !entries.contains(&name) {
+                    if self.target.join(&name).exists() {
+                        for name in &entries {
+                            let _ = remove_entry(&self.target.join(name));
+                        }
+                        return Err(ConfigError::DataDirConflict(
+                            self.target.join(&name).display().to_string(),
+                        ));
+                    }
+                    entries.push(name);
+                }
+            }
+        }
+        // A file deleted (or replaced by a directory) while the copy ran must not survive in the
+        // target. Only paths recorded in the manifest are touched, never user files.
+        for relative in self.manifest.keys() {
+            if !self.source.join(relative).is_file() {
+                let target = self.target.join(relative);
+                if target.exists() {
+                    let _ = remove_entry(&target);
+                }
+            }
+        }
+        for name in &entries {
+            if !self.source.join(name).exists() {
+                let _ = remove_entry(&self.target.join(name));
+                continue;
+            }
+            if let Err(error) =
+                reconcile_entry(&self.source, &self.target, Path::new(name), &self.manifest)
+            {
+                for name in &entries {
+                    let _ = remove_entry(&self.target.join(name));
+                }
+                return Err(ConfigError::Io(error));
+            }
+        }
+        if let Err(error) = store.record_data_dir(&self.target) {
+            for name in &entries {
+                let _ = remove_entry(&self.target.join(name));
+            }
+            return Err(error);
+        }
+        // The target is complete and the pointer is in place; the old entries are now only extra
+        // copies, so a failed removal can be ignored.
+        for name in &entries {
+            let _ = remove_entry(&self.source.join(name));
+        }
+        if self.source_canonical != self.home_canonical {
+            let _ = fs::remove_dir(&self.source);
+        }
+        Ok(store)
+    }
+}
+
+/// Record every file's size and modification time under `relative`, so a later
+/// [`reconcile_entry`] can skip the files that did not change while the copy ran.
+fn collect_manifest(
+    root: &Path,
+    relative: &Path,
+    manifest: &mut BTreeMap<PathBuf, (u64, Option<std::time::SystemTime>)>,
+) -> std::io::Result<()> {
+    let path = root.join(relative);
+    let metadata = fs::symlink_metadata(&path)?;
+    if metadata.is_dir() {
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            collect_manifest(root, &relative.join(entry.file_name()), manifest)?;
+        }
+    } else if metadata.is_file() {
+        manifest.insert(
+            relative.to_path_buf(),
+            (metadata.len(), metadata.modified().ok()),
+        );
+    }
+    Ok(())
+}
+
+/// Bring one copied entry in line with the source, copying only files whose stamp changed since
+/// the manifest was recorded and any file that appeared after it.
+fn reconcile_entry(
+    source_root: &Path,
+    target_root: &Path,
+    relative: &Path,
+    manifest: &BTreeMap<PathBuf, (u64, Option<std::time::SystemTime>)>,
+) -> std::io::Result<()> {
+    let source = source_root.join(relative);
+    let target = target_root.join(relative);
+    let metadata = fs::symlink_metadata(&source)?;
+    if metadata.is_dir() {
+        fs::create_dir_all(&target)?;
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            reconcile_entry(
+                source_root,
+                target_root,
+                &relative.join(entry.file_name()),
+                manifest,
+            )?;
+        }
+        Ok(())
+    } else if metadata.is_file() {
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let stamp = (metadata.len(), metadata.modified().ok());
+        let unchanged = manifest
+            .get(relative)
+            .is_some_and(|recorded| *recorded == stamp);
+        if !(unchanged && target.is_file()) {
+            fs::copy(source, target)?;
+        }
+        Ok(())
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "unsupported file type in the data directory",
+        ))
+    }
+}
+
 /// Make a filesystem-safe path component from a connection id or database name.
 fn sanitize_component(value: &str) -> String {
     value
@@ -1160,5 +1534,100 @@ mod tests {
         assert_eq!(chosen.update_source.value(), "cnb");
         assert_eq!(UpdateSource::from_value("cnb"), UpdateSource::Cnb);
         assert_eq!(UpdateSource::from_value("nonsense"), UpdateSource::Github);
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "rustgrid-config-{name}-{}-{unique}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("temp dir");
+        path
+    }
+
+    #[test]
+    fn relocating_moves_the_data_and_records_a_pointer() {
+        let home = temp_dir("move-home");
+        let target = temp_dir("move-target");
+        let store = ConfigStore::with_root(&home);
+        fs::write(home.join("connections.json"), "[]").expect("profile");
+        fs::create_dir_all(home.join("queries").join("conn-1")).expect("query dir");
+        fs::write(
+            home.join("queries").join("conn-1").join("a.sql"),
+            "SELECT 1",
+        )
+        .expect("query");
+
+        let moved = store.relocate_to(target.clone()).expect("relocate");
+        assert_eq!(moved.home(), home);
+        assert_eq!(moved.root(), target);
+        assert!(target.join("connections.json").exists());
+        assert!(target.join("queries").join("conn-1").join("a.sql").exists());
+        assert!(!home.join("connections.json").exists());
+        let pointer = fs::read_to_string(home.join(DATA_DIR_FILE)).expect("pointer");
+        let pointer: DataDirFile = serde_json::from_str(&pointer).expect("pointer JSON");
+        assert_eq!(pointer.path, target);
+
+        let back = moved.relocate_to(home.clone()).expect("relocate back");
+        assert_eq!(back.root(), home);
+        assert!(home.join("connections.json").exists());
+        assert!(!home.join(DATA_DIR_FILE).exists());
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&target);
+    }
+
+    #[test]
+    fn finishing_a_data_dir_move_picks_up_edits_made_during_the_copy() {
+        let home = temp_dir("reconcile-home");
+        let target = temp_dir("reconcile-target");
+        let store = ConfigStore::with_root(&home);
+        fs::write(home.join("connections.json"), "before").expect("profile");
+        fs::write(home.join("settings.json"), "deleted").expect("settings");
+
+        let pending = store.copy_data_dir(target.clone()).expect("copy");
+        // The app keeps writing to the source while the copy runs.
+        fs::write(home.join("connections.json"), "after").expect("edit");
+        fs::write(home.join("session.json"), "new file").expect("new file");
+        fs::remove_file(home.join("settings.json")).expect("delete");
+
+        let moved = pending.finish().expect("finish");
+        assert_eq!(moved.root(), target);
+        assert_eq!(
+            fs::read_to_string(target.join("connections.json")).expect("profile"),
+            "after"
+        );
+        assert_eq!(
+            fs::read_to_string(target.join("session.json")).expect("new file"),
+            "new file"
+        );
+        assert!(
+            !target.join("settings.json").exists(),
+            "a file deleted during the copy does not reappear"
+        );
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&target);
+    }
+
+    #[test]
+    fn relocating_refuses_a_target_that_already_has_app_data() {
+        let home = temp_dir("conflict-home");
+        let target = temp_dir("conflict-target");
+        let store = ConfigStore::with_root(&home);
+        fs::write(home.join("connections.json"), "old").expect("profile");
+        fs::write(target.join("connections.json"), "other").expect("target profile");
+
+        let error = store.relocate_to(target.clone()).expect_err("collision");
+        assert!(error.to_string().contains("connections.json"));
+        assert!(
+            home.join("connections.json").exists(),
+            "a failed move leaves the original data in place"
+        );
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&target);
     }
 }

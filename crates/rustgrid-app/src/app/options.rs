@@ -1,15 +1,20 @@
 //! The Options window (设置): a separate OS window, opened from the titlebar's settings button.
 //!
-//! It hosts the 常规 page (the language selector, 启动时恢复 and 保留对象搜索), the 编辑器 page,
-//! which configures the SQL editor (a live preview, font family, font size, the Ctrl + wheel zoom,
-//! and the line-number / word-wrap toggles), the 快捷键 page (the query editor's 运行 / 运行已选
-//! keystrokes), the 数据 page (grid display) and 关于. Every edit is staged and only applied on 确定,
-//! so 取消 discards them — and 确定 pushes the 编辑器 settings into the editors that are already
-//! open instead of leaving them for the next tab. Like the Export/Import/User windows, `AppView`
-//! owns the state and this module renders it; `AppView::sync_dialog` is not involved.
+//! It hosts the 常规 page (the language selector, 启动时恢复 and 保留对象搜索), the 数据 page (where
+//! connections, queries, backups and the session are stored), the 编辑器 page, which configures the
+//! SQL editor (a live preview, font family, font size, the Ctrl + wheel zoom, and the line-number /
+//! word-wrap toggles), the 快捷键 page (the query editor's 运行 / 运行已选 keystrokes), the 表格
+//! page (grid display) and 关于. Every edit is staged and only applied on 确定, so 取消 discards
+//! them — and 确定 pushes the 编辑器 settings into the editors that are already open instead of
+//! leaving them for the next tab. Like the Export/Import/User windows, `AppView` owns the state and
+//! this module renders it; `AppView::sync_dialog` is not involved.
+
+use std::path::{Path, PathBuf};
 
 use super::*;
 use gpui_kit::component::switch::Switch;
+use rfd::AsyncFileDialog;
+use rustgrid_config::{ConfigError, PendingDataDir};
 
 /// The sentinel combo value for "use the built-in default font".
 const DEFAULT_FONT_VALUE: &str = "__default_font__";
@@ -215,6 +220,37 @@ fn resolve_editor_font(family: &str) -> String {
     }
 }
 
+/// A failed data-directory move. It stays typed until it reaches the UI, so the directory
+/// conflicts get a translated message instead of the config store's English one.
+enum DataDirMoveFailure {
+    Conflict(String),
+    Nested,
+    OutsideHome,
+    Other(String),
+}
+
+impl From<ConfigError> for DataDirMoveFailure {
+    fn from(error: ConfigError) -> Self {
+        match error {
+            ConfigError::DataDirConflict(path) => Self::Conflict(path),
+            ConfigError::DataDirNested => Self::Nested,
+            ConfigError::DataDirOutsideHome => Self::OutsideHome,
+            other => Self::Other(other.to_string()),
+        }
+    }
+}
+
+impl DataDirMoveFailure {
+    fn message(self) -> String {
+        match self {
+            Self::Conflict(path) => t!("options.data.err_conflict", path = path).to_string(),
+            Self::Nested => t!("options.data.err_nested").to_string(),
+            Self::OutsideHome => t!("options.data.err_outside_home").to_string(),
+            Self::Other(error) => t!("options.data.move_failed", error = error).to_string(),
+        }
+    }
+}
+
 /// The widest the settings column grows on a wide window. The reference layout keeps the
 /// controls in one readable column instead of stretching them across the whole pane.
 const OPTIONS_CONTENT_WIDTH: f32 = 620.0;
@@ -393,6 +429,10 @@ impl AppView {
         self.options_single_click_open = self.single_click_open;
         self.options_stop_on_error = self.stop_on_error;
         self.options_update_source = self.update_source;
+        self.options_data_dir = self.config.root().display().to_string();
+        self.options_data_dir_error = None;
+        self.options_data_dir_moving = false;
+        self.options_data_dir_close = false;
         self.set_options_max_statements(self.max_statements_per_run.to_string(), cx);
         self.recording_shortcut = None;
         self.ensure_shortcut_search(cx);
@@ -400,6 +440,8 @@ impl AppView {
         self.ensure_editor_combos(cx);
         self.ensure_update_source_combo(cx);
         self.sync_update_source_combo(cx);
+        self.ensure_data_dir_input(cx);
+        self.set_options_data_dir(self.options_data_dir.clone(), cx);
         let weak = cx.weak_entity();
         let app_entity = cx.entity();
         let focus = self.options_focus.clone();
@@ -456,6 +498,10 @@ impl AppView {
 
     /// Close the Options window (called from its footer/ESC, where the window is at hand).
     pub(super) fn close_options(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // A data-directory move cannot be cancelled safely: let it finish first, then close.
+        if self.options_data_dir_moving {
+            return;
+        }
         self.options_window = None;
         window.remove_window();
         cx.notify();
@@ -710,6 +756,203 @@ impl AppView {
         }
     }
 
+    /// Build the 数据 page's path field on the first open.
+    fn ensure_data_dir_input(&mut self, cx: &mut Context<'_, Self>) {
+        if self.options_data_dir_input.is_some() {
+            return;
+        }
+        let theme = self.theme;
+        let weak = cx.weak_entity();
+        let text = self.options_data_dir.clone();
+        let input = cx.new(move |cx| {
+            TextInput::new(
+                theme,
+                text,
+                TextInputOptions {
+                    placeholder: t!("options.data.directory").to_string().into(),
+                    icon: Some("icons/folder.svg"),
+                    ..Default::default()
+                },
+                cx,
+            )
+            .on_change(Rc::new(move |text, _window, cx| {
+                let _ = weak.update(cx, |app, cx| {
+                    app.options_data_dir = text.to_string();
+                    app.options_data_dir_error = None;
+                    cx.notify();
+                });
+            }))
+        });
+        self.options_data_dir_input = Some(input);
+    }
+
+    /// Stage a data directory (from the field or the folder picker) and clear any old error.
+    fn set_options_data_dir(&mut self, value: String, cx: &mut Context<'_, Self>) {
+        self.options_data_dir = value.clone();
+        self.options_data_dir_error = None;
+        if let Some(input) = self.options_data_dir_input.clone() {
+            input.update(cx, |input, cx| input.set_text(value, cx));
+        }
+        cx.notify();
+    }
+
+    /// Whether the staged 数据 page directory differs from the active one. An empty field counts
+    /// as changed so 应用 / 确定 can report it instead of silently ignoring it.
+    fn options_data_dir_changed(&self) -> bool {
+        let target = self.options_data_dir.trim();
+        target.is_empty() || Path::new(target) != self.config.root()
+    }
+
+    /// Open the native folder picker for the 数据 page.
+    fn browse_data_dir(&mut self, cx: &mut Context<'_, Self>) {
+        if self.options_data_dir_moving {
+            return;
+        }
+        let start = self.options_data_dir.trim().to_string();
+        let title = t!("options.data.directory").to_string();
+        cx.spawn(async move |this, cx| {
+            let mut dialog = AsyncFileDialog::new().set_title(title);
+            if !start.is_empty() && Path::new(&start).is_dir() {
+                dialog = dialog.set_directory(&start);
+            }
+            let Some(handle) = dialog.pick_folder().await else {
+                return;
+            };
+            let directory = handle.path().to_string_lossy().into_owned();
+            let _ = this.update(cx, move |app, cx| app.set_options_data_dir(directory, cx));
+        })
+        .detach();
+    }
+
+    fn restore_default_data_dir(&mut self, cx: &mut Context<'_, Self>) {
+        self.set_options_data_dir(self.config.home().display().to_string(), cx);
+    }
+
+    /// Apply the footer's 应用 / 确定. A staged data-directory change moves the user data on the
+    /// blocking pool first, because the backup tree can be large; the other settings are applied
+    /// once the store has been re-rooted.
+    fn apply_options_or_move(
+        &mut self,
+        close: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.options_data_dir_moving {
+            return;
+        }
+        if !self.options_data_dir_changed() {
+            if self.apply_options(window, cx) && close {
+                self.close_options(window, cx);
+            }
+            return;
+        }
+        let target = self.options_data_dir.trim().to_string();
+        if target.is_empty() {
+            self.options_data_dir_error = Some(t!("options.data.empty").to_string());
+            cx.notify();
+            return;
+        }
+        // A backup/restore/dump run writes under the current data directory from its own task;
+        // moving that directory underneath it would leave the in-flight file behind.
+        if self.backup_run_in_progress() {
+            self.options_data_dir_error = Some(t!("options.data.busy").to_string());
+            cx.notify();
+            return;
+        }
+        self.options_data_dir_moving = true;
+        self.options_data_dir_close = close;
+        self.options_data_dir_error = None;
+        cx.notify();
+        let config = self.config.clone();
+        let runtime = self.runtime.clone();
+        let old_root = self.config.root().to_path_buf();
+        cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn_blocking(move || config.copy_data_dir(target))
+                .await;
+            let result = match result {
+                Ok(Ok(pending)) => Ok(pending),
+                Ok(Err(error)) => Err(DataDirMoveFailure::from(error)),
+                Err(error) => Err(DataDirMoveFailure::Other(error.to_string())),
+            };
+            let _ = this.update(cx, move |app, cx| {
+                app.finish_data_dir_move(result, old_root, cx)
+            });
+        })
+        .detach();
+    }
+
+    /// The store has been re-rooted (or the move failed): refresh the paths that were resolved
+    /// against the old directory, then apply the remaining staged settings.
+    fn finish_data_dir_move(
+        &mut self,
+        result: Result<PendingDataDir, DataDirMoveFailure>,
+        old_root: PathBuf,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.options_data_dir_moving = false;
+        // `finish` reconciles edits made while the copy ran and writes the pointer. It runs here,
+        // on the UI thread, so nothing can be edited between the reconcile and the switch.
+        let result = match result {
+            Ok(pending) => pending.finish().map_err(DataDirMoveFailure::from),
+            Err(error) => Err(error),
+        };
+        let store = match result {
+            Ok(store) => store,
+            Err(error) => {
+                self.options_data_dir_error = Some(error.message());
+                self.options_data_dir_close = false;
+                cx.notify();
+                return;
+            }
+        };
+        self.config = Arc::new(store);
+        let new_root = self.config.root().to_path_buf();
+        self.options_data_dir = new_root.display().to_string();
+        self.options_data_dir_error = None;
+        if let Some(input) = self.options_data_dir_input.clone() {
+            let path = self.options_data_dir.clone();
+            input.update(cx, |input, cx| input.set_text(path, cx));
+        }
+        // Open query tabs keep the absolute `.sql` path they were bound to; move it with the data.
+        for tab in &mut self.queries {
+            if let Some(path) = tab.saved_path.as_ref()
+                && let Ok(relative) = path.strip_prefix(&old_root)
+            {
+                tab.saved_path = Some(new_root.join(relative));
+            }
+        }
+        self.refresh_query_files(cx);
+        // The list selection is keyed by the old absolute `.sql` paths.
+        self.query_selection = ListSelection::default();
+        self.saved_query_selected = None;
+        // The backup list stores absolute paths and the clipboard may point at a moved file.
+        self.refresh_backups(cx);
+        self.backup_clipboard = None;
+        let close = std::mem::take(&mut self.options_data_dir_close);
+        cx.notify();
+        self.apply_after_data_move(close, cx);
+    }
+
+    /// Finish an applied data-directory move with the Options window that is still open.
+    fn apply_after_data_move(&mut self, close: bool, cx: &mut Context<'_, Self>) {
+        let Some(handle) = self.options_window else {
+            return;
+        };
+        let weak = cx.weak_entity();
+        // Read the window from the Options window's own update, outside this AppView update. A
+        // nested `weak.update` here would borrow AppView twice (the tree-row pitfall).
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = weak.update(cx, |app, cx| {
+                    if app.apply_options(window, cx) && close {
+                        app.close_options(window, cx);
+                    }
+                });
+            });
+        });
+    }
+
     fn apply_options(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
         self.editor_font_family = self.options_editor_font_family.clone();
         self.editor_font_size = self.options_editor_font_size;
@@ -753,13 +996,6 @@ impl AppView {
         self.persist_settings();
         cx.notify();
         true
-    }
-
-    /// 确定: apply the staged settings and close the Options window.
-    fn apply_options_and_close(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.apply_options(window, cx) {
-            self.close_options(window, cx);
-        }
     }
 
     /// One entry of the left navigation: an icon and the page name in a rounded pill. The active
@@ -916,20 +1152,31 @@ impl AppView {
     /// the website's Settings page documents every option.
     fn options_page(&self, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
-        let title = match self.options_section {
-            OptionsSection::General => t!("options.general").to_string(),
-            OptionsSection::Editor => t!("options.editor").to_string(),
-            OptionsSection::Shortcuts => t!("options.shortcuts").to_string(),
-            OptionsSection::Data => t!("options.data").to_string(),
-            OptionsSection::About => t!("options.about").to_string(),
-        };
-        let header = div().flex().flex_col().gap_0p5().mb(px(18.0)).child(
+        // 数据 is the one page with no title: its navigation row already names it, and the page
+        // starts directly with 存储位置.
+        let header = (self.options_section != OptionsSection::Data).then(|| {
+            let title = match self.options_section {
+                OptionsSection::General => t!("options.general").to_string(),
+                OptionsSection::Data => String::new(),
+                OptionsSection::Editor => t!("options.editor").to_string(),
+                OptionsSection::Shortcuts => t!("options.shortcuts").to_string(),
+                OptionsSection::Grid => t!("options.grid").to_string(),
+                OptionsSection::About => t!("options.about").to_string(),
+            };
             div()
-                .text_size(px(15.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(theme.text))
-                .child(title),
-        );
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .mb(px(18.0))
+                .child(
+                    div()
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme.text))
+                        .child(title),
+                )
+                .into_any_element()
+        });
 
         let column = div()
             .flex()
@@ -949,7 +1196,7 @@ impl AppView {
                 .h_full()
                 .min_h(px(0.0))
                 .child(
-                    column.h_full().min_h(px(0.0)).child(header).child(
+                    column.h_full().min_h(px(0.0)).children(header).child(
                         div()
                             .flex()
                             .flex_col()
@@ -965,7 +1212,7 @@ impl AppView {
                 .flex_row()
                 .justify_center()
                 .w_full()
-                .child(column.child(header).child(self.options_body(cx)))
+                .child(column.children(header).child(self.options_body(cx)))
                 .into_any_element()
         }
     }
@@ -1054,7 +1301,7 @@ impl AppView {
         .detach();
     }
 
-    /// The left navigation: 常规, 编辑器, 快捷键, 表格 and 关于.
+    /// The left navigation: 常规, 数据, 编辑器, 快捷键, 表格 and 关于.
     fn options_nav(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
         div()
@@ -1078,6 +1325,19 @@ impl AppView {
                 )
                 .on_click(cx.listener(|this, _event, _window, cx| {
                     this.options_section = OptionsSection::General;
+                    cx.notify();
+                })),
+            )
+            .child(
+                self.options_nav_item(
+                    "options-data",
+                    "icons/database.svg",
+                    t!("options.data").to_string(),
+                    self.options_section == OptionsSection::Data,
+                )
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.options_section = OptionsSection::Data;
+                    this.recording_shortcut = None;
                     cx.notify();
                 })),
             )
@@ -1108,13 +1368,13 @@ impl AppView {
             )
             .child(
                 self.options_nav_item(
-                    "options-data",
+                    "options-grid",
                     "icons/table.svg",
-                    t!("options.data").to_string(),
-                    self.options_section == OptionsSection::Data,
+                    t!("options.grid").to_string(),
+                    self.options_section == OptionsSection::Grid,
                 )
                 .on_click(cx.listener(|this, _event, _window, cx| {
-                    this.options_section = OptionsSection::Data;
+                    this.options_section = OptionsSection::Grid;
                     this.recording_shortcut = None;
                     cx.notify();
                 })),
@@ -1136,9 +1396,10 @@ impl AppView {
     fn options_body(&self, cx: &mut Context<'_, Self>) -> AnyElement {
         match self.options_section {
             OptionsSection::General => self.options_general_body(cx).into_any_element(),
+            OptionsSection::Data => self.options_data_body(cx).into_any_element(),
             OptionsSection::Editor => self.options_editor_body(cx).into_any_element(),
             OptionsSection::Shortcuts => self.options_shortcuts_body(cx).into_any_element(),
-            OptionsSection::Data => self.options_data_body(cx).into_any_element(),
+            OptionsSection::Grid => self.options_grid_body(cx).into_any_element(),
             OptionsSection::About => self.options_about_body(cx).into_any_element(),
         }
     }
@@ -1414,8 +1675,109 @@ impl AppView {
             .into_any_element()
     }
 
-    /// The 表格 page: how the grid presents a table's data.
+    /// The 数据 page: where the connections, queries, backups and session are stored.
     fn options_data_body(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let busy = self.options_data_dir_moving;
+        let chose_other = self.options_data_dir_changed();
+        let at_default = Path::new(self.options_data_dir.trim()) == self.config.home();
+        let default_kind = if busy || at_default {
+            ButtonKind::Disabled
+        } else {
+            ButtonKind::Normal
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w_full()
+            .child(section_label(
+                theme,
+                t!("options.data.location").to_string(),
+            ))
+            .child(
+                settings_card(theme).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .w_full()
+                        .px(px(14.0))
+                        .py(px(11.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(theme.text))
+                                .child(t!("options.data.directory").to_string()),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(24.0))
+                                .children(self.options_data_dir_input.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .flex_wrap()
+                                .w_full()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(120.0))
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(if self.options_data_dir_error.is_some() {
+                                            theme.danger
+                                        } else {
+                                            theme.text_muted
+                                        }))
+                                        .when(busy, |hint| {
+                                            hint.child(t!("options.data.migrating").to_string())
+                                        })
+                                        .when(!busy && chose_other, |hint| {
+                                            hint.child(t!("options.data.will_move").to_string())
+                                        }),
+                                )
+                                .child(self.win_button(
+                                    "options-data-default",
+                                    t!("options.data.default").to_string(),
+                                    default_kind,
+                                    cx.listener(|this, _event, _window, cx| {
+                                        this.restore_default_data_dir(cx)
+                                    }),
+                                ))
+                                .child(self.win_button(
+                                    "options-data-browse",
+                                    t!("options.data.browse").to_string(),
+                                    if busy {
+                                        ButtonKind::Disabled
+                                    } else {
+                                        ButtonKind::Default
+                                    },
+                                    cx.listener(|this, _event, _window, cx| {
+                                        this.browse_data_dir(cx)
+                                    }),
+                                )),
+                        )
+                        .when_some(self.options_data_dir_error.clone(), |card, error| {
+                            card.child(
+                                div()
+                                    .w_full()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(theme.danger))
+                                    .child(error),
+                            )
+                        }),
+                ),
+            )
+    }
+
+    /// The 表格 page: how the grid presents a table's data.
+    fn options_grid_body(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
         div().flex().flex_col().gap_3().w_full().child(
             settings_card(theme)
@@ -1423,8 +1785,8 @@ impl AppView {
                     setting_row(
                         "options-grid-font",
                         theme,
-                        t!("options.data.grid").to_string(),
-                        Some(t!("options.data.grid_hint").to_string()),
+                        t!("options.grid.font").to_string(),
+                        Some(t!("options.grid.font_hint").to_string()),
                         font_controls(
                             Self::combo_element(&self.grid_font_combo),
                             Self::combo_element(&self.grid_size_combo),
@@ -1433,21 +1795,21 @@ impl AppView {
                     )
                     .on_mouse_down(
                         MouseButton::Right,
-                        self.copy_label_menu(t!("options.data.grid").to_string(), cx),
+                        self.copy_label_menu(t!("options.grid.font").to_string(), cx),
                     ),
                 )
                 .child(
                     toggle_row(
                         theme,
                         "options-grid-show-comments",
-                        t!("options.data.show_comments").to_string(),
-                        Some(t!("options.data.show_comments_hint").to_string()),
+                        t!("options.grid.show_comments").to_string(),
+                        Some(t!("options.grid.show_comments_hint").to_string()),
                         self.options_grid_show_comments,
                         true,
                     )
                     .on_mouse_down(
                         MouseButton::Right,
-                        self.copy_label_menu(t!("options.data.show_comments").to_string(), cx),
+                        self.copy_label_menu(t!("options.grid.show_comments").to_string(), cx),
                     )
                     .on_click(cx.listener(|this, _event, _window, cx| {
                         this.options_grid_show_comments = !this.options_grid_show_comments;
@@ -1458,14 +1820,14 @@ impl AppView {
                     toggle_row(
                         theme,
                         "options-grid-show-types",
-                        t!("options.data.show_types").to_string(),
-                        Some(t!("options.data.show_types_hint").to_string()),
+                        t!("options.grid.show_types").to_string(),
+                        Some(t!("options.grid.show_types_hint").to_string()),
                         self.options_grid_show_types,
                         true,
                     )
                     .on_mouse_down(
                         MouseButton::Right,
-                        self.copy_label_menu(t!("options.data.show_types").to_string(), cx),
+                        self.copy_label_menu(t!("options.grid.show_types").to_string(), cx),
                     )
                     .on_click(cx.listener(|this, _event, _window, cx| {
                         this.options_grid_show_types = !this.options_grid_show_types;
@@ -1476,14 +1838,14 @@ impl AppView {
                     toggle_row(
                         theme,
                         "options-grid-auto-save",
-                        t!("options.data.auto_save").to_string(),
-                        Some(t!("options.data.auto_save_hint").to_string()),
+                        t!("options.grid.auto_save").to_string(),
+                        Some(t!("options.grid.auto_save_hint").to_string()),
                         self.options_grid_auto_save,
                         false,
                     )
                     .on_mouse_down(
                         MouseButton::Right,
-                        self.copy_label_menu(t!("options.data.auto_save").to_string(), cx),
+                        self.copy_label_menu(t!("options.grid.auto_save").to_string(), cx),
                     )
                     .on_click(cx.listener(|this, _event, _window, cx| {
                         this.options_grid_auto_save = !this.options_grid_auto_save;
@@ -1903,6 +2265,7 @@ impl AppView {
             || self.options_restore_session != self.restore_session
             || self.options_single_click_open != self.single_click_open
             || self.options_stop_on_error != self.stop_on_error
+            || self.options_data_dir_changed()
             || self
                 .options_max_statements
                 .trim()
@@ -1946,6 +2309,7 @@ impl AppView {
                     this.options_single_click_open = false;
                     this.options_stop_on_error = false;
                     this.options_update_source = UpdateSource::default();
+                    this.restore_default_data_dir(cx);
                     this.set_options_max_statements(
                         rustgrid_config::DEFAULT_MAX_STATEMENTS.to_string(),
                         cx,
@@ -1963,30 +2327,38 @@ impl AppView {
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .child(self.dialog_button(
+                    .child(self.win_button(
                         "options-ok",
                         t!("form.ok").to_string(),
-                        true,
+                        if self.options_data_dir_moving {
+                            ButtonKind::Disabled
+                        } else {
+                            ButtonKind::Default
+                        },
                         cx.listener(|this, _event, window, cx| {
-                            this.apply_options_and_close(window, cx)
+                            this.apply_options_or_move(true, window, cx)
                         }),
                     ))
-                    .child(self.dialog_button(
+                    .child(self.win_button(
                         "options-cancel",
                         t!("form.cancel").to_string(),
-                        false,
+                        if self.options_data_dir_moving {
+                            ButtonKind::Disabled
+                        } else {
+                            ButtonKind::Normal
+                        },
                         cx.listener(|this, _event, window, cx| this.close_options(window, cx)),
                     ))
                     .child(self.win_button(
                         "options-apply",
                         t!("form.apply").to_string(),
-                        if self.options_changed() {
+                        if self.options_changed() && !self.options_data_dir_moving {
                             ButtonKind::Normal
                         } else {
                             ButtonKind::Disabled
                         },
                         cx.listener(|this, _event, window, cx| {
-                            this.apply_options(window, cx);
+                            this.apply_options_or_move(false, window, cx);
                         }),
                     )),
             )
@@ -2058,9 +2430,10 @@ pub(super) const OPTIONS_MAX_STATEMENTS: &str = "options-max-statements";
 fn options_section_label(section: OptionsSection) -> String {
     match section {
         OptionsSection::General => t!("options.general"),
+        OptionsSection::Data => t!("options.data"),
         OptionsSection::Editor => t!("options.editor"),
         OptionsSection::Shortcuts => t!("options.shortcuts"),
-        OptionsSection::Data => t!("options.data"),
+        OptionsSection::Grid => t!("options.grid"),
         OptionsSection::About => t!("options.about"),
     }
     .to_string()

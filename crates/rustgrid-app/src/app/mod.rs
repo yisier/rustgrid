@@ -2454,11 +2454,13 @@ const DEFAULT_PAGE_SIZE: u64 = 1_000;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OptionsSection {
     General,
+    /// The 数据 page: where the connections, queries, backups and session are stored.
+    Data,
     Editor,
     /// The 快捷键 page: the query editor's run shortcuts (Navicat's Ctrl+R / Ctrl+Shift+R).
     Shortcuts,
-    /// The 数据 page: grid display preferences (the field-comment toggle).
-    Data,
+    /// The 表格 page: grid display preferences (the field-comment toggle).
+    Grid,
     About,
 }
 
@@ -2913,6 +2915,16 @@ pub struct AppView {
     options_restore_session: bool,
     /// The staged 常规 page toggle (single-click opens objects), applied on OK.
     options_single_click_open: bool,
+    /// The staged 数据 page data directory, applied on OK. Empty means no valid value.
+    options_data_dir: String,
+    /// The 数据 page's editable data-directory field.
+    options_data_dir_input: Option<Entity<TextInput>>,
+    /// Why the last data-directory change failed, shown under the 数据 page's path.
+    options_data_dir_error: Option<String>,
+    /// A data-directory move is running on the blocking pool; the footer is disabled meanwhile.
+    options_data_dir_moving: bool,
+    /// Whether a successful move should close the Options window (确定) or keep it open (应用).
+    options_data_dir_close: bool,
     /// The Users 详细列表's active sort (点击表头 column).
     users_sort: DetailSort,
     /// The Backup 详细列表's active sort (点击表头 column).
@@ -3296,6 +3308,7 @@ impl AppView {
     ) -> Self {
         let secrets = config.load_secrets().unwrap_or_default();
         let settings = load_startup_settings(&config);
+        let data_dir = config.root().display().to_string();
         // 启动时恢复 owns every bit of restored tree state — the open connections/databases as well
         // as the expansion of connections, databases and groups. With it off, the tree starts
         // collapsed rather than reopening the groups the previous launch left expanded.
@@ -3804,6 +3817,11 @@ impl AppView {
             options_preserve_object_search: settings.preserve_object_search,
             options_restore_session: settings.restore_session,
             options_single_click_open: settings.single_click_open,
+            options_data_dir: data_dir,
+            options_data_dir_input: None,
+            options_data_dir_error: None,
+            options_data_dir_moving: false,
+            options_data_dir_close: false,
             users_sort: DetailSort::default(),
             backup_sort: DetailSort::default(),
             options_max_statements: settings.max_statements_per_run.to_string(),
