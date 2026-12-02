@@ -2974,6 +2974,9 @@ pub struct AppView {
     update_progress: Option<(u64, Option<u64>)>,
     /// Whether the once-per-launch startup update check has been kicked off.
     update_checked: bool,
+    /// Identifies the newest update check: a check that finishes after the 更新源 choice started
+    /// another one is stale and must not overwrite the newer result.
+    update_check_serial: u64,
     /// Last data revision handed to the cached `TreePane` / `TabBar`, so they re-render only when
     /// what they read from `AppView` actually changed (they are embedded with `.cached`, which
     /// otherwise freezes them until they are explicitly notified).
@@ -3850,6 +3853,7 @@ impl AppView {
             update_notes: None,
             update_progress: None,
             update_checked: false,
+            update_check_serial: 0,
             tree_revision: 0,
             tab_revision: 0,
             tree_layout,

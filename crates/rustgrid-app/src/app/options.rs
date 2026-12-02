@@ -502,6 +502,12 @@ impl AppView {
         if self.options_data_dir_moving {
             return;
         }
+        // A 更新源 pick is only saved by 应用 / 确定. Closing without applying discards it, so the
+        // check it started must not keep describing the discarded host: re-check the saved source.
+        if self.options_update_source != self.update_source {
+            self.options_update_source = self.update_source;
+            self.start_update_check(false, true, cx);
+        }
         self.options_window = None;
         window.remove_window();
         cx.notify();
@@ -533,7 +539,8 @@ impl AppView {
 
     /// Build the 关于 page's 更新源 dropdown on the first Options open, mirroring
     /// `ensure_language_combo`. The choice is staged like every other Options setting and only
-    /// applied on 确定.
+    /// persisted on 确定, but picking another source re-checks at once so the status line describes
+    /// the host now selected instead of the previous check's.
     fn ensure_update_source_combo(&mut self, cx: &mut Context<'_, Self>) {
         if self.update_source_combo.is_some() {
             return;
@@ -550,7 +557,13 @@ impl AppView {
                 .searchable(false)
                 .on_select(Rc::new(move |value, _window, cx| {
                     let _ = weak.update(cx, |app, cx| {
-                        app.options_update_source = UpdateSource::from_value(value);
+                        let source = UpdateSource::from_value(value);
+                        if app.options_update_source != source {
+                            app.options_update_source = source;
+                            // The dropdown sits right above the status; a switch must not leave
+                            // the previous source's "up to date" line claiming to be this one's.
+                            app.start_update_check(true, true, cx);
+                        }
                         cx.notify();
                     });
                 }))

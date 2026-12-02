@@ -214,7 +214,12 @@ Implemented as described below.
 
 - The 关于 page's 更新源 dropdown is an entity on `AppView` (`update_source_combo`), built on the
   first Options open; the value is **staged** (`options_update_source`) like every other Options
-  setting and applied by `apply_options` on 确定, so 取消 discards it.
+  setting and persisted by `apply_options` on 确定, so 取消 discards it. It is not dormant while
+  the window is open, though: checks and installs read the staged value
+  (`update.rs::active_update_source`), and picking another source starts a check right away, so
+  the status line below the dropdown never keeps the previous host's result. Closing without
+  applying re-checks the saved source; a check superseded either way is ignored through
+  `AppView::update_check_serial`, because its answer describes the host that is no longer shown.
 - `options_about_body` (in `update.rs`) renders it under 检查更新: 更新源 + GitHub / CNB.
 
 Locale keys (all three files: `en.yml`, `zh-CN.yml`, `ru.yml`): `about.update_source`.

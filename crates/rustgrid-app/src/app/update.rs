@@ -476,24 +476,58 @@ fn relaunch() {
 }
 
 impl AppView {
+    /// The source the next check or install uses.
+    ///
+    /// While 选项 is open the 更新源 dropdown's visible choice wins, so 检查更新 (and 更新) already
+    /// ask CNB the moment it is picked instead of waiting for 应用 / 确定; outside that window the
+    /// saved setting is the only truth (the startup check, the titlebar button).
+    fn active_update_source(&self) -> UpdateSource {
+        if self.options_window.is_some() {
+            self.options_update_source
+        } else {
+            self.update_source
+        }
+    }
+
     /// Start a background update check. Deliberately does not notify: the startup call runs during
     /// `render` (where a frame is already in progress) and the completion callback notifies.
     ///
     /// `manual` (the 关于 button) reports failures in the UI; the quiet startup check swallows them
     /// (a missing network or a repository with no releases yet must not raise a red flag on launch).
     pub(super) fn check_for_updates(&mut self, manual: bool, cx: &mut Context<'_, Self>) {
-        if self.update_status.is_busy() {
+        self.start_update_check(manual, false, cx);
+    }
+
+    /// [`check_for_updates`], with `replace` letting a new check supersede one already in flight.
+    /// That is what the 更新源 dropdown does: the running check asked the previous host, so its
+    /// result is stale and `update_check_serial` makes the handler ignore it when it lands.
+    pub(super) fn start_update_check(
+        &mut self,
+        manual: bool,
+        replace: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if matches!(
+            self.update_status,
+            UpdateStatus::Downloading | UpdateStatus::Installed
+        ) || (!replace && matches!(self.update_status, UpdateStatus::Checking))
+        {
             return;
         }
         self.update_status = UpdateStatus::Checking;
+        self.update_check_serial = self.update_check_serial.wrapping_add(1);
+        let serial = self.update_check_serial;
         let runtime = self.runtime.clone();
         let language = self.language;
-        let source = self.update_source;
+        let source = self.active_update_source();
         cx.spawn(async move |this, cx| {
             let result = runtime
                 .spawn_blocking(move || check_latest(source, language))
                 .await;
             let _ = this.update(cx, move |app, cx| {
+                if app.update_check_serial != serial {
+                    return;
+                }
                 match result {
                     Ok(Ok(Some((version, notes)))) => {
                         app.update_version = Some(version);
@@ -529,7 +563,7 @@ impl AppView {
             return;
         };
         let language = self.language;
-        let source = self.update_source;
+        let source = self.active_update_source();
         let runtime = self.runtime.clone();
         let fetch_version = version.clone();
         cx.spawn(async move |this, cx| {
@@ -578,7 +612,7 @@ impl AppView {
         self.update_progress = None;
         cx.notify();
         let runtime = self.runtime.clone();
-        let source = self.update_source;
+        let source = self.active_update_source();
         let (progress_tx, mut progress_rx) =
             tokio::sync::mpsc::unbounded_channel::<(u64, Option<u64>)>();
 
@@ -1090,10 +1124,16 @@ mod tests {
             [GITHUB_MANIFEST, CNB_MANIFEST]
         );
         let cnb = changelog_urls(UpdateSource::Cnb, "CHANGELOG_zh.md");
-        assert!(
-            cnb[0].starts_with("https://cnb.cool/yisier1/rustgrid/-/releases/latest/download/")
+        // The notes are plain repository files on both hosts (see "Release notes without the API"),
+        // not release assets: `Sync to CNB` mirrors the branches too.
+        assert_eq!(
+            cnb[0],
+            "https://cnb.cool/yisier1/rustgrid/-/git/raw/main/CHANGELOG_zh.md"
         );
-        assert!(cnb[1].starts_with("https://raw.githubusercontent.com/yisier/rustgrid/main/"));
+        assert_eq!(
+            cnb[1],
+            "https://raw.githubusercontent.com/yisier/rustgrid/main/CHANGELOG_zh.md"
+        );
     }
 
     #[test]
