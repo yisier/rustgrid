@@ -6,6 +6,14 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.21] - 2026-12-02
+
+### 修复
+
+- 连接：打开「使用 SSH/HTTP/SOCKS 隧道」后，隧道页立即显示其输入项
+  （[#76](https://github.com/yisier/rustgrid/issues/76)）。
+- 软件更新：切换「更新源」后立即用新源检查，取消则回到已保存源的结果。
+
 ## [0.1.20] - 2026-11-30
 
 ### 新增

@@ -10,6 +10,15 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [0.1.21] - 2026-12-02
+
+### Fixed
+
+- Connections: the Tunnel/Proxy page shows its fields as soon as Use an SSH/HTTP/SOCKS tunnel is
+  turned on ([#76](https://github.com/yisier/rustgrid/issues/76)).
+- Software Update: picking another Update source checks it at once, and Cancel returns to the saved
+  source's result.
+
 ## [0.1.20] - 2026-11-30
 
 ### Added
