@@ -791,6 +791,12 @@ impl AppView {
                                 ));
                             }
                         }
+                        // The tunnel page's inputs mirror the chain, so enabling or disabling the
+                        // switch has to rebuild them: otherwise the tab opens with no controls
+                        // until the relay mode is clicked again.
+                        this.form_tunnel_errors.clear();
+                        this.form_tunnel_select_open = false;
+                        this.rebuild_tunnel_inputs(cx);
                         cx.notify();
                     }))
                     .child(checkbox_box(tunnel_on, theme))
