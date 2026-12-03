@@ -418,13 +418,18 @@ impl Render for GridView {
                         .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
                             this.set_sort_hover(index, *hovered, cx);
                         }))
-                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                        .on_click(cx.listener(move |this, _event, window, cx| {
                             let rows = this.display_row_count();
                             if rows > 0 && index < this.state.visible_columns {
                                 this.state.selection =
                                     Some(CellSelection::single((rows - 1, index), (0, index)));
                             }
                             this.selecting_cells = false;
+                            // Selecting a whole column is a grid gesture, so the grid has to take
+                            // the keyboard like a cell click does: without this the header click
+                            // left focus wherever it was (e.g. the connection tree) and Delete,
+                            // Ctrl+A and the arrow keys silently did nothing on the selection.
+                            window.focus(&this.focus, cx);
                             cx.notify();
                         }))
                         .on_mouse_down(
