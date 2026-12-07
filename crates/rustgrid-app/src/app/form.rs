@@ -124,14 +124,12 @@ impl AppView {
         if let Some(index) = self.editing.take() {
             // Reconnecting resets the session (closes grids/designers and drops query results), so
             // only do it when something that affects the connection actually changed.
-            let unchanged = self.connections.get(index).is_some_and(|node| {
-                let mut old = node.profile.clone();
-                let mut new = profile.clone();
-                old.id = String::new();
-                new.id = String::new();
-                format!("{old:?}") == format!("{new:?}")
-                    && node.password == password
+            let transport_unchanged = self.connections.get(index).is_some_and(|node| {
+                connection_transport_matches(node, &profile, &password, true)
                     && node.password_saved == password_saved
+            });
+            let visible_databases_changed = self.connections.get(index).is_some_and(|node| {
+                node.profile.settings.visible_databases != profile.settings.visible_databases
             });
             if let Some(node) = self.connections.get_mut(index) {
                 let mut profile = profile;
@@ -145,9 +143,22 @@ impl AppView {
             self.persist_profiles(cx);
             self.persist_secrets(cx);
 
-            if unchanged {
+            if transport_unchanged && !visible_databases_changed {
                 // Nothing the live connection depends on changed; keep the session intact.
                 cx.notify();
+                return;
+            }
+            if transport_unchanged && visible_databases_changed {
+                // Only the visible-database filter changed: reload the tree list without
+                // tearing down the active connection or open grids.
+                if matches!(
+                    self.connections.get(index).map(|node| &node.status),
+                    Some(ConnectionStatus::Connected(_))
+                ) {
+                    self.load_databases(index, cx);
+                } else {
+                    cx.notify();
+                }
                 return;
             }
             self.toast(
@@ -309,9 +320,32 @@ impl AppView {
     }
 }
 
+/// Whether `node`'s live transport parameters match `profile` + `password` when ignoring
+/// `visible_databases` and generated ids.
+pub(super) fn connection_transport_matches(
+    node: &ConnectionNode,
+    profile: &rustgrid_core::ConnectionProfile,
+    password: &Option<String>,
+    check_name: bool,
+) -> bool {
+    let mut old = node.profile.clone();
+    let mut new = profile.clone();
+    old.id.clear();
+    new.id.clear();
+    old.settings.visible_databases.clear();
+    new.settings.visible_databases.clear();
+    if !check_name {
+        old.name.clear();
+        new.name.clear();
+    }
+    format!("{old:?}") == format!("{new:?}") && node.password == *password
+}
+
 /// The required fields of the active tunnel layer that are empty. The window edits a single layer
 /// (the first), so only that one is validated.
-fn missing_tunnel_fields(form: &ConnectionForm) -> BTreeSet<connection_form::TunnelField> {
+pub(super) fn missing_tunnel_fields(
+    form: &ConnectionForm,
+) -> BTreeSet<connection_form::TunnelField> {
     let mut missing = BTreeSet::new();
     let Some(layer) = form.settings.tunnel.first() else {
         return missing;

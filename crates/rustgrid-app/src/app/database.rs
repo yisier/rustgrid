@@ -350,6 +350,7 @@ impl AppView {
             form.error = None;
         }
         let runtime = self.runtime.clone();
+        let created_name = name.clone();
         cx.spawn(async move |this, cx| {
             let result = match runtime
                 .spawn(async move { connection.create_database(&name, &options).await })
@@ -365,6 +366,23 @@ impl AppView {
                         view.db_name_input = None;
                         view.db_collection_input = None;
                         view.db_dialog = None;
+                        let added =
+                            view.connections
+                                .get_mut(connection_index)
+                                .is_some_and(|node| {
+                                    let visible = &mut node.profile.settings.visible_databases;
+                                    if !visible.is_empty()
+                                        && !visible.iter().any(|db| db == &created_name)
+                                    {
+                                        visible.push(created_name);
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                });
+                        if added {
+                            view.persist_profiles(cx);
+                        }
                         view.load_databases(connection_index, cx);
                     }
                     Err(error) => {
@@ -478,6 +496,18 @@ impl AppView {
                                 &close_database,
                                 cx,
                             );
+                        }
+                        let removed =
+                            view.connections
+                                .get_mut(connection_index)
+                                .is_some_and(|node| {
+                                    let visible = &mut node.profile.settings.visible_databases;
+                                    let before = visible.len();
+                                    visible.retain(|db| db != &close_database);
+                                    visible.len() != before
+                                });
+                        if removed {
+                            view.persist_profiles(cx);
                         }
                         view.load_databases(connection_index, cx);
                     }

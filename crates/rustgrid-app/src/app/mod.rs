@@ -2743,6 +2743,8 @@ pub struct AppView {
     form_tunnel_select_anchor: Rc<RefCell<Point<Pixels>>>,
     /// The form as it was when the window opened, so 重置 can restore it.
     form_initial: Option<ConnectionForm>,
+    /// State for the connection form's 数据库 (visible-database filter) page.
+    form_db_picker: connection_form::FormDatabasePicker,
     /// The OS window hosting the New/Edit Connection form, if open.
     connection_window: Option<WindowHandle<gpui_kit::component::Root>>,
     /// Focus target for the connection window, so ESC works before any field is focused.
@@ -3655,6 +3657,7 @@ impl AppView {
             form_tunnel_select_open: false,
             form_tunnel_select_anchor: Rc::new(RefCell::new(Point::default())),
             form_initial: None,
+            form_db_picker: connection_form::FormDatabasePicker::default(),
             connection_window: None,
             form_focus: cx.focus_handle(),
             caret_visible: true,
@@ -4896,6 +4899,7 @@ impl AppView {
                 input.update(cx, |input, cx| input.set_theme(theme, cx));
             }
         }
+        self.form_db_picker.set_theme(theme, cx);
         self.object_search_input
             .update(cx, |input, cx| input.set_theme(theme, cx));
         self.tree_search_input

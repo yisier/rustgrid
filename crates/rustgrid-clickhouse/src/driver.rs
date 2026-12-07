@@ -107,6 +107,7 @@ impl Driver for ClickHouseDriver {
             connection_form: ConnectionFormSpec {
                 home: ConnectionHomePage::Network,
                 tabs: vec![
+                    ConnectionPage::Databases,
                     ConnectionPage::Tls,
                     ConnectionPage::Tunnel,
                     ConnectionPage::Advanced,

@@ -1,3 +1,5 @@
+use rustgrid_core::DatabaseInfo;
+
 use super::objects::ObjectLeafKind;
 use super::*;
 
@@ -300,6 +302,7 @@ impl AppView {
         self.rebuild_form_extra_inputs(cx);
         self.rebuild_form_engine_inputs(cx);
         self.rebuild_tunnel_inputs(cx);
+        self.rebuild_form_db_picker(cx);
         self.open_connection_window(name_focus, cx);
         cx.notify();
     }
@@ -688,7 +691,7 @@ impl AppView {
                 // `reload_objects`): the database's position in the new list, its name, and which
                 // of its lists were loaded before.
                 let mut reload: Vec<(usize, String, bool, bool)> = Vec::new();
-                let refresh_ok = result.is_ok();
+                let mut refresh_ok = result.is_ok();
                 if let Some(node) = view.connections.get_mut(index) {
                     // `previous` was taken before the node went `Loading`, so the databases that
                     // survive the refresh keep their open/expanded state and loaded tables.
@@ -696,14 +699,12 @@ impl AppView {
                     // A connection may be limited to a subset of its databases; an empty list means
                     // every database is shown.
                     let visible = node.profile.settings.visible_databases.clone();
-                    node.databases = match result {
+                    let resolved = resolve_visible_databases(result, &visible);
+                    refresh_ok = resolved.is_ok();
+                    node.databases = match resolved {
                         Ok(databases) => {
                             let merged: Vec<DatabaseNode> = databases
                                 .into_iter()
-                                .filter(|database| {
-                                    visible.is_empty()
-                                        || visible.iter().any(|name| name == &database.name)
-                                })
                                 .map(|database| {
                                     if let Some(position) = previous
                                         .iter()
@@ -2703,5 +2704,85 @@ impl AppView {
                 .iter()
                 .position(|design| design.read(cx).id == id)
         });
+    }
+}
+
+/// Apply a connection's `visible_databases` filter to the server's `list_databases()` result.
+///
+/// An empty `visible` list means every server database is shown. When `visible` is non-empty,
+/// matching server databases keep their server order, any remaining entries in `visible` (such as
+/// manually added databases not returned by the server) are appended, and a listing failure falls
+/// back to showing the configured `visible` entries directly.
+fn resolve_visible_databases(
+    result: rustgrid_core::Result<Vec<DatabaseInfo>>,
+    visible: &[String],
+) -> rustgrid_core::Result<Vec<DatabaseInfo>> {
+    if visible.is_empty() {
+        return result;
+    }
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    if let Ok(databases) = result {
+        for database in databases {
+            if visible.iter().any(|name| name == &database.name)
+                && seen.insert(database.name.clone())
+            {
+                out.push(database);
+            }
+        }
+    }
+    for name in visible {
+        if seen.insert(name.clone()) {
+            out.push(DatabaseInfo { name: name.clone() });
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db_list(names: &[&str]) -> Vec<DatabaseInfo> {
+        names
+            .iter()
+            .map(|name| DatabaseInfo {
+                name: (*name).to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn empty_visible_databases_keeps_server_result_unchanged() {
+        let ok = resolve_visible_databases(Ok(db_list(&["a", "b"])), &[]).unwrap();
+        assert_eq!(
+            ok.into_iter().map(|d| d.name).collect::<Vec<_>>(),
+            vec!["a", "b"]
+        );
+
+        let err = resolve_visible_databases(Err(Error::Query("denied".into())), &[]);
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn visible_databases_filters_server_list_and_keeps_manual_entries() {
+        let visible = vec!["b".to_string(), "manual_only".to_string(), "b".to_string()];
+        let resolved = resolve_visible_databases(Ok(db_list(&["a", "b", "c"])), &visible).unwrap();
+        assert_eq!(
+            resolved.into_iter().map(|d| d.name).collect::<Vec<_>>(),
+            vec!["b", "manual_only"]
+        );
+    }
+
+    #[test]
+    fn visible_databases_falls_back_when_server_listing_fails() {
+        let visible = vec!["app".to_string(), "analytics".to_string()];
+        let resolved =
+            resolve_visible_databases(Err(Error::Query("SHOW DATABASES denied".into())), &visible)
+                .unwrap();
+        assert_eq!(
+            resolved.into_iter().map(|d| d.name).collect::<Vec<_>>(),
+            vec!["app", "analytics"]
+        );
     }
 }
