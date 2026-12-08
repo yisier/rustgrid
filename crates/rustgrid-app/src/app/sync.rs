@@ -1051,7 +1051,10 @@ impl AppView {
                     if self.sync.existing_only && !table.in_target {
                         return false;
                     }
-                    table.has_changes(self.sync.mode, !cross_engine)
+                    // An unchecked row is not written, so it must not be counted either: the
+                    // toolbar's 同步 (N) and the confirmation used to name every changed row while
+                    // the run only wrote the checked ones.
+                    table.checked && table.has_changes(self.sync.mode, !cross_engine)
                 })
             })
             .collect()
@@ -1062,22 +1065,8 @@ impl AppView {
         self.planned_sync_indices().len()
     }
 
-    /// The tables the generated script covers: exactly the ones 同步 would write — the same planned
-    /// rows, minus the unchecked ones.
-    fn planned_script_indices(&self) -> Vec<usize> {
-        let same_engine = self.sync_same_engine();
-        self.planned_sync_indices()
-            .into_iter()
-            .filter(|index| {
-                self.sync.tables.get(*index).is_some_and(|table| {
-                    table.checked && table.has_changes(self.sync.mode, same_engine)
-                })
-            })
-            .collect()
-    }
-
     /// Generate the SQL a 同步 run would execute in the current mode — structure DDL, data DML, or
-    /// both — for [`Self::planned_script_indices`], and open the overlay that previews it. Nothing
+    /// both — for [`Self::planned_sync_indices`], and open the overlay that previews it. Nothing
     /// is written to the target.
     ///
     /// The structure half is rendered here; the data half may have to stream a table's rows (a full
@@ -1101,7 +1090,7 @@ impl AppView {
         let mode = self.sync.mode;
         let same_engine = self.sync_same_engine();
         let plans: Vec<SyncPlan> = self
-            .planned_script_indices()
+            .planned_sync_indices()
             .into_iter()
             .filter_map(|index| self.sync.tables.get(index))
             .map(|table| SyncPlan {
@@ -1223,16 +1212,6 @@ impl AppView {
             });
         })
         .detach();
-    }
-
-    /// Copy the generated migration script to the clipboard.
-    pub(super) fn copy_migration_sql(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(script) = self.sync.migration_script.clone() else {
-            return;
-        };
-        cx.write_to_clipboard(ClipboardItem::new_string(script));
-        self.sync.migration_note = Some(t!("sync.migration.copied").to_string());
-        cx.notify();
     }
 
     /// Write the generated migration script to a `.sql` file chosen through the system save dialog.
@@ -3424,10 +3403,11 @@ impl AppView {
             div()
                 .flex()
                 .flex_col()
+                .flex_1()
+                .min_h(px(0.0))
                 .items_center()
                 .justify_center()
                 .gap_2()
-                .h(px(200.0))
                 .rounded(px(4.0))
                 .border_1()
                 .border_color(rgb(theme.border))
@@ -3443,7 +3423,6 @@ impl AppView {
                 Some(script) => div()
                     .flex_1()
                     .min_h(px(0.0))
-                    .h(px(380.0))
                     .overflow_hidden()
                     .rounded(px(4.0))
                     .border_1()
@@ -3453,10 +3432,11 @@ impl AppView {
                 None => div()
                     .flex()
                     .flex_col()
+                    .flex_1()
+                    .min_h(px(0.0))
                     .items_center()
                     .justify_center()
                     .gap_2()
-                    .h(px(200.0))
                     .px_6()
                     .rounded(px(4.0))
                     .border_1()
@@ -3491,6 +3471,10 @@ impl AppView {
                     .flex_col()
                     .gap_2()
                     .w(px(760.0))
+                    // A definite height the body can grow into: with only `max_h` the panel sized
+                    // itself to its content, and the body's `flex_1` (basis 0) collapsed the script
+                    // to a couple of lines. `h_full` + `max_h` still shrinks on a short window.
+                    .h_full()
                     .max_h(px(560.0))
                     .p_4()
                     .rounded(px(8.0))
@@ -3560,19 +3544,6 @@ impl AppView {
                             ))
                             .when(script.is_some() && !loading, |row| {
                                 row.child(ui::button(
-                                    "sync-migration-copy",
-                                    t!("sync.migration.copy").to_string(),
-                                    ButtonKind::Normal,
-                                    theme,
-                                    {
-                                        let weak = weak.clone();
-                                        move |_event: &ClickEvent, _window, cx: &mut App| {
-                                            let _ = weak
-                                                .update(cx, |app, cx| app.copy_migration_sql(cx));
-                                        }
-                                    },
-                                ))
-                                .child(ui::button(
                                     "sync-migration-export",
                                     t!("sync.migration.export").to_string(),
                                     ButtonKind::Default,
@@ -4099,7 +4070,7 @@ impl AppView {
         // current mode, for the tables that run would touch, so the user can review or export them
         // before touching the target. The count is on the label and the button stays clickable at 0,
         // because "nothing to write" is an answer the overlay explains — a greyed-out button did not.
-        let migration_planned = self.planned_script_indices().len();
+        let migration_planned = self.planned_sync_tables();
         let migration = ui::button(
             "sync-migration",
             t!("sync.migration.button", count = migration_planned).to_string(),
