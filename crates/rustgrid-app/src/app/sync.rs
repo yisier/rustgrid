@@ -49,6 +49,9 @@ const SYNC_MAX_ROWS: u64 = 5_000;
 const SYNC_WRITE_BATCH: usize = 500;
 /// Statements rendered in the SQL preview before it summarizes the rest.
 const SYNC_PREVIEW_MAX_ROWS: usize = 200;
+/// Rows a generated script includes per full-copy table. A larger table is noted as truncated
+/// rather than producing a file nobody can review or wait for.
+const SYNC_SCRIPT_MAX_ROWS: u64 = 50_000;
 /// Changed rows rendered in the 数据比对 grid before it summarizes the rest.
 const SYNC_DISPLAY_MAX_ROWS: usize = 500;
 /// The 选项 popover's backdrop and panel paint priorities.
@@ -468,6 +471,11 @@ pub(super) struct SyncState {
     pub migration_open: bool,
     /// The result of the overlay's last 复制 / 导出, shown under the script.
     pub migration_note: Option<String>,
+    /// The script's data half is still streaming rows.
+    pub migration_loading: bool,
+    /// Bumped whenever a script is started or invalidated, so a stale generation task cannot write
+    /// its result over a newer comparison's.
+    pub migration_token: u64,
     /// The saved table selection to re-apply when the comparison installs its table list.
     pub pending_tables: Option<HashSet<String>>,
     /// The table to select again once a comparison installs its table list (the full re-compare).
@@ -584,6 +592,8 @@ impl SyncState {
             migration_script: None,
             migration_open: false,
             migration_note: None,
+            migration_loading: false,
+            migration_token: 0,
             pending_tables: None,
             pending_selected: None,
             generation: 0,
@@ -1052,82 +1062,167 @@ impl AppView {
         self.planned_sync_indices().len()
     }
 
-    /// The tables a structure migration would change, whatever mode the workbench is on: the same
-    /// rows a run would write, judged by 仅结构 (so a table whose rows differ but whose definition
-    /// does not is left out), and the checked ones only.
-    fn planned_migration_indices(&self) -> Vec<usize> {
+    /// The tables the generated script covers: exactly the ones 同步 would write — the same planned
+    /// rows, minus the unchecked ones.
+    fn planned_script_indices(&self) -> Vec<usize> {
         let same_engine = self.sync_same_engine();
-        self.sync
-            .visible_indices(SyncMode::Schema, same_engine, self.sync.hide_same)
+        self.planned_sync_indices()
             .into_iter()
             .filter(|index| {
                 self.sync.tables.get(*index).is_some_and(|table| {
-                    if self.sync.existing_only && !table.in_target {
-                        return false;
-                    }
-                    table.checked && table.has_changes(SyncMode::Schema, same_engine)
+                    table.checked && table.has_changes(self.sync.mode, same_engine)
                 })
             })
             .collect()
     }
 
-    /// Generate the structure-migration script for [`Self::planned_migration_indices`] and open the
-    /// overlay that previews it. Nothing is written to the target: the script is the DDL a 仅结构
-    /// run would apply, in the same dependency order.
+    /// Generate the SQL a 同步 run would execute in the current mode — structure DDL, data DML, or
+    /// both — for [`Self::planned_script_indices`], and open the overlay that previews it. Nothing
+    /// is written to the target.
+    ///
+    /// The structure half is rendered here; the data half may have to stream a table's rows (a full
+    /// copy), so it runs in a task and the overlay shows a loading state meanwhile.
     pub(super) fn generate_migration_sql(&mut self, cx: &mut Context<'_, Self>) {
-        if self.sync.running || self.sync.comparing || !self.sync_connections_ready() {
+        if self.sync.running
+            || self.sync.comparing
+            || self.sync.migration_loading
+            || !self.sync_connections_ready()
+        {
             return;
         }
-        let Some(connection) = self
-            .sync
-            .target_connection
-            .and_then(|index| self.connection_arc(index))
+        let (Some(source_index), Some(target_index)) =
+            (self.sync.source_connection, self.sync.target_connection)
         else {
             return;
         };
+        let Some(target) = self.connection_arc(target_index) else {
+            return;
+        };
+        let mode = self.sync.mode;
+        let same_engine = self.sync_same_engine();
         let plans: Vec<SyncPlan> = self
-            .planned_migration_indices()
+            .planned_script_indices()
             .into_iter()
             .filter_map(|index| self.sync.tables.get(index))
             .map(|table| SyncPlan {
                 name: table.name.clone(),
                 target_name: table.target_name.clone(),
                 in_target: table.in_target,
-                has_key: false,
+                has_key: table.has_key(),
                 source_schema: table.source_schema.clone(),
                 target_schema: table.target_schema.clone(),
                 schema_changes: table.schema_changes.clone(),
-                // The structure stage never reads rows; leaving the diff out keeps a large data
-                // comparison from being cloned just to order and render DDL.
-                data: DataDiff::default(),
-                force_transfer: false,
-                skip_write: Vec::new(),
+                data: table.data.clone(),
+                force_transfer: table.force_transfer,
+                skip_write: self.skipped_write_columns(table, source_index),
             })
             .collect();
-        let plans = order_plans_for_creation(plans, SyncMode::Schema);
-        let mut entries: Vec<(String, Option<String>)> = Vec::with_capacity(plans.len());
-        for plan in &plans {
-            // A migration creates a table the target lacks and alters one it has; it never drops,
-            // so 全量传输's recreate-everything rule does not apply here.
-            let sql = self.sync_structure_sql(
-                plan.source_schema.as_ref(),
-                plan.target_schema.as_ref(),
-                &plan.target_name,
-                !plan.in_target,
-                &connection,
-            );
-            entries.push((plan.name.clone(), sql));
+        // Nothing to write is a real answer (every compared table is identical in this mode), so the
+        // overlay still opens and says so — a greyed-out button left the user guessing.
+        if plans.is_empty() {
+            self.sync.migration_script = None;
+            self.sync.migration_note = None;
+            self.sync.migration_open = true;
+            cx.notify();
+            return;
         }
+        let plans = order_plans_for_creation(plans, mode);
+        // The structure half needs no I/O, so it is rendered before the task starts.
+        let structures: Vec<Option<String>> = plans
+            .iter()
+            .map(|plan| {
+                if !mode.uses_schema() {
+                    return None;
+                }
+                let drop_first = mode == SyncMode::Transfer && plan.in_target && same_engine;
+                let recreate = drop_first || !plan.in_target;
+                let sql = self.sync_structure_sql(
+                    plan.source_schema.as_ref(),
+                    plan.target_schema.as_ref(),
+                    &plan.target_name,
+                    recreate,
+                    &target,
+                )?;
+                Some(if drop_first {
+                    let dialect = self.driver_dialect(target_index);
+                    format!(
+                        "DROP TABLE IF EXISTS {};\n{sql}",
+                        dialect.quote_table_name(&plan.target_name)
+                    )
+                } else {
+                    sql
+                })
+            })
+            .collect();
+
         let header = vec![
-            "-- RustGrid structure migration".to_string(),
+            "-- RustGrid sync script".to_string(),
+            format!("-- mode: {}", sync_mode_label(mode)),
             format!("-- source: {}", self.sync_scope_label(true)),
             format!("-- target: {}", self.sync_scope_label(false)),
-            format!("-- tables: {}", entries.len()),
+            format!("-- tables: {}", plans.len()),
         ];
-        self.sync.migration_script = Some(build_migration_script(&header, &entries));
+        let source = self.connection_arc(source_index);
+        let source_database = self.sync.source_database.clone();
+        let include_delete = self.sync.include_delete;
+        let dialect = self.driver_dialect(target_index);
+        let runtime = self.runtime.clone();
+        let token = self.sync.migration_token.wrapping_add(1);
+        self.sync.migration_token = token;
+        self.sync.migration_loading = true;
+        self.sync.migration_script = None;
         self.sync.migration_note = None;
         self.sync.migration_open = true;
         cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let mut entries: Vec<(String, String)> = Vec::with_capacity(plans.len());
+            for (plan, structure) in plans.iter().zip(structures) {
+                let mut body = String::new();
+                match structure.as_deref() {
+                    Some(sql) if !sql.trim().is_empty() => {
+                        body.push_str(sql.trim_end());
+                        body.push('\n');
+                    }
+                    Some(_) => body.push_str("-- no structure change\n"),
+                    // A mode without a structure stage emits nothing; one that has it could not
+                    // build the DDL (an existing table across two engines, or an unreadable source
+                    // definition), and says so instead of dropping the table silently.
+                    None if mode.uses_schema() => {
+                        body.push_str("-- skipped: no DDL could be generated for this table\n")
+                    }
+                    None => {}
+                }
+                if mode.uses_data() {
+                    body.push_str(
+                        &render_sync_data_sql(
+                            runtime.clone(),
+                            source.clone(),
+                            &source_database,
+                            plan,
+                            mode,
+                            same_engine,
+                            include_delete,
+                            dialect,
+                        )
+                        .await,
+                    );
+                }
+                entries.push((plan.name.clone(), body));
+            }
+            let script = build_migration_script(&header, &entries);
+            let _ = this.update(cx, |view, cx| {
+                // A newer comparison (or a reopened configuration) owns the overlay now; this
+                // generation's script is stale and must not land on top of it.
+                if view.sync.migration_token != token {
+                    return;
+                }
+                view.sync.migration_loading = false;
+                view.sync.migration_script = Some(script);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Copy the generated migration script to the clipboard.
@@ -1678,6 +1773,8 @@ impl AppView {
         self.sync.migration_open = false;
         self.sync.migration_script = None;
         self.sync.migration_note = None;
+        self.sync.migration_loading = false;
+        self.sync.migration_token = self.sync.migration_token.wrapping_add(1);
     }
 
     /// Write the window's current scope, mode, options and table selection into `transfers.json`.
@@ -1961,6 +2058,8 @@ impl AppView {
         self.sync.migration_open = false;
         self.sync.migration_script = None;
         self.sync.migration_note = None;
+        self.sync.migration_loading = false;
+        self.sync.migration_token = self.sync.migration_token.wrapping_add(1);
         let (Some(source_index), Some(target_index)) =
             (self.sync.source_connection, self.sync.target_connection)
         else {
@@ -3300,19 +3399,84 @@ impl AppView {
         root.into_any_element()
     }
 
-    /// The overlay that previews the generated structure-migration script: a read-only SQL editor
-    /// (so a drag selects and Ctrl+C copies) plus 复制 / 导出 / 关闭. It sits over the workbench like
-    /// the run confirmation — the sync window is its own OS window, so the main window's dialog
-    /// machinery is not involved.
+    /// The overlay that previews the generated sync script: a read-only SQL editor (so a drag selects
+    /// and Ctrl+C copies) plus 复制 / 导出 / 关闭. It sits over the workbench like the run confirmation
+    /// — the sync window is its own OS window, so the main window's dialog machinery is not involved.
     fn render_sync_migration(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
         let weak = cx.weak_entity();
-        let script = self.sync.migration_script.clone().unwrap_or_default();
+        let script = self.sync.migration_script.clone();
         let note = self.sync.migration_note.clone();
+        let loading = self.sync.migration_loading;
         let tables = script
-            .lines()
-            .filter(|line| line.starts_with("-- table: "))
-            .count();
+            .as_deref()
+            .map(|script| {
+                script
+                    .lines()
+                    .filter(|line| line.starts_with("-- table: "))
+                    .count()
+            })
+            .unwrap_or(0);
+        // A full copy streams the source's rows, which takes a while; with nothing to write there is
+        // no script to read, copy or export, so the body explains the situation instead of showing an
+        // empty editor.
+        let body: AnyElement = if loading {
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .h(px(200.0))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(rgb(theme.border))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rgb(theme.text_muted))
+                        .child(t!("sync.migration.loading").to_string()),
+                )
+                .into_any_element()
+        } else {
+            match script.as_deref() {
+                Some(script) => div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .h(px(380.0))
+                    .overflow_hidden()
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(rgb(theme.border))
+                    .child(self.render_sql_preview("sync-migration", script, cx))
+                    .into_any_element(),
+                None => div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .h(px(200.0))
+                    .px_6()
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(rgb(theme.border))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme.text))
+                            .child(t!("sync.migration.empty_title").to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(theme.text_muted))
+                            .child(t!("sync.migration.empty_body").to_string()),
+                    )
+                    .into_any_element(),
+            }
+        };
         div()
             .absolute()
             .inset_0()
@@ -3353,21 +3517,16 @@ impl AppView {
                                     .text_size(px(12.0))
                                     .text_color(rgb(theme.text_muted))
                                     .child(
-                                        t!("sync.migration.summary", tables = tables).to_string(),
+                                        t!(
+                                            "sync.migration.summary",
+                                            tables = tables,
+                                            mode = sync_mode_label(self.sync.mode)
+                                        )
+                                        .to_string(),
                                     ),
                             ),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h(px(0.0))
-                            .h(px(380.0))
-                            .overflow_hidden()
-                            .rounded(px(4.0))
-                            .border_1()
-                            .border_color(rgb(theme.border))
-                            .child(self.render_sql_preview("sync-migration", &script, cx)),
-                    )
+                    .child(body)
                     .when(note.is_some(), |panel| {
                         panel.child(
                             div()
@@ -3399,28 +3558,31 @@ impl AppView {
                                     }
                                 },
                             ))
-                            .child(ui::button(
-                                "sync-migration-copy",
-                                t!("sync.migration.copy").to_string(),
-                                ButtonKind::Normal,
-                                theme,
-                                {
-                                    let weak = weak.clone();
+                            .when(script.is_some() && !loading, |row| {
+                                row.child(ui::button(
+                                    "sync-migration-copy",
+                                    t!("sync.migration.copy").to_string(),
+                                    ButtonKind::Normal,
+                                    theme,
+                                    {
+                                        let weak = weak.clone();
+                                        move |_event: &ClickEvent, _window, cx: &mut App| {
+                                            let _ = weak
+                                                .update(cx, |app, cx| app.copy_migration_sql(cx));
+                                        }
+                                    },
+                                ))
+                                .child(ui::button(
+                                    "sync-migration-export",
+                                    t!("sync.migration.export").to_string(),
+                                    ButtonKind::Default,
+                                    theme,
                                     move |_event: &ClickEvent, _window, cx: &mut App| {
                                         let _ =
-                                            weak.update(cx, |app, cx| app.copy_migration_sql(cx));
-                                    }
-                                },
-                            ))
-                            .child(ui::button(
-                                "sync-migration-export",
-                                t!("sync.migration.export").to_string(),
-                                ButtonKind::Default,
-                                theme,
-                                move |_event: &ClickEvent, _window, cx: &mut App| {
-                                    let _ = weak.update(cx, |app, cx| app.export_migration_sql(cx));
-                                },
-                            )),
+                                            weak.update(cx, |app, cx| app.export_migration_sql(cx));
+                                    },
+                                ))
+                            }),
                     ),
             )
             .into_any_element()
@@ -3933,13 +4095,15 @@ impl AppView {
             theme,
             cx.listener(|this, _event, _window, cx| this.request_sync_run(cx)),
         );
-        // 生成迁移 SQL writes nothing: it renders the DDL a 仅结构 run would apply, for the tables
-        // such a run would touch, so the user can review or export it before touching the target.
-        let migration_planned = self.planned_migration_indices().len();
+        // 生成迁移 SQL writes nothing: it renders the statements a 同步 run would execute in the
+        // current mode, for the tables that run would touch, so the user can review or export them
+        // before touching the target. The count is on the label and the button stays clickable at 0,
+        // because "nothing to write" is an answer the overlay explains — a greyed-out button did not.
+        let migration_planned = self.planned_script_indices().len();
         let migration = ui::button(
             "sync-migration",
-            t!("sync.migration.button").to_string(),
-            if migration_planned == 0 || running || self.sync.comparing || !ready {
+            t!("sync.migration.button", count = migration_planned).to_string(),
+            if running || self.sync.comparing || self.sync.migration_loading || !ready {
                 ButtonKind::Disabled
             } else {
                 ButtonKind::Normal
@@ -6199,31 +6363,194 @@ fn values_without_skipped(
         .collect()
 }
 
-/// Assemble the structure-migration script from per-table DDL, in the order given.
+/// Assemble the sync script from per-table bodies, in the order given.
 ///
-/// `entries` pairs a table name with the DDL that turns the target into the source's shape: `None`
-/// marks a table no DDL could be generated for (an existing table across two engines, or a source
-/// definition that could not be read), and an empty string a table that needs no change — both are
-/// noted rather than silently dropped, so the script accounts for every table the comparison
+/// `entries` pairs a table name with that table's statements, notes included — a table with nothing
+/// to write says so instead of disappearing, so the script accounts for every table the comparison
 /// reported. Comments are plain `--` lines in English, the way the dump's `-- Date:` header already
 /// is: the script is an artifact to run, not UI text.
-fn build_migration_script(header: &[String], entries: &[(String, Option<String>)]) -> String {
+fn build_migration_script(header: &[String], entries: &[(String, String)]) -> String {
     let mut out = String::new();
     for line in header {
         out.push_str(line);
         out.push('\n');
     }
-    for (name, sql) in entries {
+    for (name, body) in entries {
         out.push('\n');
         out.push_str(&format!("-- table: {name}\n"));
-        match sql {
-            Some(sql) if !sql.trim().is_empty() => {
-                out.push_str(sql.trim_end());
-                out.push('\n');
-            }
-            Some(_) => out.push_str("-- no structure change\n"),
-            None => out.push_str("-- skipped: no DDL could be generated for this table\n"),
+        out.push_str(body);
+        if !body.ends_with('\n') {
+            out.push('\n');
         }
+    }
+    out
+}
+
+/// The data half of one table's script: the statements a run would execute for it.
+///
+/// A full copy (a table the target lacks, 全量传输, or a per-table full overwrite) has no diff to
+/// render, so the source's rows are streamed — hence `async` — and capped at
+/// [`SYNC_SCRIPT_MAX_ROWS`]. An incremental table renders the comparison's own rows, which the
+/// comparison already capped, and says so when that cap was hit.
+#[allow(clippy::too_many_arguments)]
+async fn render_sync_data_sql(
+    runtime: Arc<Runtime>,
+    source: Option<Arc<dyn Connection>>,
+    source_database: &str,
+    plan: &SyncPlan,
+    mode: SyncMode,
+    same_engine: bool,
+    include_delete: bool,
+    dialect: rustgrid_core::DriverDialect,
+) -> String {
+    let mut out = String::new();
+    // The structure half creates the table in exactly these cases (see `generate_migration_sql`).
+    let dropped = mode == SyncMode::Transfer && plan.in_target && same_engine;
+    let creates = mode.uses_schema() && (dropped || !plan.in_target);
+    if !plan.in_target && !creates {
+        out.push_str("-- skipped: the target has no such table and this mode does not create it\n");
+        return out;
+    }
+
+    let full_copy = mode == SyncMode::Transfer || plan.force_transfer || !plan.in_target;
+    if full_copy {
+        // The run empties an existing target first; a table the script drops or creates is empty.
+        if plan.in_target && !dropped {
+            out.push_str(&format!(
+                "DELETE FROM {};\n",
+                dialect.quote_table_name(&plan.target_name)
+            ));
+        }
+        let Some(source) = source else {
+            out.push_str("-- error: the source connection is not available\n");
+            return out;
+        };
+        // Only columns the target has are written, exactly as the run's copy filters them.
+        let target_columns: Option<HashSet<String>> = plan.target_schema.as_ref().map(|schema| {
+            schema
+                .columns
+                .iter()
+                .map(|column| column.name.to_lowercase())
+                .collect()
+        });
+        let order_by: Vec<SortColumn> = plan
+            .source_schema
+            .as_ref()
+            .map(|schema| {
+                schema
+                    .columns
+                    .iter()
+                    .filter(|column| column.primary_key)
+                    .map(|column| SortColumn {
+                        column: column.name.clone(),
+                        descending: false,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut page = 0u64;
+        let mut rendered = 0u64;
+        loop {
+            let request = PageRequest::new(page, SYNC_PAGE_SIZE).with_order_by(order_by.clone());
+            let connection = source.clone();
+            let database = source_database.to_string();
+            let table = plan.name.clone();
+            let fetched = match runtime
+                .spawn(async move { connection.fetch_page(&database, &table, request).await })
+                .await
+            {
+                Ok(Ok(page)) => page,
+                Ok(Err(error)) => {
+                    out.push_str(&format!("-- error: {error}\n"));
+                    return out;
+                }
+                Err(error) => {
+                    out.push_str(&format!("-- error: {error}\n"));
+                    return out;
+                }
+            };
+            let count = fetched.rows.len();
+            if count == 0 {
+                break;
+            }
+            for row in &fetched.rows {
+                let values: Vec<(String, Option<String>)> = fetched
+                    .columns
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, column)| {
+                        target_columns
+                            .as_ref()
+                            .is_none_or(|names| names.contains(&column.name.to_lowercase()))
+                    })
+                    .filter(|(_, column)| {
+                        !plan
+                            .skip_write
+                            .iter()
+                            .any(|skipped| skipped.eq_ignore_ascii_case(&column.name))
+                    })
+                    .filter_map(|(index, column)| {
+                        Some((column.name.clone(), row.get(index)?.as_edit_value()))
+                    })
+                    .collect();
+                if values.is_empty() {
+                    continue;
+                }
+                let change = RowChange {
+                    kind: RowChangeKind::Insert,
+                    keys: Vec::new(),
+                    values,
+                    changes: Vec::new(),
+                };
+                out.push_str(&render_change_sql(&plan.target_name, &change, dialect));
+                out.push('\n');
+                rendered += 1;
+                if rendered >= SYNC_SCRIPT_MAX_ROWS {
+                    out.push_str(&format!(
+                        "-- truncated: only the first {SYNC_SCRIPT_MAX_ROWS} rows are included\n"
+                    ));
+                    return out;
+                }
+            }
+            if count < SYNC_PAGE_SIZE as usize {
+                break;
+            }
+            page += 1;
+        }
+        if rendered == 0 {
+            out.push_str("-- skipped: no column of this table can be written to the target\n");
+        }
+        return out;
+    }
+
+    if !plan.has_key {
+        out.push_str("-- no primary key: a run copies this table in full instead of row by row\n");
+        return out;
+    }
+    if plan.data.is_empty() {
+        out.push_str("-- no data change\n");
+        return out;
+    }
+    if plan.data.truncated {
+        out.push_str("-- warning: the comparison hit its row cap, so this diff is partial\n");
+    }
+    for change in &plan.data.rows {
+        if change.kind == RowChangeKind::Delete && !include_delete {
+            continue;
+        }
+        let values = values_without_skipped(&change.values, &plan.skip_write);
+        // A row whose every writable column is generated is not written by the run either.
+        if values.is_empty() && change.kind != RowChangeKind::Delete {
+            continue;
+        }
+        let rendered = RowChange {
+            kind: change.kind,
+            keys: change.keys.clone(),
+            values,
+            changes: Vec::new(),
+        };
+        out.push_str(&render_change_sql(&plan.target_name, &rendered, dialect));
+        out.push('\n');
     }
     out
 }
@@ -6858,36 +7185,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn migration_script_keeps_every_table_in_order_and_notes_the_skipped_ones() {
-        let header = vec!["-- RustGrid structure migration".to_string()];
+    fn migration_script_keeps_every_table_in_order_with_its_body() {
+        let header = vec!["-- RustGrid sync script".to_string()];
         let entries = vec![
             (
                 "users".to_string(),
-                Some("CREATE TABLE `users` (\n  `id` bigint\n);".to_string()),
+                "CREATE TABLE `users` (\n  `id` bigint\n);\n".to_string(),
             ),
             (
                 "orders".to_string(),
-                Some("ALTER TABLE `orders` ADD `x` int;".to_string()),
+                "ALTER TABLE `orders` ADD `x` int;\nINSERT INTO `orders` (`id`) VALUES (1);\n"
+                    .to_string(),
             ),
-            ("legacy".to_string(), None),
-            ("same".to_string(), Some("   \n".to_string())),
+            // A table with nothing to write still says so instead of disappearing.
+            ("legacy".to_string(), "-- no data change\n".to_string()),
+            ("blank".to_string(), String::new()),
         ];
         let script = build_migration_script(&header, &entries);
-        assert!(script.starts_with("-- RustGrid structure migration\n"));
+        assert!(script.starts_with("-- RustGrid sync script\n"));
         // The order is the caller's dependency order, and every table is accounted for.
         let tables: Vec<&str> = script
             .lines()
             .filter_map(|line| line.strip_prefix("-- table: "))
             .collect();
-        assert_eq!(tables, vec!["users", "orders", "legacy", "same"]);
+        assert_eq!(tables, vec!["users", "orders", "legacy", "blank"]);
         assert!(script.contains("CREATE TABLE `users` (\n  `id` bigint\n);\n"));
-        assert!(script.contains("ALTER TABLE `orders` ADD `x` int;\n"));
-        // A table that no DDL could be generated for, and one that needs no change, say so instead
-        // of silently disappearing from the script.
-        assert!(script.contains("-- skipped: no DDL could be generated for this table"));
-        assert!(script.contains("-- no structure change"));
-        // Nothing is emitted for an empty DDL beyond the note.
-        assert!(!script.contains("   \n"));
+        assert!(script.contains("INSERT INTO `orders` (`id`) VALUES (1);\n"));
+        assert!(script.contains("-- no data change"));
+        // A body that does not end in a newline still gets one.
+        assert!(script.ends_with("-- table: blank\n\n"));
     }
 
     #[test]
