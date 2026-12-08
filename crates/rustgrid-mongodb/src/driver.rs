@@ -59,6 +59,7 @@ impl Driver for MongoDriver {
             connection_form: ConnectionFormSpec {
                 home: ConnectionHomePage::Network,
                 tabs: vec![
+                    ConnectionPage::Databases,
                     ConnectionPage::Tls,
                     ConnectionPage::Tunnel,
                     ConnectionPage::Advanced,

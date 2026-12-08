@@ -33,6 +33,8 @@ pub enum DriverIconStyle {
 pub enum ConnectionPage {
     /// The first tab: the connection's identity (alias, network address or file, credentials).
     General,
+    /// Custom database visibility filter.
+    Databases,
     /// TLS / SSL.
     Tls,
     /// SSH / SOCKS5 / HTTP tunnel.
@@ -46,6 +48,7 @@ impl ConnectionPage {
     pub fn label_key(self) -> &'static str {
         match self {
             ConnectionPage::General => "form.tab.general",
+            ConnectionPage::Databases => "form.tab.database",
             ConnectionPage::Tls => "form.tab.tls",
             ConnectionPage::Tunnel => "form.tab.tunnel",
             ConnectionPage::Advanced => "form.tab.advanced",
@@ -56,6 +59,7 @@ impl ConnectionPage {
     pub fn id(self) -> &'static str {
         match self {
             ConnectionPage::General => "general",
+            ConnectionPage::Databases => "databases",
             ConnectionPage::Tls => "tls",
             ConnectionPage::Tunnel => "tunnel",
             ConnectionPage::Advanced => "advanced",
@@ -259,6 +263,7 @@ impl Default for ConnectionFormSpec {
         Self {
             home: ConnectionHomePage::Network,
             tabs: vec![
+                ConnectionPage::Databases,
                 ConnectionPage::Tls,
                 ConnectionPage::Tunnel,
                 ConnectionPage::Advanced,

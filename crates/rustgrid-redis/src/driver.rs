@@ -94,6 +94,7 @@ impl Driver for RedisDriver {
             connection_form: ConnectionFormSpec {
                 home: ConnectionHomePage::Network,
                 tabs: vec![
+                    ConnectionPage::Databases,
                     ConnectionPage::Tls,
                     ConnectionPage::Tunnel,
                     ConnectionPage::Advanced,

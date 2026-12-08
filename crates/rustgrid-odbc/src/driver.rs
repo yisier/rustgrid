@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use rustgrid_core::{
     AdvancedFields, Connection, ConnectionConfig, ConnectionFormSpec, ConnectionHomePage,
-    ConnectionProfile, DatabaseEditorSpec, Driver, DriverCapabilities, DriverDescriptor,
-    DriverDialect, DriverIconStyle, DriverId, Error, Result, TableDesignerSpec,
+    ConnectionPage, ConnectionProfile, DatabaseEditorSpec, Driver, DriverCapabilities,
+    DriverDescriptor, DriverDialect, DriverIconStyle, DriverId, Error, Result, TableDesignerSpec,
 };
 
 use crate::api;
@@ -75,11 +75,10 @@ impl Driver for OdbcDriver {
             database_editor: DatabaseEditorSpec::default(),
             connection_form: ConnectionFormSpec {
                 // The generic ODBC driver is the one engine whose form IS the plain form: the
-                // ODBC fields on the 常规 page, nothing engine-specific beyond that. It reads no
-                // TLS, tunnel or advanced settings (they all live inside its connection string),
-                // so 常规 is the only page.
+                // ODBC fields on the 常规 page plus the Databases filter tab. It reads no TLS,
+                // tunnel or advanced settings (they all live inside its connection string).
                 home: ConnectionHomePage::Odbc,
-                tabs: Vec::new(),
+                tabs: vec![ConnectionPage::Databases],
                 advanced: AdvancedFields::NONE,
                 ..Default::default()
             },

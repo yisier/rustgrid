@@ -56,6 +56,52 @@ pub(super) struct TunnelInputs {
     pub(super) key_path: Entity<TextInput>,
 }
 
+/// UI state for the connection window's 数据库 (visible-database filter) tab.
+#[derive(Default)]
+pub(super) struct FormDatabasePicker {
+    pub(super) search: String,
+    pub(super) search_input: Option<Entity<TextInput>>,
+    pub(super) add_text: String,
+    pub(super) add_input: Option<Entity<TextInput>>,
+    pub(super) only_selected: bool,
+    pub(super) server_databases: Vec<String>,
+    pub(super) server_loaded: bool,
+    pub(super) loading: bool,
+    pub(super) error: Option<String>,
+    pub(super) notice: Option<String>,
+    /// Selections pinned to the top for the current load/session so clicking checkboxes does not
+    /// reorder rows under the pointer.
+    pub(super) pinned_selected: BTreeSet<String>,
+    /// Incremented whenever the form resets or starts a new load so stale async results are dropped.
+    pub(super) generation: u64,
+}
+
+impl FormDatabasePicker {
+    pub(super) fn clear(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.search.clear();
+        self.search_input = None;
+        self.add_text.clear();
+        self.add_input = None;
+        self.only_selected = false;
+        self.server_databases.clear();
+        self.server_loaded = false;
+        self.loading = false;
+        self.error = None;
+        self.notice = None;
+        self.pinned_selected.clear();
+    }
+
+    pub(super) fn set_theme(&self, theme: Theme, cx: &mut Context<'_, AppView>) {
+        if let Some(input) = self.search_input.as_ref() {
+            input.update(cx, |input, cx| input.set_theme(theme, cx));
+        }
+        if let Some(input) = self.add_input.as_ref() {
+            input.update(cx, |input, cx| input.set_theme(theme, cx));
+        }
+    }
+}
+
 /// The root view of the connection OS window. It re-renders whenever `AppView` changes.
 pub(super) struct ConnectionWindow {
     app: WeakEntity<AppView>,
@@ -160,6 +206,7 @@ impl AppView {
         self.form_select_open = false;
         self.form_tunnel_select_open = false;
         self.form_engine_select_open = None;
+        self.form_db_picker.clear();
         self.editing = None;
         self.test_status = TestStatus::Idle;
     }
@@ -367,6 +414,17 @@ impl AppView {
                             .text_size(px(13.5))
                             .child(t!(tab.label_key()).to_string()),
                     )
+                    .when(
+                        tab == ConnectionPage::Databases
+                            && form.custom_databases
+                            && !form.settings.visible_databases.is_empty(),
+                        move |row| {
+                            row.child(small_pill(
+                                form.settings.visible_databases.len().to_string(),
+                                theme,
+                            ))
+                        },
+                    )
                     .when(tab == ConnectionPage::Tunnel, move |row| {
                         row.child(small_pill(relay.clone(), theme))
                     }),
@@ -396,6 +454,13 @@ impl AppView {
         self.form_select_open = false;
         self.form_tunnel_select_open = false;
         self.form_engine_select_open = None;
+        if page == ConnectionPage::Databases
+            && self.form.as_ref().is_some_and(|form| form.custom_databases)
+            && !self.form_db_picker.server_loaded
+            && !self.form_db_picker.loading
+        {
+            self.load_form_databases(false, cx);
+        }
         cx.notify();
     }
 
@@ -406,6 +471,7 @@ impl AppView {
         };
         match form.page {
             ConnectionPage::General => self.render_general_page(form, cx).into_any_element(),
+            ConnectionPage::Databases => self.render_databases_page(form, cx).into_any_element(),
             ConnectionPage::Tls => self.render_tls_page(form, cx).into_any_element(),
             ConnectionPage::Tunnel => self.render_tunnel_page(form, cx).into_any_element(),
             ConnectionPage::Advanced => self.render_advanced_page(form, cx).into_any_element(),
@@ -1047,6 +1113,632 @@ impl AppView {
         self.set_form_option(key, value, cx);
         self.form_engine_select_open = None;
         cx.notify();
+    }
+
+    // ----- 数据库 ------------------------------------------------------------------------------
+
+    pub(super) fn rebuild_form_db_picker(&mut self, cx: &mut Context<'_, Self>) {
+        self.form_db_picker.clear();
+        let Some(form) = self.form.as_ref() else {
+            return;
+        };
+        self.form_db_picker.pinned_selected =
+            form.settings.visible_databases.iter().cloned().collect();
+
+        if let Some(index) = self.editing
+            && let Some(node) = self.connections.get(index)
+            && node.profile.settings.visible_databases.is_empty()
+            && let Loadable::Loaded(databases) = &node.databases
+        {
+            self.form_db_picker.server_databases =
+                databases.iter().map(|db| db.name.clone()).collect();
+            self.form_db_picker.server_loaded = true;
+        }
+
+        let theme = self.theme;
+        let weak_search = cx.weak_entity();
+        self.form_db_picker.search_input = Some(cx.new(|cx| {
+            TextInput::new(
+                theme,
+                String::new(),
+                TextInputOptions {
+                    placeholder: t!("form.db.search_placeholder").to_string().into(),
+                    icon: Some("icons/search.svg"),
+                    clearable: true,
+                    size: Some(gpui_kit::component::Size::Small),
+                    text_size: Some(12.5),
+                    ..Default::default()
+                },
+                cx,
+            )
+            .on_change(Rc::new(move |text, _window, cx| {
+                let _ = weak_search.update(cx, |app, cx| {
+                    app.form_db_picker.search = text.to_string();
+                    cx.notify();
+                });
+            }))
+        }));
+
+        let weak_add_change = cx.weak_entity();
+        let weak_add_submit = cx.weak_entity();
+        self.form_db_picker.add_input = Some(cx.new(|cx| {
+            TextInput::new(
+                theme,
+                String::new(),
+                TextInputOptions {
+                    placeholder: t!("form.db.add_placeholder").to_string().into(),
+                    size: Some(gpui_kit::component::Size::Small),
+                    text_size: Some(12.5),
+                    ..Default::default()
+                },
+                cx,
+            )
+            .on_change(Rc::new(move |text, _window, cx| {
+                let _ = weak_add_change.update(cx, |app, _cx| {
+                    app.form_db_picker.add_text = text.to_string();
+                });
+            }))
+            .on_submit(Rc::new(move |_window, cx| {
+                let _ = weak_add_submit.update(cx, |app, cx| {
+                    app.add_manual_form_database(cx);
+                });
+            }))
+        }));
+    }
+
+    fn load_form_databases(&mut self, explicit: bool, cx: &mut Context<'_, Self>) {
+        if self.form_db_picker.loading {
+            return;
+        }
+        let (incomplete, profile, password) = {
+            let Some(form) = self.form.as_ref() else {
+                return;
+            };
+            let incomplete = !form.missing_for_connect().is_empty()
+                || !super::form::missing_tunnel_fields(form).is_empty();
+            let password = if form.password.is_empty() {
+                None
+            } else {
+                Some(form.password.clone())
+            };
+            (incomplete, form.to_profile(), password)
+        };
+        if incomplete {
+            if explicit {
+                self.form_db_picker.error = Some(t!("form.db.incomplete_connection").to_string());
+                cx.notify();
+            }
+            return;
+        }
+
+        let reused = self.editing.and_then(|index| {
+            let node = self.connections.get(index)?;
+            if !super::form::connection_transport_matches(node, &profile, &password, false) {
+                return None;
+            }
+            match &node.status {
+                ConnectionStatus::Connected(connection) => Some(connection.clone()),
+                _ => None,
+            }
+        });
+
+        let driver = if reused.is_none() {
+            let Some(driver) = self.registry.get(&profile.driver) else {
+                self.form_db_picker.error = Some(t!("error.driver_missing").to_string());
+                cx.notify();
+                return;
+            };
+            Some(driver)
+        } else {
+            None
+        };
+
+        self.form_db_picker.generation = self.form_db_picker.generation.wrapping_add(1);
+        let generation = self.form_db_picker.generation;
+        self.form_db_picker.loading = true;
+        self.form_db_picker.error = None;
+        cx.notify();
+
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let result = if let Some(connection) = reused {
+                match runtime
+                    .spawn(async move { connection.list_databases().await })
+                    .await
+                {
+                    Ok(inner) => inner,
+                    Err(error) => Err(Error::other(error)),
+                }
+            } else if let Some(driver) = driver {
+                let config = ConnectionConfig {
+                    driver: profile.driver,
+                    host: profile.host,
+                    port: profile.port,
+                    username: profile.username,
+                    password,
+                    database: profile.database,
+                    options: profile.options,
+                    settings: profile.settings,
+                };
+                match runtime
+                    .spawn(async move {
+                        let connection = driver.connect(&config).await?;
+                        let databases = connection.list_databases().await;
+                        let _ = connection.close().await;
+                        databases
+                    })
+                    .await
+                {
+                    Ok(inner) => inner,
+                    Err(error) => Err(Error::other(error)),
+                }
+            } else {
+                Err(Error::Connection(t!("error.driver_missing").to_string()))
+            };
+
+            let _ = this.update(cx, |view, cx| {
+                if view.form_db_picker.generation != generation || view.form.is_none() {
+                    return;
+                }
+                view.form_db_picker.loading = false;
+                match result {
+                    Ok(databases) => {
+                        let names: Vec<String> = databases.into_iter().map(|db| db.name).collect();
+                        view.form_db_picker.server_databases =
+                            crate::form::normalize_visible_databases(&names);
+                        view.form_db_picker.server_loaded = true;
+                        view.form_db_picker.error = None;
+                        view.form_db_picker.notice = None;
+                        if let Some(form) = view.form.as_ref() {
+                            view.form_db_picker.pinned_selected =
+                                form.settings.visible_databases.iter().cloned().collect();
+                        }
+                    }
+                    Err(error) => {
+                        view.form_db_picker.error = Some(error.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn add_manual_form_database(&mut self, cx: &mut Context<'_, Self>) {
+        let raw = self.form_db_picker.add_text.clone();
+        let added = self
+            .form
+            .as_mut()
+            .and_then(|form| form.add_custom_database(&raw));
+        let Some(name) = added else {
+            return;
+        };
+        if self.form_db_picker.server_loaded
+            && !self
+                .form_db_picker
+                .server_databases
+                .iter()
+                .any(|db| db == &name)
+        {
+            self.form_db_picker.notice =
+                Some(t!("form.db.manual_not_found_hint", name = name.as_str()).to_string());
+        } else {
+            self.form_db_picker.notice = None;
+        }
+        self.form_db_picker.pinned_selected.insert(name);
+        self.form_db_picker.add_text.clear();
+        if let Some(input) = self.form_db_picker.add_input.clone() {
+            input.update(cx, |input, cx| input.set_text(String::new(), cx));
+        }
+        cx.notify();
+    }
+
+    fn render_databases_page(
+        &self,
+        form: &ConnectionForm,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let picker = &self.form_db_picker;
+        let custom = form.custom_databases;
+        let selected_count = form.settings.visible_databases.len();
+        let total_count = picker.server_databases.len();
+
+        let mut header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                div()
+                    .id("form-db-use-custom")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        let mut should_load = false;
+                        if let Some(form) = this.form.as_mut() {
+                            form.custom_databases = !form.custom_databases;
+                            should_load = form.custom_databases
+                                && !this.form_db_picker.server_loaded
+                                && !this.form_db_picker.loading;
+                        }
+                        if should_load {
+                            this.load_form_databases(false, cx);
+                        }
+                        cx.notify();
+                    }))
+                    .child(checkbox_box(custom, theme))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(t!("form.db.use_custom").to_string()),
+                    ),
+            );
+
+        if custom {
+            let count_text = if picker.server_loaded {
+                t!(
+                    "form.db.selected_count",
+                    selected = selected_count,
+                    total = total_count
+                )
+                .to_string()
+            } else {
+                t!("form.db.selected_only_count", selected = selected_count).to_string()
+            };
+            let refresh_label = if picker.loading {
+                t!("form.db.loading").to_string()
+            } else {
+                t!("form.db.refresh").to_string()
+            };
+            header = header.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(theme.text_muted))
+                            .child(count_text),
+                    )
+                    .child(outline_icon_button(
+                        "form-db-refresh",
+                        "icons/refresh.svg",
+                        refresh_label,
+                        theme,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.load_form_databases(true, cx);
+                        }),
+                    )),
+            );
+        }
+
+        let mut page = div().flex().flex_col().gap_3().w_full().child(header);
+
+        if !custom {
+            return page
+                .child(
+                    div()
+                        .w_full()
+                        .px_4()
+                        .py_4()
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(rgb(theme.border))
+                        .text_size(px(12.5))
+                        .text_color(rgb(theme.text_muted))
+                        .child(t!("form.db.all_hint").to_string()),
+                )
+                .into_any_element();
+        }
+
+        let rows = crate::form::build_database_picker_rows(
+            &picker.server_databases,
+            &form.settings.visible_databases,
+            &picker.pinned_selected,
+            &picker.search,
+            picker.only_selected,
+            picker.server_loaded,
+        );
+        let displayed_names: Vec<String> = rows.iter().map(|row| row.name.clone()).collect();
+        let select_all_names = displayed_names.clone();
+        let clear_all_names = displayed_names;
+
+        let search_element = picker
+            .search_input
+            .clone()
+            .map(|input| input.into_any_element())
+            .unwrap_or_else(|| div().into_any_element());
+        let only_selected = picker.only_selected;
+
+        page = page.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .child(div().flex_1().min_w(px(0.0)).child(search_element))
+                .child(
+                    div()
+                        .id("form-db-only-selected")
+                        .flex()
+                        .items_center()
+                        .h(px(24.0))
+                        .px_2()
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(rgb(if only_selected {
+                            theme.primary
+                        } else {
+                            theme.border
+                        }))
+                        .bg(rgb(if only_selected {
+                            theme.tree_selected_bg
+                        } else {
+                            theme.dialog_bg
+                        }))
+                        .cursor_pointer()
+                        .text_size(px(12.0))
+                        .text_color(rgb(if only_selected {
+                            theme.text
+                        } else {
+                            theme.text_muted
+                        }))
+                        .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                        .on_click(cx.listener(|this, _event, _window, cx| {
+                            this.form_db_picker.only_selected = !this.form_db_picker.only_selected;
+                            cx.notify();
+                        }))
+                        .child(t!("form.db.only_selected").to_string()),
+                )
+                .child(db_action_button(
+                    "form-db-select-all",
+                    t!("form.db.select_all").to_string(),
+                    theme,
+                    cx.listener(move |this, _event, _window, cx| {
+                        if let Some(form) = this.form.as_mut() {
+                            form.set_databases_selected(&select_all_names, true);
+                        }
+                        cx.notify();
+                    }),
+                ))
+                .child(db_action_button(
+                    "form-db-clear-all",
+                    t!("form.db.clear_all").to_string(),
+                    theme,
+                    cx.listener(move |this, _event, _window, cx| {
+                        if let Some(form) = this.form.as_mut() {
+                            form.set_databases_selected(&clear_all_names, false);
+                        }
+                        cx.notify();
+                    }),
+                )),
+        );
+
+        if let Some(error) = &picker.error {
+            page = page.child(
+                div()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(rgb(theme.danger))
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme.danger))
+                    .child(error.clone()),
+            );
+        }
+
+        let mut list = div()
+            .id("form-db-list")
+            .flex()
+            .flex_col()
+            .w_full()
+            .h(px(220.0))
+            .overflow_y_scroll()
+            .p_1()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.input_bg));
+
+        if rows.is_empty() {
+            let empty_label = if picker.loading {
+                t!("form.db.loading").to_string()
+            } else if !picker.search.trim().is_empty() || picker.only_selected {
+                t!("form.db.no_match").to_string()
+            } else {
+                t!("form.db.not_loaded").to_string()
+            };
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size_full()
+                    .px_4()
+                    .text_size(px(12.5))
+                    .text_color(rgb(theme.text_muted))
+                    .child(empty_label),
+            );
+        } else {
+            for (index, row) in rows.into_iter().enumerate() {
+                let name = row.name;
+                let checked = row.checked;
+                let manual_only = row.manual_only;
+                let toggle_name = name.clone();
+                let remove_name = name.clone();
+
+                let toggle_part = div()
+                    .id(SharedString::from(format!("form-db-toggle-{index}")))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .h_full()
+                    .px_2()
+                    .rounded(px(5.0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        if let Some(form) = this.form.as_mut() {
+                            form.toggle_database(&toggle_name);
+                        }
+                        cx.notify();
+                    }))
+                    .child(checkbox_box(checked, theme))
+                    .child(
+                        svg()
+                            .path("icons/database.svg")
+                            .w(px(14.0))
+                            .h(px(14.0))
+                            .flex_none()
+                            .text_color(rgb(if manual_only {
+                                theme.warning
+                            } else if checked {
+                                theme.icon_database_active
+                            } else {
+                                theme.icon_database
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .truncate()
+                            .text_size(px(12.5))
+                            .text_color(rgb(theme.text))
+                            .child(name),
+                    )
+                    .when(manual_only, move |item| {
+                        item.child(warning_pill(t!("form.db.not_on_server").to_string(), theme))
+                    });
+
+                let mut item_row = div()
+                    .id(SharedString::from(format!("form-db-row-{index}")))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .flex_none()
+                    .w_full()
+                    .h(px(28.0))
+                    .rounded(px(5.0))
+                    .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                    .child(toggle_part);
+
+                if manual_only {
+                    item_row = item_row.child(
+                        div()
+                            .id(SharedString::from(format!("form-db-remove-{index}")))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(22.0))
+                            .h(px(22.0))
+                            .mr_1()
+                            .rounded(px(4.0))
+                            .flex_none()
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
+                            .on_click(cx.listener(move |this, _event, _window, cx| {
+                                if let Some(form) = this.form.as_mut() {
+                                    form.remove_database(&remove_name);
+                                }
+                                this.form_db_picker.notice = None;
+                                cx.notify();
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/cross.svg")
+                                    .w(px(12.0))
+                                    .h(px(12.0))
+                                    .text_color(rgb(theme.text_muted)),
+                            ),
+                    );
+                }
+
+                list = list.child(item_row);
+            }
+        }
+
+        page = page.child(list);
+
+        let add_element = picker
+            .add_input
+            .clone()
+            .map(|input| input.into_any_element())
+            .unwrap_or_else(|| div().into_any_element());
+        page = page.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .child(div().flex_1().min_w(px(0.0)).child(add_element))
+                .child(outline_icon_button(
+                    "form-db-add",
+                    "icons/plus.svg",
+                    t!("form.db.add").to_string(),
+                    theme,
+                    cx.listener(|this, _event, _window, cx| {
+                        this.add_manual_form_database(cx);
+                    }),
+                )),
+        );
+
+        if let Some(notice) = &picker.notice {
+            page = page.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(rgb(theme.warning))
+                    .child(
+                        svg()
+                            .path("icons/warning.svg")
+                            .w(px(14.0))
+                            .h(px(14.0))
+                            .flex_none()
+                            .text_color(rgb(theme.warning)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(px(12.0))
+                            .text_color(rgb(theme.warning))
+                            .child(notice.clone()),
+                    ),
+            );
+        }
+
+        if selected_count == 0 {
+            page = page.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(theme.text_muted))
+                    .child(t!("form.db.empty_shows_all").to_string()),
+            );
+        }
+
+        page.into_any_element()
     }
 
     // ----- TLS / SSL ---------------------------------------------------------------------------
@@ -2088,6 +2780,7 @@ impl AppView {
         self.rebuild_form_extra_inputs(cx);
         self.rebuild_form_engine_inputs(cx);
         self.rebuild_tunnel_inputs(cx);
+        self.rebuild_form_db_picker(cx);
 
         let values: Vec<(FormField, String)> = self
             .form
@@ -2605,6 +3298,31 @@ fn small_pill(text: String, theme: Theme) -> impl IntoElement {
         .child(text)
 }
 
+/// A warning-tinted pill for manually added databases not returned by the server.
+fn warning_pill(text: String, theme: Theme) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .h(px(20.0))
+        .px_2()
+        .rounded(px(5.0))
+        .border_1()
+        .border_color(rgb(theme.warning))
+        .text_size(px(11.0))
+        .text_color(rgb(theme.warning))
+        .child(
+            svg()
+                .path("icons/warning.svg")
+                .w(px(11.0))
+                .h(px(11.0))
+                .flex_none()
+                .text_color(rgb(theme.warning)),
+        )
+        .child(text)
+}
+
 /// An advanced-settings card: a title, a hint and a trailing control.
 fn advanced_card(
     title: String,
@@ -2685,6 +3403,31 @@ fn ghost_button(
                 .bg(rgb(theme.tree_hover_bg))
                 .text_color(rgb(theme.text))
         })
+        .on_click(on_click)
+        .child(label)
+}
+
+/// A compact toolbar-style action button inside the 数据库 picker (全选 / 清空).
+fn db_action_button(
+    id: &'static str,
+    label: String,
+    theme: Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .h(px(24.0))
+        .px_2()
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(rgb(theme.border))
+        .bg(rgb(theme.dialog_bg))
+        .cursor_pointer()
+        .text_size(px(12.0))
+        .text_color(rgb(theme.text))
+        .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
         .on_click(on_click)
         .child(label)
 }

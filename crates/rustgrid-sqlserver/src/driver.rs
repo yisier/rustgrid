@@ -261,6 +261,7 @@ impl Driver for SqlServerDriver {
                 // Directory modes need an MSAL/OAuth flow tiberius does not provide.
                 home: ConnectionHomePage::Network,
                 tabs: vec![
+                    ConnectionPage::Databases,
                     ConnectionPage::Tls,
                     ConnectionPage::Tunnel,
                     ConnectionPage::Advanced,

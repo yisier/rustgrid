@@ -212,7 +212,11 @@ impl Driver for OracleDriver {
                 // descriptor (TNS alias / connect string) or turned on by the wallet's presence —
                 // like OCI/Navicat, Oracle has no separate SSL tab. So the wallet lives on 高级
                 // next to the tnsnames.ora directory.
-                tabs: vec![ConnectionPage::Tunnel, ConnectionPage::Advanced],
+                tabs: vec![
+                    ConnectionPage::Databases,
+                    ConnectionPage::Tunnel,
+                    ConnectionPage::Advanced,
+                ],
                 optional_fields: Vec::new(),
                 // The universal "default database" field is Oracle's service/SID target, decided
                 // by 连接类型. It is meaningless (and ignored by `connect_string`) for the TNS
@@ -553,7 +557,11 @@ mod tests {
         assert_eq!(form.options[5].page, ConnectionPage::Advanced);
         assert_eq!(
             form.tabs,
-            vec![ConnectionPage::Tunnel, ConnectionPage::Advanced]
+            vec![
+                ConnectionPage::Databases,
+                ConnectionPage::Tunnel,
+                ConnectionPage::Advanced
+            ]
         );
         // 服务名/SID is only meaningful for the service/SID connection types; the field hides for
         // TNS alias / connect string.

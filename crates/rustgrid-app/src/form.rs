@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rustgrid_core::{
@@ -60,6 +60,10 @@ pub struct ConnectionForm {
     pub odbc_engine: String,
     /// The TLS / tunnel / timeout / read-only settings edited on the other pages.
     pub settings: ConnectionOptions,
+    /// Whether the connection tree shows only `settings.visible_databases` instead of every
+    /// database on the server. Kept separately from `settings.visible_databases` while editing so
+    /// toggling the switch off and back on does not wipe the user's picks before saving.
+    pub custom_databases: bool,
     /// Engine-specific fields declared by the driver's `ConnectionFormSpec`, keyed by their
     /// `ConnectionProfile::options` key. Preserved across an edit even for keys the current driver
     /// does not declare, so switching engines never silently drops an option.
@@ -105,11 +109,13 @@ impl Default for ConnectionForm {
                 keepalive: Some(60),
                 ..Default::default()
             },
+            custom_databases: false,
             extra: BTreeMap::new(),
             // The standard network layout until a driver's spec is applied.
             home: ConnectionHomePage::Network,
             pages: vec![
                 ConnectionPage::General,
+                ConnectionPage::Databases,
                 ConnectionPage::Tls,
                 ConnectionPage::Tunnel,
                 ConnectionPage::Advanced,
@@ -150,6 +156,7 @@ impl ConnectionForm {
         if settings.query_timeout == Some(0) {
             settings.query_timeout = Some(DEFAULT_QUERY_TIMEOUT);
         }
+        let custom_databases = !settings.visible_databases.is_empty();
         Self {
             driver: profile.driver.clone(),
             file_based: false,
@@ -186,10 +193,12 @@ impl ConnectionForm {
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect(),
             settings,
+            custom_databases,
             // The driver's spec is applied by `show_form` once the registry is consulted.
             home: ConnectionHomePage::Network,
             pages: vec![
                 ConnectionPage::General,
+                ConnectionPage::Databases,
                 ConnectionPage::Tls,
                 ConnectionPage::Tunnel,
                 ConnectionPage::Advanced,
@@ -353,8 +362,18 @@ impl ConnectionForm {
     }
 
     pub fn missing_required(&self) -> Vec<FormField> {
+        self.missing_fields(true)
+    }
+
+    /// Required connection fields excluding the display alias (`Name`), used when loading
+    /// server metadata (such as databases) before the user names the connection.
+    pub fn missing_for_connect(&self) -> Vec<FormField> {
+        self.missing_fields(false)
+    }
+
+    fn missing_fields(&self, require_name: bool) -> Vec<FormField> {
         let mut missing = Vec::new();
-        if self.name.trim().is_empty() {
+        if require_name && self.name.trim().is_empty() {
             missing.push(FormField::Name);
         }
         if self.file_based {
@@ -386,6 +405,60 @@ impl ConnectionForm {
             }
         }
         missing
+    }
+
+    /// Whether `name` is currently in the custom visible-database list.
+    pub fn is_database_selected(&self, name: &str) -> bool {
+        self.settings.visible_databases.iter().any(|db| db == name)
+    }
+
+    /// Toggle whether `name` is included in the custom visible-database list.
+    pub fn toggle_database(&mut self, name: &str) {
+        if let Some(pos) = self
+            .settings
+            .visible_databases
+            .iter()
+            .position(|db| db == name)
+        {
+            self.settings.visible_databases.remove(pos);
+        } else {
+            self.settings.visible_databases.push(name.to_string());
+        }
+    }
+
+    /// Select or deselect every database in `names` without disturbing entries outside `names`.
+    pub fn set_databases_selected(&mut self, names: &[String], selected: bool) {
+        if selected {
+            for name in names {
+                if !self.is_database_selected(name) {
+                    self.settings.visible_databases.push(name.clone());
+                }
+            }
+        } else {
+            let targets: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+            self.settings
+                .visible_databases
+                .retain(|db| !targets.contains(db.as_str()));
+        }
+    }
+
+    /// Add a manually entered database name to the custom list, enabling the toggle if needed.
+    /// Returns the trimmed name when added or already valid, or `None` for blank input.
+    pub fn add_custom_database(&mut self, raw: &str) -> Option<String> {
+        let name = raw.trim();
+        if name.is_empty() {
+            return None;
+        }
+        self.custom_databases = true;
+        if !self.is_database_selected(name) {
+            self.settings.visible_databases.push(name.to_string());
+        }
+        Some(name.to_string())
+    }
+
+    /// Remove `name` from the custom visible-database list.
+    pub fn remove_database(&mut self, name: &str) {
+        self.settings.visible_databases.retain(|db| db != name);
     }
 
     pub fn to_profile(&self) -> ConnectionProfile {
@@ -442,6 +515,13 @@ impl ConnectionForm {
             }
         }
 
+        let mut settings = self.settings.clone();
+        if !self.custom_databases {
+            settings.visible_databases.clear();
+        } else {
+            settings.visible_databases = normalize_visible_databases(&settings.visible_databases);
+        }
+
         ConnectionProfile {
             id: format!("conn-{}", now_nanos()),
             name: if name.is_empty() {
@@ -460,9 +540,78 @@ impl ConnectionForm {
             username,
             database,
             options,
-            settings: self.settings.clone(),
+            settings,
         }
     }
+}
+
+/// One row shown in the connection form's Databases picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabasePickerRow {
+    pub name: String,
+    pub checked: bool,
+    /// True when the server list has been loaded and this saved/manual entry was not returned by
+    /// the server (e.g. added manually without `SHOW DATABASES`, or dropped on the server).
+    pub manual_only: bool,
+}
+
+/// Trim, drop blanks, and deduplicate a custom database list while preserving order.
+pub fn normalize_visible_databases(names: &[String]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut normalized = Vec::with_capacity(names.len());
+    for raw in names {
+        let name = raw.trim();
+        if !name.is_empty() && seen.insert(name.to_string()) {
+            normalized.push(name.to_string());
+        }
+    }
+    normalized
+}
+
+/// Assemble the filtered, sorted rows for the Databases tab.
+///
+/// Entries in `pinned` stay grouped at the top so initially selected databases remain easy to
+/// inspect without jumping while the user clicks checkboxes in-session.
+pub fn build_database_picker_rows(
+    server_databases: &[String],
+    selected: &[String],
+    pinned: &BTreeSet<String>,
+    search: &str,
+    only_selected: bool,
+    server_loaded: bool,
+) -> Vec<DatabasePickerRow> {
+    let server_set: BTreeSet<&str> = server_databases.iter().map(String::as_str).collect();
+    let selected_set: BTreeSet<&str> = selected.iter().map(String::as_str).collect();
+    let needle = search.trim().to_lowercase();
+
+    let mut seen = BTreeSet::new();
+    let mut rows = Vec::new();
+    for name in server_databases.iter().chain(selected.iter()) {
+        if !seen.insert(name.as_str()) {
+            continue;
+        }
+        let checked = selected_set.contains(name.as_str());
+        if only_selected && !checked {
+            continue;
+        }
+        if !needle.is_empty() && !name.to_lowercase().contains(&needle) {
+            continue;
+        }
+        rows.push(DatabasePickerRow {
+            name: name.clone(),
+            checked,
+            manual_only: server_loaded && !server_set.contains(name.as_str()),
+        });
+    }
+
+    rows.sort_by(|left, right| {
+        pinned
+            .contains(&right.name)
+            .cmp(&pinned.contains(&left.name))
+            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    rows
 }
 
 pub(crate) fn now_nanos() -> u128 {
@@ -601,7 +750,11 @@ mod tests {
         let mut form = ConnectionForm::default();
         assert_eq!(
             form.visible_pages(),
-            vec![ConnectionPage::General, ConnectionPage::Advanced]
+            vec![
+                ConnectionPage::General,
+                ConnectionPage::Databases,
+                ConnectionPage::Advanced
+            ]
         );
 
         form.settings.tls.mode = TlsMode::Required;
@@ -609,6 +762,7 @@ mod tests {
             form.visible_pages(),
             vec![
                 ConnectionPage::General,
+                ConnectionPage::Databases,
                 ConnectionPage::Tls,
                 ConnectionPage::Advanced
             ]
@@ -619,6 +773,7 @@ mod tests {
             form.visible_pages(),
             vec![
                 ConnectionPage::General,
+                ConnectionPage::Databases,
                 ConnectionPage::Tls,
                 ConnectionPage::Tunnel,
                 ConnectionPage::Advanced
@@ -769,5 +924,118 @@ mod tests {
         assert!(!form.option_visible(&gated));
         form.set_option("test.gated", "/tmp/x".to_string());
         assert!(form.option_visible(&gated));
+    }
+
+    #[test]
+    fn custom_databases_round_trip_and_toggle_preserves_picks_until_save() {
+        let mut initial = profile(BTreeMap::new());
+        initial.settings.visible_databases = vec!["app".to_string(), "analytics".to_string()];
+
+        let mut form = ConnectionForm::from_profile(&initial, None, false);
+        assert!(form.custom_databases);
+        assert!(form.is_database_selected("app"));
+
+        // Toggling off keeps picks in memory in case the user toggles back on before saving,
+        // while `to_profile` writes an empty list.
+        form.custom_databases = false;
+        assert!(form.is_database_selected("app"));
+        assert!(form.to_profile().settings.visible_databases.is_empty());
+
+        form.custom_databases = true;
+        form.settings.visible_databases = vec![
+            "  app  ".to_string(),
+            String::new(),
+            "analytics".to_string(),
+            "app".to_string(),
+        ];
+        assert_eq!(
+            form.to_profile().settings.visible_databases,
+            vec!["app".to_string(), "analytics".to_string()]
+        );
+    }
+
+    #[test]
+    fn missing_for_connect_allows_blank_alias() {
+        let mut form = ConnectionForm::default();
+        assert_eq!(form.missing_required(), vec![FormField::Name]);
+        assert!(form.missing_for_connect().is_empty());
+
+        form.host.clear();
+        assert_eq!(form.missing_for_connect(), vec![FormField::Host]);
+    }
+
+    #[test]
+    fn database_picker_rows_search_pin_and_mark_manual_entries() {
+        let server = vec![
+            "zebra".to_string(),
+            "fusion_gold".to_string(),
+            "Fusion_Gold_CN".to_string(),
+            "alpha".to_string(),
+        ];
+        let selected = vec!["fusion_gold".to_string(), "hidden_manual".to_string()];
+        let pinned: BTreeSet<String> = selected.iter().cloned().collect();
+
+        let all_rows = build_database_picker_rows(&server, &selected, &pinned, "", false, true);
+        let names: Vec<&str> = all_rows.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "fusion_gold",
+                "hidden_manual",
+                "alpha",
+                "Fusion_Gold_CN",
+                "zebra"
+            ]
+        );
+        assert!(all_rows[0].checked && !all_rows[0].manual_only);
+        assert!(all_rows[1].checked && all_rows[1].manual_only);
+        assert!(!all_rows[2].checked && !all_rows[2].manual_only);
+
+        let filtered =
+            build_database_picker_rows(&server, &selected, &pinned, "FUSION", false, true);
+        let filtered_names: Vec<&str> = filtered.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(filtered_names, vec!["fusion_gold", "Fusion_Gold_CN"]);
+
+        let selected_only =
+            build_database_picker_rows(&server, &selected, &pinned, "", true, false);
+        let selected_names: Vec<&str> = selected_only.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(selected_names, vec!["fusion_gold", "hidden_manual"]);
+        assert!(selected_only.iter().all(|row| !row.manual_only));
+    }
+
+    #[test]
+    fn database_mutators_toggle_batch_select_add_and_remove() {
+        let mut form = ConnectionForm::default();
+        assert!(!form.custom_databases);
+
+        assert_eq!(form.add_custom_database("   "), None);
+        assert!(!form.custom_databases);
+
+        assert_eq!(
+            form.add_custom_database("  db_one "),
+            Some("db_one".to_string())
+        );
+        assert!(form.custom_databases);
+        assert_eq!(form.settings.visible_databases, vec!["db_one".to_string()]);
+
+        form.set_databases_selected(&["db_one".to_string(), "db_two".to_string()], true);
+        assert_eq!(
+            form.settings.visible_databases,
+            vec!["db_one".to_string(), "db_two".to_string()]
+        );
+
+        form.toggle_database("db_one");
+        assert_eq!(form.settings.visible_databases, vec!["db_two".to_string()]);
+
+        form.set_databases_selected(&["db_two".to_string()], false);
+        assert!(form.settings.visible_databases.is_empty());
+
+        form.toggle_database("db_three");
+        assert_eq!(
+            form.settings.visible_databases,
+            vec!["db_three".to_string()]
+        );
+        form.remove_database("db_three");
+        assert!(form.settings.visible_databases.is_empty());
     }
 }
