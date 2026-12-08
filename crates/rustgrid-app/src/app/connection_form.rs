@@ -56,6 +56,13 @@ pub(super) struct TunnelInputs {
     pub(super) key_path: Entity<TextInput>,
 }
 
+/// How many database rows the picker builds per frame. An instance with thousands of databases
+/// would otherwise lay out every row (and re-do it on each search keystroke, since the search box
+/// notifies per character); the capped list says so and the search box reaches the rest. A virtual
+/// list is the real fix, but a `uniform_list` needs its own wheel plumbing (see
+/// `design_view.rs::render_grid_scaffold`), which is not worth the risk for a dialog page.
+const FORM_DB_RENDER_LIMIT: usize = 500;
+
 /// UI state for the connection window's 数据库 (visible-database filter) tab.
 #[derive(Default)]
 pub(super) struct FormDatabasePicker {
@@ -1447,9 +1454,14 @@ impl AppView {
             picker.only_selected,
             picker.server_loaded,
         );
-        let displayed_names: Vec<String> = rows.iter().map(|row| row.name.clone()).collect();
-        let select_all_names = displayed_names.clone();
-        let clear_all_names = displayed_names;
+        // 全选 / 清空 act on every row the filters kept, so a truncated list never silently skips
+        // a database; only the rows that are actually built are capped.
+        let filtered_names: Vec<String> = rows.iter().map(|row| row.name.clone()).collect();
+        let select_all_names = filtered_names.clone();
+        let clear_all_names = filtered_names;
+        let filtered_total = rows.len();
+        let rows: Vec<_> = rows.into_iter().take(FORM_DB_RENDER_LIMIT).collect();
+        let rendered_count = rows.len();
 
         let search_element = picker
             .search_input
@@ -1545,6 +1557,10 @@ impl AppView {
             .w_full()
             .h(px(220.0))
             .overflow_y_scroll()
+            // The page body scrolls too, and gpui hands a `ScrollEvent` to every scrollable hitbox
+            // under the cursor, so without this the wheel would scroll the list *and* drift the page
+            // behind it. `BlockMouse` makes everything behind the list decline the gesture.
+            .occlude()
             .p_1()
             .rounded(px(8.0))
             .border_1()
@@ -1672,6 +1688,22 @@ impl AppView {
         }
 
         page = page.child(list);
+
+        if filtered_total > rendered_count {
+            page = page.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(theme.text_muted))
+                    .child(
+                        t!(
+                            "form.db.truncated",
+                            shown = rendered_count,
+                            total = filtered_total
+                        )
+                        .to_string(),
+                    ),
+            );
+        }
 
         let add_element = picker
             .add_input

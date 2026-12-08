@@ -691,7 +691,10 @@ impl AppView {
                 // `reload_objects`): the database's position in the new list, its name, and which
                 // of its lists were loaded before.
                 let mut reload: Vec<(usize, String, bool, bool)> = Vec::new();
-                let mut refresh_ok = result.is_ok();
+                // Whether the server actually answered. A filtered connection falls back to its
+                // configured list when the listing is refused (see `resolve_visible_databases`), so
+                // the fallback must not turn a failed refresh into a successful one.
+                let refresh_ok = result.is_ok();
                 if let Some(node) = view.connections.get_mut(index) {
                     // `previous` was taken before the node went `Loading`, so the databases that
                     // survive the refresh keep their open/expanded state and loaded tables.
@@ -700,7 +703,6 @@ impl AppView {
                     // every database is shown.
                     let visible = node.profile.settings.visible_databases.clone();
                     let resolved = resolve_visible_databases(result, &visible);
-                    refresh_ok = resolved.is_ok();
                     node.databases = match resolved {
                         Ok(databases) => {
                             let merged: Vec<DatabaseNode> = databases
@@ -2710,9 +2712,15 @@ impl AppView {
 /// Apply a connection's `visible_databases` filter to the server's `list_databases()` result.
 ///
 /// An empty `visible` list means every server database is shown. When `visible` is non-empty,
-/// matching server databases keep their server order, any remaining entries in `visible` (such as
-/// manually added databases not returned by the server) are appended, and a listing failure falls
-/// back to showing the configured `visible` entries directly.
+/// matching server databases keep their server order and any remaining entries in `visible` (such
+/// as manually added databases the server does not report) are appended.
+///
+/// A *refused* listing falls back to the configured entries, so a restricted account whose
+/// `SHOW DATABASES` is hidden or denied still shows the databases the user named. A connection that
+/// never reached the server — or was rejected outright — stays failed instead: showing the
+/// configured names there would invent database rows the server never confirmed, and the tree would
+/// look healthy while every row errors on open. The caller keeps reporting the failed refresh either
+/// way (`refresh_ok`).
 fn resolve_visible_databases(
     result: rustgrid_core::Result<Vec<DatabaseInfo>>,
     visible: &[String],
@@ -2720,15 +2728,26 @@ fn resolve_visible_databases(
     if visible.is_empty() {
         return result;
     }
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    if let Ok(databases) = result {
-        for database in databases {
-            if visible.iter().any(|name| name == &database.name)
-                && seen.insert(database.name.clone())
-            {
-                out.push(database);
-            }
+    let databases = match result {
+        Ok(databases) => databases,
+        // `Query`/`Other` are the server answering and refusing (or a driver wrapping that refusal);
+        // the configured list is then the best — and only — thing to show.
+        Err(Error::Query(_) | Error::Other(_)) => {
+            let mut seen = BTreeSet::new();
+            return Ok(visible
+                .iter()
+                .filter(|name| seen.insert((*name).clone()))
+                .map(|name| DatabaseInfo { name: name.clone() })
+                .collect());
+        }
+        Err(error) => return Err(error),
+    };
+    let wanted: BTreeSet<&str> = visible.iter().map(String::as_str).collect();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut out = Vec::with_capacity(visible.len());
+    for database in databases {
+        if wanted.contains(database.name.as_str()) && seen.insert(database.name.clone()) {
+            out.push(database);
         }
     }
     for name in visible {
@@ -2784,5 +2803,31 @@ mod tests {
             resolved.into_iter().map(|d| d.name).collect::<Vec<_>>(),
             vec!["app", "analytics"]
         );
+    }
+
+    /// A refused listing still shows the configured names; a connection that never reached the
+    /// server must stay failed rather than invent database rows.
+    #[test]
+    fn visible_databases_only_fall_back_for_a_refused_listing() {
+        let visible = vec!["app".to_string(), "app".to_string()];
+        let wrapped =
+            resolve_visible_databases(Err(Error::other(std::io::Error::other("x"))), &visible)
+                .unwrap();
+        assert_eq!(
+            wrapped.into_iter().map(|d| d.name).collect::<Vec<_>>(),
+            vec!["app"]
+        );
+
+        for error in [
+            Error::Connection("unreachable".into()),
+            Error::Authentication("denied".into()),
+            Error::Config("bad profile".into()),
+            Error::DriverNotFound("nope".into()),
+        ] {
+            assert!(
+                resolve_visible_databases(Err(error), &visible).is_err(),
+                "an unreachable or rejected connection must not fabricate database rows"
+            );
+        }
     }
 }

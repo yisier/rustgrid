@@ -372,7 +372,8 @@ touching UI code.
   so it can be built/distributed independently. Do not assume a single bundled driver.
 - **Per-engine connection pages.** `DriverDescriptor::connection_form` (`ConnectionFormSpec`) is
   the whole page spec: `home` (`ConnectionHomePage::{Network,File,Odbc}`) shapes the 常规 page,
-  `tabs` lists the pages shown after it (`ConnectionPage::Tls`/`Tunnel`/`Advanced`), `labels`
+  `tabs` lists the pages shown after it (`ConnectionPage::Databases`/`Tls`/`Tunnel`/`Advanced`),
+  `labels`
   renames the standard fields per engine (Oracle's database field is a 服务名/SID, SQL Server's the
   初始数据库) and may hide one while an option is outside its `visible_when` list (Oracle hides
   服务名/SID for the `tns`/`connect_string` types), and `options` declares the engine's own fields —
@@ -391,9 +392,25 @@ touching UI code.
   under the field it controls. The 常规 page does **not** repeat the engine in a read-only box — the
   window title (`新建/编辑连接 · <engine>`) already names it. The generic ODBC driver is the one that
   keeps the plain form (`home: Odbc`) and declares no TLS/tunnel/advanced pages (it reads none of
-  them). The username a fresh form starts with is the engine's own
+  them) — only 数据库. The username a fresh form starts with is the engine's own
   (`Driver::default_username`: `root`, `postgres`, `sa`; empty where there is no conventional
   account), never one engine's account shown for another.
+- **The connection form's 数据库 page limits which databases the tree shows.** Every network driver
+  declares `ConnectionPage::Databases` (SQLite, one file, has none); unlike TLS and tunnel it has no
+  switch, so it is always listed. It edits `ConnectionOptions::visible_databases` — an empty list
+  means "show every database" — through a 使用自定义数据库列表 toggle, the server's database list
+  with a case-insensitive name search / 仅看已选 / 全选 / 清空, and a manual 库名 box for accounts
+  whose `SHOW DATABASES` is hidden or denied (a saved or manual entry the server does not return is
+  badged 未在服务端找到). `ConnectionForm::custom_databases` keeps the picks in memory while the
+  toggle is off and `to_profile()` writes an empty list then. The tree applies the filter in
+  `tree.rs::resolve_visible_databases`: matched databases keep the server's order, manual entries are
+  appended, and the configured list is used as a fallback **only when the server refused the listing**
+  (`Error::Query`/`Other`) — an unreachable or rejected connection stays `Loadable::Failed` rather
+  than inventing database rows, and a failed refresh is still reported as failed. Saving a profile
+  whose only change is that filter reloads the tree's database list without reconnecting
+  (`app/form.rs`, so open grids and query results survive), and `db_create`/`db_drop` keep a
+  non-empty list in sync. The picker builds at most `FORM_DB_RENDER_LIMIT` rows per frame and says
+  so; the search box reaches the rest (全选 / 清空 still act on every filtered row).
 - **Per-engine table design.** `DriverDescriptor::table_designer` (`TableDesignerSpec`) is the whole
   designer spec, read from the driver through the registry (`AppView::table_designer`) — never by
   matching on an engine id. `tabs` lists the sub-tabs (`DesignerTab`) in order, `column_options` the
