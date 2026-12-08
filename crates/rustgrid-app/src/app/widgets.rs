@@ -489,6 +489,14 @@ impl AppView {
                     ));
                 }
                 items = items
+                    .child(self.context_item(
+                        "db-remark",
+                        t!("database.set_remark").to_string(),
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.context_menu = None;
+                            this.open_database_remark(ci, di, cx);
+                        }),
+                    ))
                     .child(PopupMenuItem::separator())
                     .child(self.context_item(
                         "db-new-query",

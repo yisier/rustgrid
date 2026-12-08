@@ -320,6 +320,7 @@ impl AppView {
         self.connections.remove(index);
         if let Some(id) = removed_id {
             groups::remove_connection_entry(&mut self.tree_layout, &id);
+            self.database_remarks.remove(&id);
         }
 
         let active_query_id = self
