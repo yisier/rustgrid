@@ -931,4 +931,98 @@ mod tests {
             "editor should shrink above the 280px result panel, measured {split}"
         );
     }
+
+    /// The sync window's 生成迁移 SQL overlay: an anchored, full-window scrim holding a panel of
+    /// definite height, with the script area taking what the title and footer leave.
+    struct OverlayHarness {
+        editor: Entity<SqlEditor>,
+    }
+
+    impl Render for OverlayHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().relative().flex().flex_col().size_full().child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .w(px(760.0))
+                            .h_full()
+                            .max_h(px(560.0))
+                            .p_4()
+                            .child(div().h(px(20.0)).flex_none())
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_h(px(0.0))
+                                    .w_full()
+                                    .overflow_hidden()
+                                    .child(self.editor.clone()),
+                            )
+                            .child(div().h(px(28.0)).flex_none()),
+                    ),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn overlay_script_area_takes_the_panel_height(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let sql = concat!(
+            "-- RustGrid sync script\n",
+            "-- mode: all\n",
+            "-- source: db · t\n",
+            "-- target: db2\n\n",
+            "-- table: t\n",
+            "UPDATE `t` SET `a` = 1;\n",
+        )
+        .repeat(30);
+        let handle = cx.update(|cx| {
+            let harness = cx.new(|cx| OverlayHarness {
+                editor: cx.new(|cx| {
+                    SqlEditor::new(cx).options(SqlEditorOptions {
+                        language: "sql".into(),
+                        font_family: "Consolas".into(),
+                        font_size: 12.0,
+                        line_number: false,
+                        readonly: true,
+                    })
+                }),
+            });
+            harness.update(cx, |harness, cx| {
+                harness
+                    .editor
+                    .update(cx, |editor, cx| editor.set_text(sql.clone(), cx));
+            });
+            let (handle, _) = gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: Point::default(),
+                        size: size(px(954.0), px(724.0)),
+                    })),
+                    ..Default::default()
+                },
+                cx,
+                |_, _| harness.clone(),
+            )
+            .expect("open test window");
+            handle
+        });
+
+        // The script area must be a `flex_col` host: in a row it only grows horizontally, the
+        // editor keeps its content height (~two lines) and the rest of the script is clipped.
+        let height = editor_frame_height(handle, cx).expect("editor frame measured");
+        assert!(
+            (height - 464.0).abs() < 2.0,
+            "the script area should take the panel's remaining height, measured {height}"
+        );
+    }
 }

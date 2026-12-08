@@ -3421,8 +3421,11 @@ impl AppView {
         } else {
             match script.as_deref() {
                 Some(script) => div()
+                    .flex()
+                    .flex_col()
                     .flex_1()
                     .min_h(px(0.0))
+                    .w_full()
                     .overflow_hidden()
                     .rounded(px(4.0))
                     .border_1()
@@ -3486,6 +3489,7 @@ impl AppView {
                         div()
                             .flex()
                             .flex_row()
+                            .flex_none()
                             .items_center()
                             .justify_between()
                             .gap_2()
@@ -3514,6 +3518,7 @@ impl AppView {
                     .when(note.is_some(), |panel| {
                         panel.child(
                             div()
+                                .flex_none()
                                 .text_size(px(11.5))
                                 .text_color(rgb(theme.text_muted))
                                 .truncate()
@@ -3524,6 +3529,7 @@ impl AppView {
                         div()
                             .flex()
                             .flex_row()
+                            .flex_none()
                             .items_center()
                             .justify_end()
                             .gap_2()
