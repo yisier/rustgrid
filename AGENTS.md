@@ -524,8 +524,8 @@ touching UI code.
   designer's working copy is only written to the server by 保存 / Ctrl+S, which reloads the schema
   and so clears the highlights.
 - **Internationalization.** Route every user-facing string through `t!`. Keys live in
-  `crates/rustgrid-app/locales/{en,zh-CN}.yml` and must be added to **all** locale files.
-  `t!` returns `Cow<'_, str>`; call `.to_string()` before handing it to a gpui element.
+  `crates/rustgrid-app/locales/{en,zh-CN,zh-TW,ja,ko,ru}.yml` and must be added to **all** locale
+  files. `t!` returns `Cow<'_, str>`; call `.to_string()` before handing it to a gpui element.
 - **Shortcuts are commands.** A user-facing keystroke is a `keymap::Command` (`src/app/keymap.rs`):
   an id stored in `settings.json`, a label, a group for Options → Shortcuts, a key context and its
   defaults. Add a command there (and its action and label) instead of a hard-coded `KeyBinding`, so
@@ -835,8 +835,8 @@ called that. Two kinds of upgrade:
   `ui/calendar.rs::compact_calendar` wraps the **unstyled** `gpui_base::Calendar` and overrides
   the cell metrics through its `Calendar::item` hook (the styled facade exposes no item hook);
   the localized labels come from the app's own `calendar.week.*` / `calendar.month.*` entries in
-  `locales/{en,zh-CN}.yml`, because the kit's `Calendar.*` translations live in the kit's
-  `rust-i18n` backend and are not reachable from the app's `t!`. Keep the popup from stealing
+  `locales/{en,zh-CN,zh-TW,ja,ko,ru}.yml`, because the kit's `Calendar.*` translations live in the
+  kit's `rust-i18n` backend and are not reachable from the app's `t!`. Keep the popup from stealing
   focus: gpui focuses any `track_focus` element on mouse-down, so the calendar is wrapped in
   `capture_any_mouse_down(|_, window, _| window.prevent_default())` (the `TimeField` is left
   focusable so it can be keyboard-edited), and the cell editor's blur handler skips its

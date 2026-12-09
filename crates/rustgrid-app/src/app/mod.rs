@@ -3283,14 +3283,40 @@ impl AppView {
     }
 }
 
-/// The language to start in on a first launch: a Russian or Chinese system locale maps to that
-/// language, every other locale to English.
+/// The language to start in on a first launch: the system locale's language when the app ships
+/// that language, English otherwise. Traditional Chinese locales (Taiwan, Hong Kong, Macau or an
+/// explicit `Hant` script) map to Traditional Chinese; other Chinese locales are Simplified.
 fn detect_system_language() -> LanguageSetting {
-    match sys_locale::get_locale() {
-        Some(locale) if locale.to_ascii_lowercase().starts_with("zh") => LanguageSetting::ZhCn,
-        Some(locale) if locale.to_ascii_lowercase().starts_with("ru") => LanguageSetting::Ru,
-        _ => LanguageSetting::En,
+    language_from_system_locale(sys_locale::get_locale().as_deref())
+}
+
+/// The mapping behind [`detect_system_language`], split out so it can be tested without depending
+/// on the machine's actual locale.
+fn language_from_system_locale(locale: Option<&str>) -> LanguageSetting {
+    let Some(locale) = locale else {
+        return LanguageSetting::En;
+    };
+    let locale = locale.to_ascii_lowercase().replace('_', "-");
+    if locale.starts_with("zh") {
+        let traditional = locale.contains("hant")
+            || (!locale.contains("hans")
+                && (locale.contains("-tw") || locale.contains("-hk") || locale.contains("-mo")));
+        return if traditional {
+            LanguageSetting::ZhTw
+        } else {
+            LanguageSetting::ZhCn
+        };
     }
+    if locale.starts_with("ja") {
+        return LanguageSetting::Ja;
+    }
+    if locale.starts_with("ko") {
+        return LanguageSetting::Ko;
+    }
+    if locale.starts_with("ru") {
+        return LanguageSetting::Ru;
+    }
+    LanguageSetting::En
 }
 
 /// Load the persisted settings, applying the OS language on a first launch (before `settings.json`
@@ -5912,5 +5938,83 @@ mod tests {
             assert_eq!(ConnectionColor::from_id(color.id()), Some(color));
         }
         assert_eq!(ConnectionColor::from_id("purple"), None);
+    }
+
+    #[test]
+    fn a_first_launch_follows_the_system_locale() {
+        assert_eq!(
+            language_from_system_locale(Some("zh-CN")),
+            LanguageSetting::ZhCn
+        );
+        assert_eq!(
+            language_from_system_locale(Some("zh-Hans")),
+            LanguageSetting::ZhCn
+        );
+        assert_eq!(
+            language_from_system_locale(Some("zh-TW")),
+            LanguageSetting::ZhTw
+        );
+        assert_eq!(
+            language_from_system_locale(Some("zh-HK")),
+            LanguageSetting::ZhTw
+        );
+        assert_eq!(
+            language_from_system_locale(Some("zh-Hant-HK")),
+            LanguageSetting::ZhTw
+        );
+        assert_eq!(
+            language_from_system_locale(Some("zh_MO")),
+            LanguageSetting::ZhTw
+        );
+        assert_eq!(
+            language_from_system_locale(Some("zh-Hans-TW")),
+            LanguageSetting::ZhCn
+        );
+        assert_eq!(
+            language_from_system_locale(Some("ja-JP")),
+            LanguageSetting::Ja
+        );
+        assert_eq!(
+            language_from_system_locale(Some("ko-KR")),
+            LanguageSetting::Ko
+        );
+        assert_eq!(
+            language_from_system_locale(Some("ru-RU")),
+            LanguageSetting::Ru
+        );
+        assert_eq!(
+            language_from_system_locale(Some("de-DE")),
+            LanguageSetting::En
+        );
+        assert_eq!(language_from_system_locale(None), LanguageSetting::En);
+    }
+
+    #[test]
+    fn every_locale_file_has_the_english_keys() {
+        use std::collections::BTreeSet;
+
+        fn keys(text: &str) -> BTreeSet<&str> {
+            text.lines()
+                .filter_map(|line| {
+                    if line.starts_with('#') {
+                        return None;
+                    }
+                    let (key, value) = line.split_once(": \"")?;
+                    (!key.is_empty() && !value.is_empty()).then_some(key)
+                })
+                .collect()
+        }
+
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+        let english = std::fs::read_to_string(dir.join("en.yml")).expect("en.yml is readable");
+        let english = keys(&english);
+        for name in ["zh-CN.yml", "zh-TW.yml", "ja.yml", "ko.yml", "ru.yml"] {
+            let text = std::fs::read_to_string(dir.join(name)).expect("locale file is readable");
+            let locale = keys(&text);
+            let missing: Vec<_> = english.difference(&locale).collect();
+            let extra: Vec<_> = locale.difference(&english).collect();
+            assert!(missing.is_empty(), "{name} is missing keys: {missing:?}");
+            assert!(extra.is_empty(), "{name} has keys not in en.yml: {extra:?}");
+        }
     }
 }

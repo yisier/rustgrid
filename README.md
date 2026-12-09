@@ -109,9 +109,9 @@ Click a screenshot to view it full size.
 - **MongoDB** — browse databases and collections, page and edit documents in the normal grid and
   row form (embedded documents open as JSON), and run JSON commands (`find`, `aggregate`, `count`,
   any `runCommand`) in query tabs.
-- **Options & updates** — light / dark / system themes, English / 简体中文 / Русский, rebindable
-  shortcuts, editor font / line numbers / word wrap / Ctrl + wheel zoom, session restore,
-  single-click mode, grid display options and a built-in self-updater.
+- **Options & updates** — light / dark / system themes, English / 简体中文 / 繁體中文 / 日本語 /
+  한국어 / Русский, rebindable shortcuts, editor font / line numbers / word wrap / Ctrl + wheel
+  zoom, session restore, single-click mode, grid display options and a built-in self-updater.
 
 ## Build from source
 

@@ -1212,6 +1212,9 @@ mod tests {
         for language in [
             LanguageSetting::En,
             LanguageSetting::ZhCn,
+            LanguageSetting::ZhTw,
+            LanguageSetting::Ja,
+            LanguageSetting::Ko,
             LanguageSetting::Ru,
         ] {
             let notes = release_notes(&release, language, UpdateSource::Github)

@@ -20,17 +20,16 @@ pub(super) const ENGLISH_CHANGELOG: &str = "CHANGELOG.md";
 /// navigation, not notes, so 关于 never renders it.
 pub(super) const CHANGELOG_LINKS_MARKER: &str = "<!-- rustgrid:changelog -->";
 
-/// The changelog file that documents `language`: `CHANGELOG.md` for English, and
-/// `CHANGELOG_<language>.md` (`zh-CN` → `CHANGELOG_zh.md`) otherwise. The file may not exist yet —
+/// The changelog file that documents `language`: `CHANGELOG.md` for English,
+/// `CHANGELOG_zh.md` for Simplified Chinese, and `CHANGELOG_<locale>.md` (`zh-TW` →
+/// `CHANGELOG_zh-TW.md`, `ja` → `CHANGELOG_ja.md`, …) otherwise. The file may not exist yet —
 /// a language can ship its UI before its changelog is translated — and [`version_notes`] then falls
 /// back to English.
 pub(super) fn changelog_file(language: LanguageSetting) -> String {
     match language {
         LanguageSetting::En => ENGLISH_CHANGELOG.to_string(),
-        other => {
-            let language = other.locale().split('-').next().unwrap_or_default();
-            format!("CHANGELOG_{language}.md")
-        }
+        LanguageSetting::ZhCn => "CHANGELOG_zh.md".to_string(),
+        other => format!("CHANGELOG_{}.md", other.locale()),
     }
 }
 
@@ -280,6 +279,9 @@ First release.
 
         assert_eq!(changelog_file(LanguageSetting::En), "CHANGELOG.md");
         assert_eq!(changelog_file(LanguageSetting::ZhCn), "CHANGELOG_zh.md");
+        assert_eq!(changelog_file(LanguageSetting::ZhTw), "CHANGELOG_zh-TW.md");
+        assert_eq!(changelog_file(LanguageSetting::Ja), "CHANGELOG_ja.md");
+        assert_eq!(changelog_file(LanguageSetting::Ko), "CHANGELOG_ko.md");
         assert_eq!(changelog_file(LanguageSetting::Ru), "CHANGELOG_ru.md");
         assert_eq!(
             version_notes("0.1.1", LanguageSetting::ZhCn, files).as_deref(),
@@ -362,6 +364,9 @@ First release.
         for language in [
             LanguageSetting::En,
             LanguageSetting::ZhCn,
+            LanguageSetting::ZhTw,
+            LanguageSetting::Ja,
+            LanguageSetting::Ko,
             LanguageSetting::Ru,
         ] {
             let section = version_notes(&newest, language, |file| {

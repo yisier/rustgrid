@@ -10,6 +10,25 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [0.1.22] - 2026-12-09
+
+### Added
+
+- Connections: the New/Edit Connection window gains a Database page that limits which databases the
+  tree shows, with a name search, Select All / Clear and manual names for restricted accounts
+  ([#78](https://github.com/yisier/rustgrid/issues/78)).
+- Sync: Generate Migration SQL previews the script a run would apply to every compared table for the
+  current mode (structure, data or both), with Copy and Export.
+- Languages: Traditional Chinese, Japanese and Korean are available, and a first launch picks the
+  system language.
+
+### Fixed
+
+- Sync: Sync counts only the checked tables, and the generated script fills the preview panel.
+- Connections: a failed database listing keeps the tree in its error state instead of showing the
+  configured names as real databases.
+- Grid: clicking a column header focuses the grid.
+
 ## [0.1.21] - 2026-12-02
 
 ### Fixed

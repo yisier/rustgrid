@@ -186,8 +186,14 @@ pub enum LanguageSetting {
     En,
     #[serde(rename = "zh-CN")]
     ZhCn,
+    #[serde(rename = "zh-TW")]
+    ZhTw,
     #[serde(rename = "ru")]
     Ru,
+    #[serde(rename = "ja")]
+    Ja,
+    #[serde(rename = "ko")]
+    Ko,
 }
 
 impl LanguageSetting {
@@ -195,7 +201,10 @@ impl LanguageSetting {
         match self {
             LanguageSetting::En => "en",
             LanguageSetting::ZhCn => "zh-CN",
+            LanguageSetting::ZhTw => "zh-TW",
             LanguageSetting::Ru => "ru",
+            LanguageSetting::Ja => "ja",
+            LanguageSetting::Ko => "ko",
         }
     }
 }
