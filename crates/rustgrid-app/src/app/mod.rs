@@ -2872,6 +2872,10 @@ pub struct AppView {
     language: LanguageSetting,
     options_language: LanguageSetting,
     language_combo: Option<Entity<ComboBox>>,
+    /// The staged 常规 page theme, applied on 确定 like the titlebar's theme switch.
+    options_theme: ThemeSetting,
+    /// The 常规 page's theme dropdown, built on the first Options open.
+    theme_combo: Option<Entity<ComboBox>>,
     /// Where the updater checks for and downloads a new release (选项 → 关于).
     update_source: UpdateSource,
     /// The staged 关于 page 更新源, applied on 确定 like every other Options setting.
@@ -3837,6 +3841,8 @@ impl AppView {
             language,
             options_language: language,
             language_combo: None,
+            options_theme: theme_setting,
+            theme_combo: None,
             update_source_combo: None,
             editor_font_family: settings.editor_font_family.clone(),
             editor_font_size: settings.editor_font_size,
@@ -4074,6 +4080,11 @@ impl AppView {
             return;
         }
         self.theme_setting = setting;
+        // The 常规 page offers the same setting. If the titlebar menu changes it while the Options
+        // window is open, the staged value and its dropdown follow instead of keeping a stale
+        // draft that 应用 would write back.
+        self.options_theme = setting;
+        self.sync_theme_combo(cx);
         self.persist_settings();
         // The resolved palette needs the window's appearance, so it is computed at the next render;
         // that render pushes it into the cached children (see `sync_input_themes`). Notifying the
@@ -5085,6 +5096,16 @@ impl AppView {
             self.save_connection_combo.as_ref(),
             self.save_database_combo.as_ref(),
             self.language_combo.as_ref(),
+            self.theme_combo.as_ref(),
+            self.update_source_combo.as_ref(),
+            self.editor_font_combo.as_ref(),
+            self.editor_size_combo.as_ref(),
+            self.nav_font_combo.as_ref(),
+            self.nav_size_combo.as_ref(),
+            self.main_font_combo.as_ref(),
+            self.main_size_combo.as_ref(),
+            self.grid_font_combo.as_ref(),
+            self.grid_size_combo.as_ref(),
             self.sync.source_combo.as_ref(),
             self.sync.source_database_combo.as_ref(),
             self.sync.target_combo.as_ref(),
@@ -5457,6 +5478,7 @@ impl Render for AppView {
         self.sync_query_combos(cx);
         self.sync_save_dialog_combos(cx);
         self.sync_language_combo(cx);
+        self.sync_theme_combo(cx);
         self.sync_editor_combos(cx);
         self.ensure_sync_combos(cx);
         self.sync_sync_combos(cx);

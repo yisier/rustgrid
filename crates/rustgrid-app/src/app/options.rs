@@ -80,6 +80,31 @@ fn language_from_locale(locale: &str) -> LanguageSetting {
         .unwrap_or_default()
 }
 
+/// The theme dropdown's rows, using the titlebar menu's labels.
+fn theme_options() -> Vec<ComboOption> {
+    vec![
+        ComboOption::new("system", t!("theme.follow_system").to_string()),
+        ComboOption::new("light", t!("theme.light_mode").to_string()),
+        ComboOption::new("dark", t!("theme.dark_mode").to_string()),
+    ]
+}
+
+fn theme_value(setting: ThemeSetting) -> &'static str {
+    match setting {
+        ThemeSetting::System => "system",
+        ThemeSetting::Light => "light",
+        ThemeSetting::Dark => "dark",
+    }
+}
+
+fn theme_from_value(value: &str) -> ThemeSetting {
+    match value {
+        "light" => ThemeSetting::Light,
+        "dark" => ThemeSetting::Dark,
+        _ => ThemeSetting::System,
+    }
+}
+
 /// The 关于 page's update sources: the GitHub release page and its CNB mirror. Both serve the same
 /// manifest (see `docs/update-sources.md`).
 fn update_source_options() -> Vec<ComboOption> {
@@ -413,6 +438,7 @@ impl AppView {
             return;
         }
         self.options_language = self.language;
+        self.options_theme = self.theme_setting;
         self.options_section = OptionsSection::General;
         self.options_editor_font_family = self.editor_font_family.clone();
         self.options_editor_font_size = self.editor_font_size;
@@ -443,6 +469,7 @@ impl AppView {
         self.recording_shortcut = None;
         self.ensure_shortcut_search(cx);
         self.ensure_language_combo(cx);
+        self.ensure_theme_combo(cx);
         self.ensure_editor_combos(cx);
         self.ensure_update_source_combo(cx);
         self.sync_update_source_combo(cx);
@@ -541,6 +568,31 @@ impl AppView {
                 }))
         });
         self.language_combo = Some(combo);
+    }
+
+    /// Build the 常规 page's theme dropdown on the first open, mirroring `ensure_language_combo`.
+    /// It stages the same setting the titlebar's theme menu switches, so 取消 leaves both alone.
+    fn ensure_theme_combo(&mut self, cx: &mut Context<'_, Self>) {
+        if self.theme_combo.is_some() {
+            return;
+        }
+        let theme = self.theme;
+        let weak = cx.weak_entity();
+        let selected = theme_value(self.options_theme);
+        let combo = cx.new(|cx| {
+            ComboBox::new(theme, theme_options(), selected, 170.0, cx)
+                .field_width(170.0)
+                .height(28.0)
+                .text_size(12.5)
+                .searchable(false)
+                .on_select(Rc::new(move |value, _window, cx| {
+                    let _ = weak.update(cx, |app, cx| {
+                        app.options_theme = theme_from_value(value);
+                        cx.notify();
+                    });
+                }))
+        });
+        self.theme_combo = Some(combo);
     }
 
     /// Build the 关于 page's 更新源 dropdown on the first Options open, mirroring
@@ -711,6 +763,19 @@ impl AppView {
         let selected = self.options_language.locale().to_string();
         combo.update(cx, |combo, cx| {
             combo.set_options(language_options(), cx);
+            combo.set_selected(selected, cx);
+        });
+    }
+
+    /// Keep the theme dropdown's labels (the UI language can change while Options is open) and its
+    /// staged selection in step with `options_theme`.
+    pub(super) fn sync_theme_combo(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(combo) = self.theme_combo.clone() else {
+            return;
+        };
+        let selected = theme_value(self.options_theme).to_string();
+        combo.update(cx, |combo, cx| {
+            combo.set_options(theme_options(), cx);
             combo.set_selected(selected, cx);
         });
     }
@@ -1010,6 +1075,8 @@ impl AppView {
         // Re-bind every command: the previously bound keystrokes are shadowed by a `NoAction`
         // so a changed or cleared shortcut stops firing.
         self.bound_keys = keymap::bind_keymap(cx, &self.shortcuts, &self.bound_keys);
+        let theme = self.options_theme;
+        self.set_theme(theme, cx);
         let language = self.options_language;
         self.set_language(language, cx);
         self.persist_settings();
@@ -1885,7 +1952,8 @@ impl AppView {
         )
     }
 
-    /// The 常规 page: the language, the navigation/main panel fonts, and the start-up behaviour.
+    /// The 常规 page: the language and theme, the navigation/main panel fonts, and the start-up
+    /// behaviour.
     fn options_general_body(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
         let max_statements_row = setting_row(
@@ -1938,6 +2006,20 @@ impl AppView {
                         .on_mouse_down(
                             MouseButton::Right,
                             self.copy_label_menu(t!("options.language_label").to_string(), cx),
+                        ),
+                    )
+                    .child(
+                        setting_row(
+                            "options-theme",
+                            theme,
+                            t!("options.general.theme").to_string(),
+                            Some(t!("options.general.theme_hint").to_string()),
+                            Self::combo_element(&self.theme_combo),
+                            true,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            self.copy_label_menu(t!("options.general.theme").to_string(), cx),
                         ),
                     )
                     .child(
@@ -2274,6 +2356,7 @@ impl AppView {
     /// typed text parses to a different number, because an empty or invalid entry applies nothing.
     fn options_changed(&self) -> bool {
         self.options_language != self.language
+            || self.options_theme != self.theme_setting
             || self.options_update_source != self.update_source
             || self.options_editor_font_family != self.editor_font_family
             || self.options_editor_font_size != self.editor_font_size
@@ -2318,6 +2401,7 @@ impl AppView {
                 false,
                 cx.listener(|this, _event, _window, cx| {
                     this.options_language = detect_system_language();
+                    this.options_theme = ThemeSetting::default();
                     this.options_editor_font_family.clear();
                     this.options_editor_font_size = DEFAULT_EDITOR_FONT_SIZE;
                     this.options_editor_line_numbers = true;
@@ -2346,6 +2430,7 @@ impl AppView {
                     );
                     this.recording_shortcut = None;
                     this.sync_language_combo(cx);
+                    this.sync_theme_combo(cx);
                     this.sync_editor_combos(cx);
                     this.sync_update_source_combo(cx);
                     cx.notify();
