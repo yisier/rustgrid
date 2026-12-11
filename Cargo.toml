@@ -23,7 +23,7 @@ members = [
 exclude = ["vendor/sqlx-mysql", "vendor/libsqlite3-sys", "vendor/mongodb"]
 
 [workspace.package]
-version = "0.1.22"
+version = "0.1.23"
 edition = "2024"
 rust-version = "1.94"
 license = "Apache-2.0"

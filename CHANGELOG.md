@@ -10,6 +10,41 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [0.1.23] - 2026-12-11
+
+### Added
+
+- Connection Tree: right-click a database to set a local remark, shown muted after its name and
+  matched by the search ([#79](https://github.com/yisier/rustgrid/issues/79)).
+- Table Designer: timestamp and datetime columns offer ON UPDATE CURRENT_TIMESTAMP
+  ([#89](https://github.com/yisier/rustgrid/issues/89)), and string fields get a default length in
+  MySQL and Oracle ([#84](https://github.com/yisier/rustgrid/issues/84)).
+- MongoDB: servers from 3.6 up are supported, including 4.2
+  ([#87](https://github.com/yisier/rustgrid/issues/87)), and the user name is optional without
+  authentication ([#88](https://github.com/yisier/rustgrid/issues/88)).
+- Row Form: a close button, a password reveal toggle, and remembered multi-line editor heights.
+- Options: the General page gains a theme selector
+  ([#82](https://github.com/yisier/rustgrid/issues/82)).
+- About: a GitHub repository link.
+
+### Changed
+
+- Row Form: switching rows and scrolling reuse the field editors instead of rebuilding them.
+
+### Fixed
+
+- Grid: date pickers recognise datetime2, datetimeoffset, smalldatetime and timestamp columns.
+- Grid: unsorted MySQL pages are ordered by the primary key, so saving a record no longer reorders
+  the rows.
+- Grid: Select All / Invert in the field filter follow the search results.
+- Query: a single-table result stays editable when the statement contains commas.
+- Tabs: opening a table while a designer is active switches to that table
+  ([#83](https://github.com/yisier/rustgrid/issues/83)).
+- File Dialogs: files with an unknown extension can be picked through All Files
+  ([#86](https://github.com/yisier/rustgrid/issues/86)).
+- MongoDB: an anonymous connection to a server that requires authentication is reported at connect
+  time with a localized hint.
+
 ## [0.1.22] - 2026-12-09
 
 ### Added
