@@ -547,6 +547,12 @@ touching UI code.
 - **Internationalization.** Route every user-facing string through `t!`. Keys live in
   `crates/rustgrid-app/locales/{en,zh-CN,zh-TW,ja,ko,ru}.yml` and must be added to **all** locale
   files. `t!` returns `Cow<'_, str>`; call `.to_string()` before handing it to a gpui element.
+  **Driver crates never author UI text**: a driver returns the server's own message unchanged, or
+  a structured variant for guidance the app owns (the MongoDB anonymous-connection case returns
+  `Error::AuthenticationRequired`, and the app resolves it to `error.authentication_required`).
+  Never put a Chinese or English sentence meant for the user in a driver crate; add the key to all
+  six locale files and render it through the app's error-text helper instead. Server messages stay
+  raw because the server, not the app, chose their language.
 - **Shortcuts are commands.** A user-facing keystroke is a `keymap::Command` (`src/app/keymap.rs`):
   an id stored in `settings.json`, a label, a group for Options → Shortcuts, a key context and its
   defaults. Add a command there (and its action and label) instead of a hard-coded `KeyBinding`, so

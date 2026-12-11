@@ -140,10 +140,9 @@ impl MongoConnection {
             // showing "connection successful" and failing a second later.
             client.list_database_names().await.map_err(|error| {
                 if is_auth_error(&error) || looks_like_auth(&error.to_string()) {
-                    Error::Connection(format!(
-                        "无法连接到 MongoDB {target_host}:{target_port}：服务器要求认证，请填写用户名和密码，\
-                         或在“认证方式”中选择“无认证”连接未开启认证的服务器。"
-                    ))
+                    // The app localizes this hint (`error.authentication_required`); a driver
+                    // never embeds a UI language string.
+                    Error::AuthenticationRequired
                 } else {
                     connect_error(error, &target_host, target_port)
                 }

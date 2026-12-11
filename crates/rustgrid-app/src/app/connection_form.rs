@@ -1302,7 +1302,7 @@ impl AppView {
                         }
                     }
                     Err(error) => {
-                        view.form_db_picker.error = Some(error.to_string());
+                        view.form_db_picker.error = Some(super::widgets::error_text(&error));
                     }
                 }
                 cx.notify();

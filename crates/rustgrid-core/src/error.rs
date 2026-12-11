@@ -13,6 +13,12 @@ pub enum Error {
     #[error("{0}")]
     Authentication(String),
 
+    /// The server requires credentials the connection did not carry. Drivers return this instead
+    /// of authoring a UI hint; the app resolves it to the localized `error.authentication_required`
+    /// key so the guidance follows the interface language.
+    #[error("authentication required")]
+    AuthenticationRequired,
+
     #[error("{0}")]
     Query(String),
 

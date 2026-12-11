@@ -469,7 +469,7 @@ impl AppView {
                         }
 
                         let authentication = matches!(&error, Error::Authentication(_));
-                        let message = error.to_string();
+                        let message = super::widgets::error_text(&error);
 
                         // A failed attempt leaves nothing to keep open: drop back to the normal
                         // closed state (grey icon) instead of a red failed one.

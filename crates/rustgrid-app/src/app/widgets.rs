@@ -89,7 +89,19 @@ impl AppView {
             None => div().into_any_element(),
         }
     }
+}
 
+/// The localized text of a driver error. Drivers return `Error::AuthenticationRequired` (and
+/// similar structured variants) instead of authoring a UI sentence; raw server messages pass
+/// through unchanged.
+pub(super) fn error_text(error: &Error) -> String {
+    match error {
+        Error::AuthenticationRequired => t!("error.authentication_required").to_string(),
+        _ => error.to_string(),
+    }
+}
+
+impl AppView {
     pub(super) fn dialog_button(
         &self,
         id: &'static str,
