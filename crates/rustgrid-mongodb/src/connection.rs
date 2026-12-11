@@ -133,6 +133,23 @@ impl MongoConnection {
             .await
             .map_err(|error| connect_error(error, &target_host, target_port))?;
 
+        if uses_anonymous_auth(username, &settings) {
+            // `ping` is allowed without authentication, so it cannot tell an open server from one
+            // that only accepts the handshake. `listDatabases` is the catalog call the tree makes
+            // next; if the server refuses it, report the missing credentials here instead of
+            // showing "connection successful" and failing a second later.
+            client.list_database_names().await.map_err(|error| {
+                if is_auth_error(&error) || looks_like_auth(&error.to_string()) {
+                    Error::Connection(format!(
+                        "无法连接到 MongoDB {target_host}:{target_port}：服务器要求认证，请填写用户名和密码，\
+                         或在“认证方式”中选择“无认证”连接未开启认证的服务器。"
+                    ))
+                } else {
+                    connect_error(error, &target_host, target_port)
+                }
+            })?;
+        }
+
         Ok(Self {
             client,
             default_database: (!database.trim().is_empty()).then(|| database.trim().to_string()),
@@ -1266,6 +1283,12 @@ impl Connection for MongoConnection {
 // URI and TLS
 // ---------------------------------------------------------------------------
 
+/// Whether the connection carries no credentials: the mechanism is explicitly `none`, or there is
+/// no user name (a blank one is dropped from the URI anyway).
+fn uses_anonymous_auth(username: &str, settings: &MongoSettings) -> bool {
+    username.trim().is_empty() || settings.auth_mechanism.eq_ignore_ascii_case("none")
+}
+
 fn build_uri(
     host: &str,
     port: u16,
@@ -1275,9 +1298,9 @@ fn build_uri(
     settings: &MongoSettings,
 ) -> String {
     let mut uri = String::from("mongodb://");
-    let anonymous = settings.auth_mechanism.eq_ignore_ascii_case("none");
+    let anonymous = uses_anonymous_auth(username, settings);
     let username = username.trim();
-    if !username.is_empty() && !anonymous {
+    if !anonymous {
         uri.push_str(&percent_encode(username));
         if let Some(password) = password {
             uri.push(':');
@@ -1293,7 +1316,7 @@ fn build_uri(
         uri.push_str(&percent_encode(database.trim()));
     }
     let mut parameters: Vec<String> = Vec::new();
-    if !username.is_empty() && !anonymous {
+    if !anonymous {
         parameters.push(format!(
             "authSource={}",
             percent_encode(&settings.auth_source)
@@ -1572,6 +1595,25 @@ mod tests {
              Rust driver only supports up to 29"
         ));
         assert!(!is_old_server_error("AUTHENTICATION FAILED"));
+    }
+
+    /// A blank user name and the explicit `none` mechanism both mean "no credentials"; a
+    /// SCRAM connection with a user name does not.
+    #[test]
+    fn anonymous_auth_covers_a_blank_user_and_none() {
+        let scram = MongoSettings {
+            auth_mechanism: "scram".into(),
+            ..MongoSettings::default()
+        };
+        assert!(uses_anonymous_auth("", &scram));
+        assert!(uses_anonymous_auth("   ", &scram));
+        assert!(!uses_anonymous_auth("root", &scram));
+
+        let none = MongoSettings {
+            auth_mechanism: "None".into(),
+            ..MongoSettings::default()
+        };
+        assert!(uses_anonymous_auth("root", &none));
     }
 
     #[test]
