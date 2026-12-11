@@ -1369,9 +1369,20 @@ fn connect_error(error: MongoError, host: &str, port: u16) -> Error {
     let text = error.to_string();
     if is_auth_error(&error) || looks_like_auth(&text) {
         Error::Authentication(text)
+    } else if is_old_server_error(&text) {
+        // The patched driver accepts 4.2; name the requirement in the app's own words instead of
+        // surfacing the driver's internal "Kind: Server at ..." framing.
+        Error::Connection(format!(
+            "无法连接到 MongoDB {host}:{port}：服务端版本过低，RustGrid 需要 MongoDB 3.6 或更高版本。驱动信息：{text}"
+        ))
     } else {
         Error::Connection(format!("无法连接到 MongoDB {host}:{port}：{text}"))
     }
+}
+
+/// The driver's wire-version check for a server older than the minimum it supports.
+fn is_old_server_error(message: &str) -> bool {
+    message.contains("reports wire version") && message.contains("requires at least")
 }
 
 fn query_error(error: MongoError) -> Error {
@@ -1546,6 +1557,21 @@ mod tests {
             uri,
             "mongodb://db.local:27017/?retryWrites=true&appName=RustGrid"
         );
+    }
+
+    /// A server below the driver's minimum gets the app's "needs MongoDB 3.6" message; a server
+    /// newer than the driver supports must not be misread as one.
+    #[test]
+    fn the_wire_version_errors_are_classified() {
+        assert!(is_old_server_error(
+            "Kind: Server at 127.0.0.1:27017 reports wire version 5, but this version of the \
+             MongoDB Rust driver requires at least 6 (MongoDB 3.6)."
+        ));
+        assert!(!is_old_server_error(
+            "Server at 127.0.0.1:27017 requires wire version 30, but this version of the MongoDB \
+             Rust driver only supports up to 29"
+        ));
+        assert!(!is_old_server_error("AUTHENTICATION FAILED"));
     }
 
     #[test]

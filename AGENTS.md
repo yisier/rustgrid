@@ -54,6 +54,14 @@ not a later refactor.
   statement never goes through the proxy's SQL parser, and keeps the greeting's full
   `server_version_string` so the driver can recognise UDAL before sending a prepare. See
   `vendor/sqlx-mysql/RUSTGRID_PATCHES.md`; remove it once upstream behaves the same.
+- `vendor/mongodb` — the published `mongodb` **3.10.2** (the newest 3.10, with its security
+  patches), patched through `[patch.crates-io]` to keep **MongoDB 3.6+** working: the minimum
+  wire version is 6 / `"3.6"` (3.4.1 raised it to 4.2 and 3.9.0's `RUST-2411` removed 4.2), and
+  SCRAM now sends the third, empty `saslContinue` that servers before 4.4 expect after ignoring
+  `skipEmptyExchange`. 4.4+ never reaches the extra round. 3.6 is the floor because it is the
+  first release with `OP_MSG` and sessions, which the 3.x driver uses. See
+  `vendor/mongodb/RUSTGRID_PATCHES.md`; remove it once upstream restores support (or RustGrid
+  drops the old servers).
 - `crates/rustgrid-sqlserver` — the **Microsoft SQL Server** driver, built on **tiberius** (pure-Rust
   async TDS) with a **bb8** connection pool (`pool.rs`). It is not sqlx-based (sqlx 0.9 has no MSSQL
   driver). `driver.rs` builds the tiberius `Config` (host/port, SQL authentication, TLS, timeouts) and
@@ -122,8 +130,10 @@ not a later refactor.
   PTTL around the write). The query editor runs one command per line through the shared editor, and
   refuses what would break a shared connection (`SELECT`/`AUTH`, `MULTI`, `CLIENT REPLY`, blocking
   commands, `SHUTDOWN`). See `docs/redis-driver.md`.
-- `crates/rustgrid-mongodb` — the **MongoDB** driver, built on the official **`mongodb` 3.10** Rust
-  driver (`bson-3`, rustls TLS; DNS/SRV, compression and the KMS integrations are off). A
+- `crates/rustgrid-mongodb` — the **MongoDB** driver, built on the official **`mongodb` 3.10**
+  Rust driver (patched in `vendor/mongodb` so **MongoDB 3.6+** remains supported; the official
+  floor moved to 4.2 in 3.4.1 and 3.9 dropped 4.2) with `bson-3` and rustls TLS (DNS/SRV,
+  compression and the KMS integrations are off). A
   connection is a **document store** (`DriverCapability::Documents`): databases hold collections, a
   collection is shown as a table whose columns are the union of the top-level fields of a 50-document
   sample, and one document is one grid row. `_id` is the primary key, so grid edits become `$set`,
@@ -319,6 +329,11 @@ not a later refactor.
   paging with a filter and a sort, `count()`, arbitrary and multi-statement SQL, DDL,
   rename/truncate/drop and the read-only refusals against a real server
   (e.g. Docker `clickhouse/clickhouse-server`).
+- Live MongoDB integration test (ignored by default): set `RUSTGRID_MONGODB_PASSWORD` (and optionally
+  `RUSTGRID_MONGODB_HOST`/`PORT`/`USER`/`DATABASE`), or `RUSTGRID_MONGODB_AUTH=none` for a server
+  without authentication, then `cargo test -p rustgrid-mongodb -- --ignored`. It exercises connect,
+  catalog listing, paging, CRUD, BSON types, collection validators and raw commands against a real
+  server (e.g. Docker `mongo:3.6`, `mongo:4.2` or `mongo:8`).
 - Live ODBC integration test (ignored by default): set `RUSTGRID_ODBC_CONNECTION_STRING` (e.g.
   `Driver={ODBC Driver 17 for SQL Server};Server=localhost,1433;UID=sa;PWD=...;TrustServerCertificate=yes;`),
   then `cargo test -p rustgrid-odbc -- --ignored`. It exercises driver enumeration, catalog listing,

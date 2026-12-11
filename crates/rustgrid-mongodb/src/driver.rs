@@ -64,7 +64,10 @@ impl Driver for MongoDriver {
                     ConnectionPage::Tunnel,
                     ConnectionPage::Advanced,
                 ],
-                optional_fields: Vec::new(),
+                // A server without authentication accepts an anonymous connection, and SCRAM is
+                // the only mechanism that needs a user name. The form must therefore not block a
+                // blank one (the connect attempt reports a real authentication failure instead).
+                optional_fields: vec![ConnectionStandardField::Username],
                 labels: vec![ConnectionFieldLabel {
                     field: ConnectionStandardField::Database,
                     label_key: "mongodb.database",
@@ -190,5 +193,22 @@ impl Driver for MongoDriver {
         )
         .await?;
         Ok(Box::new(connection))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A MongoDB server without authentication needs no user name, so the form must leave it
+    /// optional; only SCRAM needs one.
+    #[test]
+    fn username_is_optional() {
+        let form = MongoDriver::new().descriptor().connection_form;
+        assert!(
+            form.optional_fields
+                .contains(&ConnectionStandardField::Username),
+            "a no-auth MongoDB connection must not require a user name"
+        );
     }
 }

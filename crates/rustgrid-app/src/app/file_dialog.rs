@@ -52,7 +52,10 @@ mod tests {
     #[test]
     fn open_dialog_includes_all_files_filter_after_the_specific_one() {
         let filters = open_dialog_filters("SQLite", super::super::file_drop::SQLITE_EXTENSIONS);
-        assert_eq!(filters.first(), Some(&("SQLite", super::super::file_drop::SQLITE_EXTENSIONS)));
+        assert_eq!(
+            filters.first(),
+            Some(&("SQLite", super::super::file_drop::SQLITE_EXTENSIONS))
+        );
         assert_eq!(filters.last(), Some(&("All Files", &["*"][..])));
         assert_eq!(filters.len(), 2);
     }
