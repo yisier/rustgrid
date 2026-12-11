@@ -3619,6 +3619,7 @@ fn make_tunnel_input(
             theme,
             value,
             TextInputOptions {
+                masked: field == TunnelField::Password,
                 placeholder: placeholder.into(),
                 size: Some(gpui_kit::component::Size::Medium),
                 text_size: Some(13.0),

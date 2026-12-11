@@ -45,6 +45,8 @@ pub(crate) type TextArrowCallback = Rc<dyn Fn(bool, &mut Window, &mut App) + 'st
 /// Construction options for [`TextInput`].
 #[derive(Default)]
 pub(crate) struct TextInputOptions {
+    /// Renders the value as a password, with a trailing eye button that toggles the plaintext so a
+    /// typed secret can be checked (or copied) without retyping it.
     pub masked: bool,
     pub placeholder: SharedString,
     /// Rejects characters the input should not accept (e.g. digits-only fields). `None` accepts
@@ -454,6 +456,11 @@ impl Render for TextInput {
             .cleanable(self.clearable)
             .readonly(self.readonly)
             .text_size(px(self.text_size.unwrap_or(DEFAULT_TEXT_SIZE)));
+        if self.masked {
+            // The kit's own eye button flips the input state's masked presentation, so the value is
+            // hidden again as soon as the user toggles it back or the field is reopened.
+            input = input.mask_toggle();
+        }
         if self.bare {
             // Blend into the cell: no inset, so the caret and text line up with the cell text.
             input = input.px(px(0.0)).py(px(0.0));
