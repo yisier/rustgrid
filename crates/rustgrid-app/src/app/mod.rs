@@ -2365,14 +2365,12 @@ enum MainTab {
     Sync,
 }
 
-/// The ribbon's pages, in order. Saved queries are not one: 新建查询 opens a query editor and the
-/// Queries list lives under the connection tree's 查询 category, so a separate ribbon item only
-/// duplicated the command.
-const MAIN_TABS: [(MainTab, &str, &str); 6] = [
+const MAIN_TABS: [(MainTab, &str, &str); 7] = [
     (MainTab::Tables, "icons/tables.svg", "main.tables"),
     (MainTab::Views, "icons/views.svg", "main.views"),
     (MainTab::Functions, "icons/functions.svg", "main.functions"),
     (MainTab::Users, "icons/user.svg", "main.users"),
+    (MainTab::Queries, "icons/queries.svg", "main.queries"),
     (MainTab::Backups, "icons/backups.svg", "main.backups"),
     (MainTab::Sync, "icons/sync.svg", "main.sync"),
 ];
