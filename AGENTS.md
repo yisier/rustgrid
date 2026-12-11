@@ -1226,10 +1226,10 @@ shadcn chrome described above. Implemented today:
     A JSON value renders as a code block: a header strip carries the `json` label on the left and a
     `格式化` switch on the right (on = pretty-print, off = compact; both stage the rewritten text),
     and the editor underneath shows line numbers and syntax colours. JSON/JSONB columns holding a
-    scalar value (`123`, `"text"`, `true`, `null`) keep the ordinary single-line editor. The header (table name + ✓ / ✕ + the close button) stays fixed above the field list, which is the only part that
+    scalar value (`123`, `"text"`, `true`, `null`) keep the ordinary single-line editor. The header (table name + ✓ / ↶ + the close ✕) stays fixed above the field list, which is the only part that
     scrolls; the buttons are muted grey while the grid has nothing staged and take their save /
-    rollback colours once it does, and the header's ✕ at the far right closes the form exactly
-    like the grid footer's 表单 toggle. A `NULL` cell shows an empty field
+    rollback colours once it does, the ↶ discards the staged changes and the ✕ at the far right
+    closes the form exactly like the grid footer's 表单 toggle. A `NULL` cell shows an empty field
     with a `NULL` placeholder. A temporal field (`date` / `datetime` / `timestamp`, the same types
     the grid's cell picker accepts) carries the grid picker's "…" button; it opens an inline
     `compact_calendar` + `TimeField` panel under the

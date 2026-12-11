@@ -2874,7 +2874,7 @@ fn render_row_form(
         .child(
             ui::icon_button(
                 "info-form-rollback",
-                "icons/cross.svg",
+                "icons/undo.svg",
                 rollback_color,
                 28.0,
                 26.0,
