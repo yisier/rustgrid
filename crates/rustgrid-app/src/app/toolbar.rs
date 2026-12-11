@@ -4,7 +4,7 @@ use super::*;
 const TITLEBAR_ICON_BUTTON: f32 = 34.0;
 /// Width of the theme dropdown panel, used to right-align it under its button.
 const THEME_MENU_WIDTH: f32 = 168.0;
-/// The project's public repository, opened by the titlebar and 关于 GitHub buttons.
+/// The project's public repository, opened by the 关于 page's GitHub link.
 pub(super) const GITHUB_URL: &str = "https://github.com/yisier/rustgrid";
 /// Engines shown greyed out in the New Connection menu: listed in Navicat's order, but not yet
 /// implemented. Registered drivers are added from the registry and ordered by their descriptor's
@@ -22,7 +22,7 @@ pub(super) struct MainButtonState {
 
 impl AppView {
     /// The window titlebar: the draggable app identity on the left and, on the right, the theme
-    /// picker, a GitHub link and the settings button, followed by the min/max/close controls.
+    /// picker, the update button and the settings button, followed by the min/max/close controls.
     ///
     /// The old File/View/Tools/Help menu bar used to sit below this; it was removed and its only
     /// working item (Tools → Options) now lives on the settings button.
@@ -42,12 +42,6 @@ impl AppView {
                 }
             })
             .child(self.titlebar_theme_button(theme, cx))
-            .child(titlebar_icon_button(
-                "titlebar-github",
-                "icons/github.svg",
-                theme,
-                |_event, _window, _cx| open_in_browser(GITHUB_URL),
-            ))
             .child(self.titlebar_update_button(theme, cx))
             .child(titlebar_icon_button(
                 "titlebar-settings",
