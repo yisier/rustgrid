@@ -2111,10 +2111,12 @@ impl AppView {
         let clipboard = self.grid_clipboard.clone();
         let entity = cx.new(|cx| GridView::new(state, app, runtime, theme, clipboard, cx));
         self.grids.push(entity.clone());
-        self.active_grid = Some(self.grids.len() - 1);
-        // The grid takes the keyboard focus when its tab opens, so Insert / F5 / the spreadsheet
-        // keys work without clicking into the grid first.
-        self.grid_focus_pending = true;
+        // Switch to the new grid through the same path a tab click takes: it clears the other
+        // active tab targets (a designer or query left active would keep the content pane while
+        // the new tab is also painted active), syncs the toolbar section and moves the tree
+        // cursor. The tree updates inside it are deferred, so this is safe from a tree row's own
+        // listener.
+        self.activate_grid(Some(self.grids.len() - 1), cx);
         entity.update(cx, |grid, cx| grid.load_page(cx));
 
         if let Some(connection) = status_connection {
