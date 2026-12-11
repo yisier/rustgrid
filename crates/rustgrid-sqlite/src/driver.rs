@@ -108,6 +108,8 @@ impl Driver for SqliteDriver {
                     DefaultSuggestion::for_types("false", &["boolean", "bool", "integer", "int"]),
                     DefaultSuggestion::every("NULL"),
                 ],
+                // SQLite has no server-maintained `ON UPDATE` clause.
+                on_update: None,
                 // SQLite's type names take no length.
                 length_default: None,
                 // `AUTOINCREMENT` only exists on an `INTEGER PRIMARY KEY`.

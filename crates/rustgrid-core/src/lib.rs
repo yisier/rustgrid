@@ -15,12 +15,12 @@ pub mod view;
 
 pub use capability::{DriverCapabilities, DriverCapability};
 pub use descriptor::{
-    AdvancedFields, AutoIncrementRule, ColumnLengthDefault, ConnectionFieldChoice,
-    ConnectionFieldKind, ConnectionFieldLabel, ConnectionFieldPlacement, ConnectionFieldSpec,
-    ConnectionFormSpec, ConnectionHomePage, ConnectionPage, ConnectionStandardField,
-    DefaultSuggestion, DesignerColumnOption, DesignerFieldColumn, DesignerIndexColumn,
-    DesignerIndexKind, DesignerOptionField, DesignerTab, DriverDescriptor, DriverIconStyle,
-    TableDesignerSpec, TriggerDefinition,
+    AdvancedFields, AutoIncrementRule, ColumnLengthDefault, ColumnOnUpdateRule,
+    ConnectionFieldChoice, ConnectionFieldKind, ConnectionFieldLabel, ConnectionFieldPlacement,
+    ConnectionFieldSpec, ConnectionFormSpec, ConnectionHomePage, ConnectionPage,
+    ConnectionStandardField, DefaultSuggestion, DesignerColumnOption, DesignerFieldColumn,
+    DesignerIndexColumn, DesignerIndexKind, DesignerOptionField, DesignerTab, DriverDescriptor,
+    DriverIconStyle, TableDesignerSpec, TriggerDefinition,
 };
 pub use descriptor::{format_member_list, is_member_list_type, is_numeric_type, parse_member_list};
 pub use dialect::DriverDialect;

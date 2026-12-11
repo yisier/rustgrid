@@ -166,6 +166,8 @@ impl Driver for OracleDriver {
                     DefaultSuggestion::for_types("SYS_GUID()", &["raw"]),
                     DefaultSuggestion::every("NULL"),
                 ],
+                // Oracle has no server-maintained `ON UPDATE` clause.
+                on_update: None,
                 // `VARCHAR2`/`NVARCHAR2`/`RAW` need a size: picking one with an empty (or `0`)
                 // 长度 cell shows the 255 the driver writes instead of failing with ORA-00906.
                 length_default: Some(ColumnLengthDefault {

@@ -153,6 +153,8 @@ impl Driver for PostgresDriver {
                     DefaultSuggestion::for_types("'{}'", &["json", "jsonb"]),
                     DefaultSuggestion::every("NULL"),
                 ],
+                // PostgreSQL has no server-maintained `ON UPDATE` clause.
+                on_update: None,
                 // PostgreSQL's `varchar` and `char` are valid without a length.
                 length_default: None,
                 // PostgreSQL's identity/serial is one numeric column per table.

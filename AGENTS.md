@@ -442,7 +442,11 @@ touching UI code.
   matching Navicat, written into the field cell by the designer and into the driver's DDL alike.
   The default is MySQL's shape, so an engine opts in by declaring its own, and only a control the
   engine's designer SQL actually honors is listed, so no driver shows a dead knob.
-  MySQL/MariaDB keep 自动递增/无符号/填充零 and every tab; an ENUM/SET column also shows 枚举值 —
+  MySQL/MariaDB keep 自动递增/无符号/填充零 and every tab; a `timestamp`/`datetime` column also
+  shows 根据当前时间戳更新 (`ON UPDATE CURRENT_TIMESTAMP`), which writes the engine's clause from
+  `TableDesignerSpec::on_update` into `ColumnDef::extra` — the driver reads that back from the
+  server on load and writes it verbatim, so an API-created clause survives a design round trip and
+  changing the type away from a temporal one drops it; an ENUM/SET column also shows 枚举值 —
   a popup whose per-value rows write the quoted member list into `ColumnDef::length` (the
   detail-panel text field edits the same list, while the field grid's 长度/小数 cells stay blank
   for these types), its 默认 suggestions offer the members, and 无符号/填充零 only appear on numeric

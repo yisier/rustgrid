@@ -1865,6 +1865,13 @@ impl Connection for MysqlConnection {
                 parse_show_column_type(&column_type).1
             } else if type_ignores_length(&data_type) {
                 "0".to_string()
+            } else if is_fractional_type(&data_type) {
+                // `TIME`/`DATETIME`/`TIMESTAMP` keep a fractional-seconds precision, which this
+                // query does not select (`DATETIME_PRECISION`); `column_type` spells it
+                // (`datetime(6)`), exactly like `SHOW FULL COLUMNS` reports it. Without it a
+                // `datetime(6)` column would be read as a plain `datetime` and saved that way —
+                // and an `ON UPDATE CURRENT_TIMESTAMP(6)` clause would no longer match its type.
+                parse_show_column_type(&column_type).1
             } else if let Some(length) = char_length {
                 length.to_string()
             } else if numeric {
@@ -2945,6 +2952,14 @@ fn type_ignores_length(data_type: &str) -> bool {
             | "blob"
             | "mediumblob"
             | "longblob"
+    )
+}
+
+/// Whether a type's `(p)` is a fractional-seconds precision rather than a definition length.
+fn is_fractional_type(data_type: &str) -> bool {
+    matches!(
+        data_type.trim().to_ascii_lowercase().as_str(),
+        "time" | "datetime" | "timestamp"
     )
 }
 
@@ -4459,8 +4474,8 @@ mod foreign_key_rule_tests {
 mod tests {
     use super::{
         CellKind, Engine, column_sql, default_order_clause, filter_clause, format_default,
-        index_sql, order_clause, returns_result_set, schema_sql, split_statements,
-        table_options_sql, trigger_sql,
+        index_sql, is_fractional_type, order_clause, parse_show_column_type, returns_result_set,
+        schema_sql, split_statements, table_options_sql, trigger_sql,
     };
     use rustgrid_core::{
         CheckDef, ColumnDef, ColumnInfo, FilterCondition, FilterConjunction, FilterGroup,
@@ -4554,6 +4569,23 @@ mod tests {
         assert_eq!(
             column_sql(&unsigned),
             "`qty` int(11) unsigned NULL AUTO_INCREMENT"
+        );
+
+        // The designer's 根据当前时间戳更新 check box writes the engine's own clause, which the
+        // server reports back in `extra` — this is Navicat's `update_time` definition.
+        let on_update = ColumnDef {
+            name: "update_time".to_string(),
+            data_type: "timestamp".to_string(),
+            nullable: false,
+            default: "CURRENT_TIMESTAMP".to_string(),
+            extra: "on update CURRENT_TIMESTAMP".to_string(),
+            comment: "更新时间".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            column_sql(&on_update),
+            "`update_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP \
+             on update CURRENT_TIMESTAMP COMMENT '更新时间'"
         );
     }
 
@@ -4784,6 +4816,31 @@ mod tests {
         assert_eq!(
             column_sql(&column("varchar", "255")),
             "`c` varchar(255) NULL"
+        );
+    }
+
+    #[test]
+    fn a_temporal_column_keeps_its_fractional_seconds_precision() {
+        // `information_schema` reports the precision in `datetime_precision`, not in a length, so
+        // the designer reads it from `column_type` instead. Without it, saving a `datetime(6)`
+        // column drops the precision and its `ON UPDATE` clause would no longer match the type.
+        assert!(is_fractional_type("DATETIME"));
+        assert!(is_fractional_type("timestamp"));
+        assert!(is_fractional_type("time"));
+        assert!(!is_fractional_type("date"));
+        assert_eq!(parse_show_column_type("datetime(6)").1, "6");
+        assert_eq!(parse_show_column_type("timestamp").1, "");
+
+        let column = ColumnDef {
+            name: "updated_at".to_string(),
+            data_type: "datetime".to_string(),
+            length: "6".to_string(),
+            extra: "on update CURRENT_TIMESTAMP(6)".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            column_sql(&column),
+            "`updated_at` datetime(6) NOT NULL on update CURRENT_TIMESTAMP(6)"
         );
     }
 

@@ -3812,6 +3812,16 @@ impl TableDesignView {
             if column.auto_increment && !self.designer.auto_increment.allows(data_type) {
                 column.auto_increment = false;
             }
+            // The same goes for a server-maintained clause: MySQL's `ON UPDATE CURRENT_TIMESTAMP`
+            // only exists on `timestamp`/`datetime`, so changing the type away from them drops it
+            // instead of leaving DDL the server would reject.
+            if self
+                .designer
+                .on_update
+                .is_some_and(|rule| !rule.applies(data_type))
+            {
+                column.extra.clear();
+            }
             let is_member_list = is_member_list_type(data_type);
             if is_member_list {
                 column.decimals.clear();
@@ -3934,6 +3944,35 @@ impl TableDesignView {
             self.remember_undo();
             if let Some(column) = self.schema.columns.get_mut(index) {
                 column.zerofill = !column.zerofill;
+            }
+        }
+        self.mark_dirty(cx);
+    }
+
+    /// Toggle the selected column's server-maintained `ON UPDATE` clause (MySQL/MariaDB's
+    /// `ON UPDATE CURRENT_TIMESTAMP`). The clause is the engine's own, from the designer spec, and
+    /// it lives in `ColumnDef::extra`, which the driver reads back and writes verbatim.
+    pub(super) fn toggle_on_update(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(index) = self.selected_field else {
+            return;
+        };
+        let Some(rule) = self.designer.on_update else {
+            return;
+        };
+        let Some(column) = self.schema.columns.get(index) else {
+            return;
+        };
+        // Only a type the engine accepts may carry it, and a generated column's value is its
+        // expression — never refreshed by the server.
+        if !column.generated.trim().is_empty() || !rule.applies(&column.data_type) {
+            return;
+        }
+        self.remember_undo();
+        if let Some(column) = self.schema.columns.get_mut(index) {
+            if rule.is_set(&column.extra) {
+                column.extra.clear();
+            } else {
+                column.extra = rule.clause_for(column);
             }
         }
         self.mark_dirty(cx);

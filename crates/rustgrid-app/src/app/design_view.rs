@@ -16,6 +16,7 @@ impl TableDesignView {
             DesignerColumnOption::Unsigned => self.toggle_unsigned(cx),
             DesignerColumnOption::Zerofill => self.toggle_zerofill(cx),
             DesignerColumnOption::Sparse => self.toggle_sparse(cx),
+            DesignerColumnOption::OnUpdate => self.toggle_on_update(cx),
             // The editor rows are not toggles.
             DesignerColumnOption::Default
             | DesignerColumnOption::EnumValues
@@ -964,6 +965,19 @@ impl TableDesignView {
             {
                 continue;
             }
+            // The server-maintained `ON UPDATE` clause only exists on the engine's own types, and
+            // never on a generated column (the expression owns the value).
+            if option == DesignerColumnOption::OnUpdate
+                && !column.is_some_and(|column| {
+                    column.generated.trim().is_empty()
+                        && self
+                            .designer
+                            .on_update
+                            .is_some_and(|rule| rule.applies(&column.data_type))
+                })
+            {
+                continue;
+            }
             // An identity column cannot also have a `DEFAULT` (PostgreSQL rejects the pair).
             if option == DesignerColumnOption::Default
                 && identity_controls
@@ -1113,6 +1127,9 @@ impl TableDesignView {
                         DesignerColumnOption::Sparse => {
                             column.map(|column| column.sparse).unwrap_or(false)
                         }
+                        DesignerColumnOption::OnUpdate => column
+                            .zip(self.designer.on_update)
+                            .is_some_and(|(column, rule)| rule.is_set(&column.extra)),
                         _ => false,
                     };
                     detail_toggle_row(option, checked, enabled, theme, self.self_weak.clone())
@@ -4917,6 +4934,7 @@ fn detail_option_id(option: DesignerColumnOption) -> &'static str {
         DesignerColumnOption::Collation => "collation",
         DesignerColumnOption::Sparse => "sparse",
         DesignerColumnOption::EnumValues => "enum-values",
+        DesignerColumnOption::OnUpdate => "on-update",
     }
 }
 

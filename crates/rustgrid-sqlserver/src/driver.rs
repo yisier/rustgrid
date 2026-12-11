@@ -202,6 +202,8 @@ impl Driver for SqlServerDriver {
                     DefaultSuggestion::for_types("1", &["bit"]),
                     DefaultSuggestion::every("NULL"),
                 ],
+                // SQL Server has no server-maintained `ON UPDATE` clause.
+                on_update: None,
                 // SQL Server defaults a length-less `varchar` to one character by itself.
                 length_default: None,
                 // SQL Server has at most one `IDENTITY` column per table, only a numeric one, and

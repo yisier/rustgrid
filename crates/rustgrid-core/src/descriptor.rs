@@ -7,7 +7,7 @@
 
 use crate::capability::DriverCapabilities;
 use crate::driver::DatabaseEditorSpec;
-use crate::model::{DriverId, IndexDef};
+use crate::model::{ColumnDef, DriverId, IndexDef};
 
 /// How a driver's icon is drawn in the connection tree and menus.
 ///
@@ -391,6 +391,10 @@ pub enum DesignerColumnOption {
     Sparse,
     /// The member values list for `ENUM` / `SET` columns (MySQL/MariaDB).
     EnumValues,
+    /// The column's server-maintained `ON UPDATE` clause (MySQL/MariaDB's
+    /// `ON UPDATE CURRENT_TIMESTAMP`). The clause comes from [`TableDesignerSpec::on_update`] and
+    /// lives in [`ColumnDef::extra`](crate::model::ColumnDef::extra).
+    OnUpdate,
 }
 
 impl DesignerColumnOption {
@@ -407,7 +411,8 @@ impl DesignerColumnOption {
             DesignerColumnOption::AutoIncrement
             | DesignerColumnOption::Unsigned
             | DesignerColumnOption::Zerofill
-            | DesignerColumnOption::Sparse => true,
+            | DesignerColumnOption::Sparse
+            | DesignerColumnOption::OnUpdate => true,
         }
     }
 
@@ -424,6 +429,7 @@ impl DesignerColumnOption {
             DesignerColumnOption::Zerofill => "design.fill_zero",
             DesignerColumnOption::Collation => "design.collation",
             DesignerColumnOption::Sparse => "design.sparse",
+            DesignerColumnOption::OnUpdate => "design.on_update",
         }
     }
 }
@@ -549,6 +555,56 @@ impl AutoIncrementRule {
             .trim()
             .to_ascii_lowercase();
         self.types.iter().any(|allowed| *allowed == base)
+    }
+}
+
+/// A per-column `ON UPDATE` clause an engine maintains on the server (MySQL/MariaDB's
+/// `ON UPDATE CURRENT_TIMESTAMP`).
+///
+/// The server refreshes such a column on every update, which is how an `updated_at` timestamp
+/// stays current without the client writing it. The clause lives in
+/// [`ColumnDef::extra`](crate::model::ColumnDef::extra): the driver reads whatever the server
+/// reports there and writes it back verbatim, while the designer's 根据当前时间戳更新 check box only
+/// adds or removes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ColumnOnUpdateRule {
+    /// The base column types that accept the clause (MySQL/MariaDB: `timestamp` and `datetime`),
+    /// compared like [`AutoIncrementRule::allows`] — case-insensitively, ignoring a `(p)` qualifier.
+    pub types: &'static [&'static str],
+    /// The clause written into `extra` when the check box is on.
+    pub clause: &'static str,
+}
+
+impl ColumnOnUpdateRule {
+    /// Whether a column of type `data_type` may carry the clause.
+    pub fn applies(&self, data_type: &str) -> bool {
+        let base = data_type
+            .trim()
+            .split('(')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        self.types.iter().any(|allowed| *allowed == base)
+    }
+
+    /// Whether an `extra` value already carries the clause. The server may put a
+    /// `DEFAULT_GENERATED` prefix before it and a fractional-seconds precision after it, so only the
+    /// `ON UPDATE` keyword pair is matched.
+    pub fn is_set(&self, extra: &str) -> bool {
+        extra.to_ascii_lowercase().contains("on update")
+    }
+
+    /// The clause written for `column`: the rule's own clause plus the column's fractional-seconds
+    /// precision when it has one (`on update CURRENT_TIMESTAMP(6)`). MySQL requires one precision
+    /// throughout a column definition, so a `timestamp(6)` must not get the bare expression.
+    pub fn clause_for(&self, column: &ColumnDef) -> String {
+        let length = column.length.trim();
+        if length.is_empty() || length == "0" {
+            self.clause.to_string()
+        } else {
+            format!("{}({length})", self.clause)
+        }
     }
 }
 
@@ -697,6 +753,10 @@ pub struct TableDesignerSpec {
     /// Common default expressions offered beside the 默认 field, in order. The designer filters
     /// them by the selected column's type; empty leaves the field a plain text box.
     pub default_suggestions: Vec<DefaultSuggestion>,
+    /// The per-column `ON UPDATE` clause the engine supports (MySQL/MariaDB's
+    /// `ON UPDATE CURRENT_TIMESTAMP`), or `None` for an engine without one. When set, the detail
+    /// panel shows its 根据当前时间戳更新 check box on every column type the rule accepts.
+    pub on_update: Option<ColumnOnUpdateRule>,
     /// The length a string type gets when its 长度 cell is empty or `0`, or `None` for an engine
     /// whose string types take no length. MySQL/MariaDB and Oracle set `255`, which is what
     /// Navicat writes for a blank `varchar`; see [`ColumnLengthDefault`].
@@ -797,14 +857,16 @@ impl TableDesignerSpec {
 
 impl Default for TableDesignerSpec {
     /// MySQL/MariaDB's base shape: every standard tab, no unique-constraint tab (MySQL reports
-    /// uniqueness through 索引), MySQL's three column extras, and MySQL's field-list columns.
-    /// MySQL/MariaDB also have a 检查 tab since MySQL 8.0.16 / MariaDB 10.2, which those two
-    /// drivers add themselves; the generic ODBC driver keeps this base unchanged.
+    /// uniqueness through 索引), MySQL's column extras (including the `ON UPDATE` clause), and
+    /// MySQL's field-list columns. MySQL/MariaDB also have a 检查 tab since MySQL 8.0.16 /
+    /// MariaDB 10.2, which those two drivers add themselves; the generic ODBC driver keeps this
+    /// base unchanged.
     fn default() -> Self {
         Self {
             tabs: TableDesignerSpec::standard_tabs(),
             column_options: vec![
                 DesignerColumnOption::Default,
+                DesignerColumnOption::OnUpdate,
                 DesignerColumnOption::EnumValues,
                 DesignerColumnOption::AutoIncrement,
                 DesignerColumnOption::Unsigned,
@@ -862,6 +924,11 @@ impl Default for TableDesignerSpec {
                 DefaultSuggestion::for_types("false", &["boolean", "bool", "tinyint"]),
                 DefaultSuggestion::every("NULL"),
             ],
+            // MySQL/MariaDB's `timestamp`/`datetime` columns may be refreshed by the server.
+            on_update: Some(ColumnOnUpdateRule {
+                types: &["timestamp", "datetime"],
+                clause: "on update CURRENT_TIMESTAMP",
+            }),
             // MySQL's string types need a size; a driver that shares them sets 255 here.
             length_default: None,
             // MySQL's `AUTO_INCREMENT` is a single integer column per table, changeable in place.
@@ -1214,8 +1281,44 @@ mod tests {
                 .contains(&DesignerColumnOption::Zerofill)
         );
         assert!(!spec.column_options.contains(&DesignerColumnOption::Sparse));
+        assert!(
+            spec.column_options
+                .contains(&DesignerColumnOption::OnUpdate)
+        );
         assert!(spec.auto_increment.allows("int"));
         assert!(!spec.auto_increment.allows("varchar"));
+    }
+
+    #[test]
+    fn the_on_update_rule_covers_the_engines_types() {
+        let rule = TableDesignerSpec::default()
+            .on_update
+            .expect("MySQL's shape offers the clause");
+        assert!(rule.applies("timestamp"));
+        assert!(rule.applies("DATETIME"));
+        assert!(rule.applies("datetime(6)"));
+        assert!(!rule.applies("varchar"));
+        assert!(!rule.applies("int"));
+        // The server may put a `DEFAULT_GENERATED` prefix before the clause and its own precision
+        // after it; either way the designer's box reads as checked.
+        assert!(rule.is_set("DEFAULT_GENERATED on update CURRENT_TIMESTAMP"));
+        assert!(rule.is_set("on update current_timestamp(6)"));
+        assert!(!rule.is_set("auto_increment"));
+        assert!(!rule.is_set(""));
+
+        // A fractional-seconds column keeps its precision in the clause: MySQL requires one value
+        // throughout the definition.
+        let plain = ColumnDef {
+            data_type: "timestamp".to_string(),
+            ..ColumnDef::default()
+        };
+        assert_eq!(rule.clause_for(&plain), "on update CURRENT_TIMESTAMP");
+        let precise = ColumnDef {
+            data_type: "datetime".to_string(),
+            length: "6".to_string(),
+            ..ColumnDef::default()
+        };
+        assert_eq!(rule.clause_for(&precise), "on update CURRENT_TIMESTAMP(6)");
     }
 
     #[test]
