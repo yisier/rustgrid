@@ -254,7 +254,7 @@ impl AppView {
             .is_some_and(|index| self.driver_supports(index, DriverCapability::KeyValue));
         let compact = key_value || documents;
         for (tab, icon, label_key) in MAIN_TABS {
-            if compact && !matches!(tab, MainTab::Tables | MainTab::Queries) {
+            if compact && tab != MainTab::Tables {
                 continue;
             }
             let label = if documents && tab == MainTab::Tables {

@@ -1843,8 +1843,8 @@ impl GridView {
             state.set_date(picker_date(date), window, cx);
             state
         });
-        // `TimePrecision::Second` matches the grid's cell picker and MySQL's rendered
-        // `datetime`/`timestamp`; a `date` column gets no time row.
+        // `TimePrecision::Second` matches the grid's cell picker; a `date`-only column gets no
+        // time row.
         let time_field = if has_time {
             let time = NaiveTime::from_hms_opt(base.hour(), base.minute(), base.second())
                 .unwrap_or_default();

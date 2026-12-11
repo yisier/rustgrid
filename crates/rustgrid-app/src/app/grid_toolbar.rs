@@ -1194,10 +1194,7 @@ impl GridView {
             _ => String::new(),
         };
         let temporal = enabled && is_temporal_type(&column_type);
-        let has_time = {
-            let column_type = column_type.to_ascii_lowercase();
-            column_type.contains("datetime") || column_type.contains("timestamp")
-        };
+        let has_time = temporal_has_time(&column_type);
         let picker_open = self
             .filter_date_picker
             .as_ref()

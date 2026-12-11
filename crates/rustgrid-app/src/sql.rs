@@ -172,6 +172,25 @@ pub fn is_common_keyword(keyword: &str) -> bool {
         .any(|common| common.eq_ignore_ascii_case(keyword))
 }
 
+/// Keywords that end a `SELECT`'s table list.
+const FROM_CLAUSE_END: &[&str] = &[
+    "WHERE",
+    "GROUP",
+    "HAVING",
+    "WINDOW",
+    "QUALIFY",
+    "ORDER",
+    "LIMIT",
+    "OFFSET",
+    "FETCH",
+    "FOR",
+    "UNION",
+    "EXCEPT",
+    "INTERSECT",
+    "MINUS",
+    "RETURNING",
+];
+
 /// If `sql` is a simple `SELECT ... FROM <one table>` with no joins, return the table's
 /// optional schema and name. Used to decide whether a query result can be edited in place.
 pub fn infer_single_table_for(
@@ -202,7 +221,19 @@ pub fn infer_single_table_for(
         .iter()
         .position(|token| is_keyword(token, "FROM"))?;
 
-    if meaningful[from..]
+    // The table list runs from `FROM` to the next clause keyword. A comma there separates a
+    // second table (`FROM t1, t2`); commas after that clause belong to the rest of the statement
+    // (`LIMIT 0,1000`, `IN (1,2)`, `ORDER BY a, b`) and must not make the query read-only.
+    let from_end = meaningful[from + 1..]
+        .iter()
+        .position(|token| {
+            FROM_CLAUSE_END
+                .iter()
+                .any(|keyword| is_keyword(token, keyword))
+        })
+        .map(|offset| from + 1 + offset)
+        .unwrap_or(meaningful.len());
+    if meaningful[from..from_end]
         .iter()
         .any(|token| is_keyword(token, "JOIN") || matches!(token, Token::Comma))
     {
@@ -1063,6 +1094,22 @@ mod tests {
                 DriverDialect::Mysql
             ),
             Some((Some("app".to_string()), "users".to_string()))
+        );
+        // Commas after the table list belong to `LIMIT`, `IN (...)` or `ORDER BY`, not to a
+        // second table, so these stay editable.
+        assert_eq!(
+            infer_single_table_for(
+                "SELECT * FROM `thorn_in_interface` WHERE (`ID` = '13') LIMIT 0,1000",
+                DriverDialect::Mysql
+            ),
+            Some((None, "thorn_in_interface".to_string()))
+        );
+        assert_eq!(
+            infer_single_table_for(
+                "SELECT a, b FROM t WHERE id IN (1, 2) ORDER BY a, b",
+                DriverDialect::Mysql
+            ),
+            Some((None, "t".to_string()))
         );
         assert_eq!(
             infer_single_table_for(

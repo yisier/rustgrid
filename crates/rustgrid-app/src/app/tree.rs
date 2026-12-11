@@ -1218,7 +1218,13 @@ impl AppView {
             Category::Tables => self.main_tab = MainTab::Tables,
             Category::Views => self.main_tab = MainTab::Views,
             Category::Functions => self.main_tab = MainTab::Functions,
-            Category::Queries => self.main_tab = MainTab::Queries,
+            Category::Queries => {
+                // Saved queries have no ribbon page; selecting the tree's 查询 category is how the
+                // list is reached, so it rescans the query directory like the old tab did.
+                self.main_tab = MainTab::Queries;
+                self.clear_main_tab_search(MainTab::Queries, cx);
+                self.refresh_query_files(cx);
+            }
             _ => {}
         }
         cx.notify();

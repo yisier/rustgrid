@@ -171,18 +171,53 @@ impl GridView {
         cx.notify();
     }
 
-    /// 全选: show every field in the draft (keeping the current order).
-    pub(super) fn field_filter_show_all(&mut self, cx: &mut Context<'_, Self>) {
-        if self.field_filter_draft.hidden.is_empty() {
-            return;
-        }
-        self.field_filter_draft.hidden.clear();
-        cx.notify();
+    /// The draft's fields the popup's search shows, in draft order.
+    fn field_filter_matching_names(&self) -> Vec<String> {
+        let needle = self.field_filter_search.trim().to_lowercase();
+        self.field_filter_draft
+            .order
+            .iter()
+            .filter(|name| {
+                if needle.is_empty() {
+                    return true;
+                }
+                let comment = self
+                    .state
+                    .all_columns
+                    .iter()
+                    .find(|column| &column.name == *name)
+                    .map(|column| single_line(&column.comment))
+                    .unwrap_or_default();
+                field_matches(name, &comment, &needle)
+            })
+            .cloned()
+            .collect()
     }
 
-    /// 反选: flip every field's visibility in the draft, never hiding the last visible one.
+    /// 全选: show the fields the search currently lists (every field when the search is empty),
+    /// keeping the current order. Non-matching fields keep their own visibility.
+    pub(super) fn field_filter_show_all(&mut self, cx: &mut Context<'_, Self>) {
+        let mut changed = false;
+        for name in self.field_filter_matching_names() {
+            changed |= self.field_filter_draft.hidden.remove(&name);
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// 反选: flip the visibility of the fields the search currently lists (every field when the
+    /// search is empty), never hiding the last visible field of the whole layout.
     pub(super) fn field_filter_invert(&mut self, cx: &mut Context<'_, Self>) {
-        self.field_filter_draft.invert_visibility();
+        if self.field_filter_search.trim().is_empty() {
+            self.field_filter_draft.invert_visibility();
+        } else {
+            let names = self
+                .field_filter_matching_names()
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>();
+            self.field_filter_draft.invert_visibility_in(&names);
+        }
         cx.notify();
     }
 

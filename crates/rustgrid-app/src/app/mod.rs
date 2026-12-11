@@ -2365,12 +2365,14 @@ enum MainTab {
     Sync,
 }
 
-const MAIN_TABS: [(MainTab, &str, &str); 7] = [
+/// The ribbon's pages, in order. Saved queries are not one: 新建查询 opens a query editor and the
+/// Queries list lives under the connection tree's 查询 category, so a separate ribbon item only
+/// duplicated the command.
+const MAIN_TABS: [(MainTab, &str, &str); 6] = [
     (MainTab::Tables, "icons/tables.svg", "main.tables"),
     (MainTab::Views, "icons/views.svg", "main.views"),
     (MainTab::Functions, "icons/functions.svg", "main.functions"),
     (MainTab::Users, "icons/user.svg", "main.users"),
-    (MainTab::Queries, "icons/queries.svg", "main.queries"),
     (MainTab::Backups, "icons/backups.svg", "main.backups"),
     (MainTab::Sync, "icons/sync.svg", "main.sync"),
 ];
@@ -5845,9 +5847,31 @@ fn tree_message(text: String, indent: f32, color: u32) -> impl IntoElement {
         .child(text)
 }
 
+/// The base name of a temporal column's engine type: the part before its precision/scale or its
+/// `WITH TIME ZONE` words. SQL Server reports `datetime2(0)`/`datetimeoffset(7)`, PostgreSQL
+/// `timestamp without time zone` and ClickHouse `DateTime64(3, 'UTC')`.
+fn temporal_base_type(data_type: &str) -> String {
+    data_type
+        .trim()
+        .split(['(', ' '])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+/// Whether a column holds a date/time value. This is the whole family the drivers report, not
+/// only MySQL's three exact names: `date32`, `datetime2(0)`, `smalldatetime`, `timestamp(6)` and
+/// `timestamp without time zone` are all temporal. A time-only type is not: the picker is a
+/// calendar plus an optional time row, so `time` has no useful date to offer.
 fn is_temporal_type(data_type: &str) -> bool {
-    let data_type = data_type.to_ascii_lowercase();
-    data_type == "date" || data_type == "datetime" || data_type == "timestamp"
+    let base = temporal_base_type(data_type);
+    base.starts_with("date") || base.starts_with("timestamp") || base == "smalldatetime"
+}
+
+/// Whether a temporal column carries a time of day, so its picker shows the time row too.
+fn temporal_has_time(data_type: &str) -> bool {
+    let base = temporal_base_type(data_type);
+    base.starts_with("datetime") || base.starts_with("timestamp") || base == "smalldatetime"
 }
 
 fn parse_datetime(value: &str) -> Option<NaiveDateTime> {
@@ -5856,6 +5880,8 @@ fn parse_datetime(value: &str) -> Option<NaiveDateTime> {
         return None;
     }
     for format in [
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S%.f",
         "%Y-%m-%d %H:%M:%S",
         "%Y-%m-%dT%H:%M:%S",
         "%Y-%m-%d %H:%M",
@@ -5882,6 +5908,41 @@ mod tests {
         assert_eq!(next_ui_font_size(16.0, 1.0), None);
         assert_eq!(next_ui_font_size(10.0, -1.0), None);
         assert_eq!(next_ui_font_size(9.0, 1.0), Some(10.0));
+    }
+
+    #[test]
+    fn temporal_types_cover_every_engines_spelling() {
+        for name in [
+            "date",
+            "datetime",
+            "datetime2(0)",
+            "datetime2(7)",
+            "datetimeoffset(7)",
+            "smalldatetime",
+            "timestamp",
+            "timestamp(6)",
+            "timestamp without time zone",
+            "Date32",
+            "DateTime64(3, 'UTC')",
+        ] {
+            assert!(is_temporal_type(name), "{name} should be temporal");
+        }
+        for name in ["time", "time(7)", "int", "varchar(30)", "bigint"] {
+            assert!(!is_temporal_type(name), "{name} should not be temporal");
+        }
+        assert!(temporal_has_time("datetime2(0)"));
+        assert!(temporal_has_time("smalldatetime"));
+        assert!(!temporal_has_time("date"));
+        assert!(!temporal_has_time("Date32"));
+    }
+
+    #[test]
+    fn a_fractional_datetime_keeps_its_second() {
+        assert_eq!(
+            parse_datetime("2026-10-16 10:33:49.123"),
+            NaiveDate::from_ymd_opt(2026, 10, 16)
+                .and_then(|date| date.and_hms_milli_opt(10, 33, 49, 123))
+        );
     }
 
     #[test]

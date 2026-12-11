@@ -636,9 +636,11 @@ touching UI code.
   (visibility, 重置, 全选, a drag) lands on a **draft** (`GridView::field_filter_draft`), not on the
   grid: 确定 (`field_filter_apply`) installs it, remembers it per table and closes, while 取消, Escape
   or a click outside just discards it, so the grid only ever shows an applied layout. The footer is
-  重置 (`field_filter_reset`: table order + every field shown), 全选 (`field_filter_show_all`: every
-  field shown) and 反选 (`field_filter_invert` → `GridFieldLayout::invert_visibility`, which never
-  hides the last visible field) on the left, 取消 / 确定 on the right. The footer wraps and the
+  重置 (`field_filter_reset`: table order + every field shown), 全选 (`field_filter_show_all`: shows
+  the fields the search lists) and 反选 (`field_filter_invert` →
+  `GridFieldLayout::invert_visibility_in`: flips only the fields the search lists, and never hides
+  the last visible field of the whole layout) on the left, 取消 / 确定 on the right. With no search
+  text they cover every field, exactly as before. The footer wraps and the
   right-hand group grows to fill the row (`flex_1` + `justify_end`), so a long locale (Russian's
   `Сбросить` / `Выбрать все` / `Инвертировать`) wraps the buttons instead of pushing 取消/确定
   outside the 252px panel and the window. `FIELD_FILTER_CHROME_HEIGHT` leaves room for a wrapped
@@ -896,7 +898,7 @@ shadcn chrome described above. Implemented today:
 2. Enumerate databases; create/edit/delete a database (charset + collation) and edit defaults
 3. Per database, list tables and views
 4. Show a selected table's data in a grid with **pagination** — display only, **no editing** yet
-5. SQL query editor tabs (`New Query` button / `Queries` main tab): multi-line editor with SQL
+5. SQL query editor tabs (`New Query` button): multi-line editor with SQL
    syntax highlighting and keyword/table completion, `Beautify SQL`, run arbitrary SQL against a
    chosen connection + database, `Explain`, and a result grid that reuses the table grid
    (controls, scrollbars, status, and in-place editing when a single table can be inferred).
@@ -926,8 +928,8 @@ shadcn chrome described above. Implemented today:
    save location (connection + database). `Ctrl+S`/`Cmd+S` are bound in the editor's
    `QUERY_EDITOR_CONTEXT`, which `query_editor.rs::render_query_editor` sets on the focus container
    (key bindings only fire while that context is in the focused element's path). Saved queries are
-   listed under the `Queries`
-   main tab in a **sortable three-column list** (query name / connection / database; click a header
+   listed under the connection tree's 查询
+   category in a **sortable three-column list** (query name / connection / database; click a header
    to sort). The list is scoped by the connection tree's selection — a selected database shows only
    that database's queries, a selected connection shows all of its databases, and any other
    selection shows every saved query. Rows open with a double-click and are deleted through the
@@ -1059,7 +1061,9 @@ shadcn chrome described above. Implemented today:
     confused with the WHERE 筛选 button). It opens a popup panel under the button (not a child
     window) listing every field with a visibility check box, a search box, the field's comment
     beside its name, and 重置 / 全选 / 反选; the last visible field
-    cannot be hidden (the same rule 反选 honors) and a drag on a row's handle re-orders the fields.
+    cannot be hidden (the same rule 反选 honors), 全选 / 反选 act on the fields the search currently
+    lists (not on the whole table when a search narrows it) and a drag on a row's handle re-orders
+    the fields.
     The edits stay on a draft and only 确定 applies them (取消 / click-away discards); the applied
     layout (order + hidden set) is then remembered per connection/database/table in `settings.json`
     (`grid_field_layouts`), so the table reopens with the same field set (a field added to the table
@@ -1122,9 +1126,11 @@ shadcn chrome described above. Implemented today:
     switches it guards. With the setting on each list's search survives all of those, so one search
     covers the same table name in every environment; 用户 and 备份 already keep their own box.
     **Clicking a main tab always clears that tab's own search** (`clear_main_tab_search`; 表 / 视图
-    / 函数 / 查询 through `object_searches`, 用户 / 备份 through their own field), so re-entering a
+    / 函数 through `object_searches`, 用户 / 备份 through their own field), and selecting the tree's
+    查询 category clears the saved-query search the same way, so re-entering a
     list always shows every object — the setting only covers the database/schema/connection
-    switches. A
+    switches. The ribbon has no 查询 page (it duplicated 新建查询); the list stays reachable from the
+    tree. A
     `settings.json` written before this version had the old `false` default, so loading turns the
     setting on once; files this version writes keep the user's choice.
 

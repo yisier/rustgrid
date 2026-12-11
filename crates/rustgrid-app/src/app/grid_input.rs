@@ -945,8 +945,7 @@ impl GridView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let data_type = self.state.columns[col].data_type.to_ascii_lowercase();
-        let has_time = data_type.contains("datetime") || data_type.contains("timestamp");
+        let has_time = temporal_has_time(&self.state.columns[col].data_type);
         let base = parse_datetime(value).unwrap_or_else(|| chrono::Local::now().naive_local());
         let date = NaiveDate::from_ymd_opt(base.year(), base.month(), base.day())
             .unwrap_or_else(|| chrono::Local::now().date_naive());
@@ -955,8 +954,7 @@ impl GridView {
             state.set_date(picker_date(date), window, cx);
             state
         });
-        // `TimePrecision::Second` matches MySQL's rendered `datetime`/`timestamp`; a `date` column
-        // gets no time field at all.
+        // `TimePrecision::Second` is the picker's time row; a `date`-only column gets none at all.
         let time_field = if has_time {
             let time = NaiveTime::from_hms_opt(base.hour(), base.minute(), base.second())
                 .unwrap_or_default();

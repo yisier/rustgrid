@@ -2878,10 +2878,7 @@ fn render_form_field(
     match input {
         Some(input) => {
             let temporal = is_temporal_type(&field.data_type);
-            let has_time = {
-                let data_type = field.data_type.to_ascii_lowercase();
-                data_type.contains("datetime") || data_type.contains("timestamp")
-            };
+            let has_time = temporal_has_time(&field.data_type);
             let multiline = matches!(input, FormInput::Multi(_));
             let json = form_field_is_json(field);
             let editor_height = if multiline { height } else { FORM_INPUT_HEIGHT };
