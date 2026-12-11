@@ -4,8 +4,8 @@ use super::*;
 const TITLEBAR_ICON_BUTTON: f32 = 34.0;
 /// Width of the theme dropdown panel, used to right-align it under its button.
 const THEME_MENU_WIDTH: f32 = 168.0;
-/// The project's public repository, opened by the titlebar GitHub button.
-const GITHUB_URL: &str = "https://github.com/yisier/rustgrid";
+/// The project's public repository, opened by the titlebar and 关于 GitHub buttons.
+pub(super) const GITHUB_URL: &str = "https://github.com/yisier/rustgrid";
 /// Engines shown greyed out in the New Connection menu: listed in Navicat's order, but not yet
 /// implemented. Registered drivers are added from the registry and ordered by their descriptor's
 /// `order`; these placeholders occupy their slots until an engine ships.

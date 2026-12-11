@@ -16,6 +16,7 @@
 //! layouts — see [`configure_macos_layout`].
 
 use super::options::{section_label, setting_row, settings_card};
+use super::toolbar::{GITHUB_URL, open_in_browser};
 use super::*;
 use gpui_kit::base::SelectableText;
 use std::io::Read as _;
@@ -882,7 +883,9 @@ impl AppView {
                                         .text_color(rgb(theme.text_muted))
                                         .child(t!("about.description").to_string()),
                                 ),
-                        ),
+                        )
+                        .child(div().flex_1())
+                        .child(self.about_github_button(theme)),
                 ),
             )
             .child(section_label(theme, t!("about.update").to_string()))
@@ -914,6 +917,32 @@ impl AppView {
             .when_some(self.changelog_panel(theme), |element, panel| {
                 element.child(panel)
             })
+    }
+
+    /// The GitHub icon in 关于's identity card: opens the project's repository in the browser, the
+    /// same link the titlebar's GitHub button uses.
+    fn about_github_button(&self, theme: Theme) -> impl IntoElement {
+        div()
+            .id("about-github")
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(32.0))
+            .h(px(32.0))
+            .rounded(px(6.0))
+            .flex_none()
+            .cursor_pointer()
+            .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
+            .on_click(|_event, _window, _cx| open_in_browser(GITHUB_URL))
+            .child(
+                svg()
+                    .path("icons/github.svg")
+                    .w(px(18.0))
+                    .h(px(18.0))
+                    .flex_none()
+                    .text_color(rgb(theme.text_muted)),
+            )
+            .tooltip(ui::text_tooltip(t!("about.github").to_string()))
     }
 
     /// The changelog at the foot of 关于: what installing the newer release would bring, in the UI's
