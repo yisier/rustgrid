@@ -199,7 +199,7 @@ impl AppView {
                             return div().into_any_element();
                         }
                         let field = match app.db_remark_input.as_ref() {
-                            Some(input) => div().h(px(28.0)).w_full().child(input.clone()),
+                            Some(input) => div().h(px(24.0)).w_full().child(input.clone()),
                             None => div().w_full(),
                         };
                         let theme = app.theme;
