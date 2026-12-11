@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 const CURRENT_VERSION: u32 = 2;
 const PROFILES_FILE: &str = "connections.json";
-const SETTINGS_VERSION: u32 = 19;
+const SETTINGS_VERSION: u32 = 20;
 const SETTINGS_FILE: &str = "settings.json";
 /// The settings version that introduced 保留对象搜索 as a deliberate choice. Files written before
 /// it kept the old `false` default, so loading turns the switch on once; a file that version or
@@ -339,6 +339,10 @@ struct SettingsFile {
     /// reordering/renaming. The value is a colour id (`"red"`, `"green"` or `"blue"`).
     #[serde(default)]
     connection_colors: BTreeMap<String, String>,
+    /// Per-database user remarks shown beside the database name in the connection tree, keyed by
+    /// connection-profile id and then database name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    database_remarks: BTreeMap<String, BTreeMap<String, String>>,
     /// The remembered field layout (字段筛选) per table grid, keyed by a
     /// `"<connection id>\u{1f}<database>\u{1f}<table>"` string.
     #[serde(default)]
@@ -497,6 +501,9 @@ pub struct AppSettings {
     /// The per-connection environment colour, keyed by connection-profile id. The value is a
     /// colour id (`"red"`, `"green"` or `"blue"`); a missing entry means no colour.
     pub connection_colors: BTreeMap<String, String>,
+    /// Per-database user remarks shown beside the database name in the connection tree, keyed by
+    /// connection-profile id -> (database name -> remark).
+    pub database_remarks: BTreeMap<String, BTreeMap<String, String>>,
     /// The remembered field layout (字段筛选) per table grid, keyed by connection/database/table.
     pub grid_field_layouts: BTreeMap<String, FieldLayout>,
     /// Whether the grid header shows each column's comment under its name.
@@ -553,6 +560,7 @@ impl Default for AppSettings {
             expanded_databases: BTreeMap::new(),
             groups: Vec::new(),
             connection_colors: BTreeMap::new(),
+            database_remarks: BTreeMap::new(),
             grid_field_layouts: BTreeMap::new(),
             grid_show_comments: false,
             grid_show_types: false,
@@ -999,6 +1007,7 @@ impl ConfigStore {
             expanded_databases: file.expanded_databases,
             groups: file.groups,
             connection_colors: file.connection_colors,
+            database_remarks: file.database_remarks,
             grid_field_layouts: file.grid_field_layouts,
             grid_show_comments: file.grid_show_comments,
             grid_show_types: file.grid_show_types,
@@ -1043,6 +1052,7 @@ impl ConfigStore {
             expanded_databases: settings.expanded_databases.clone(),
             groups: settings.groups.clone(),
             connection_colors: settings.connection_colors.clone(),
+            database_remarks: settings.database_remarks.clone(),
             grid_field_layouts: settings.grid_field_layouts.clone(),
             grid_show_comments: settings.grid_show_comments,
             grid_show_types: settings.grid_show_types,
@@ -1638,5 +1648,35 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&home);
         let _ = fs::remove_dir_all(&target);
+    }
+
+    #[test]
+    fn database_remarks_default_empty_and_round_trip() {
+        let older: SettingsFile = serde_json::from_str(r#"{ "version": 19 }"#).expect("parse v19");
+        assert!(older.database_remarks.is_empty());
+
+        let root = temp_dir("database-remarks");
+        let store = ConfigStore::with_root(&root);
+        let mut settings = AppSettings::default();
+        store.save_settings(&settings).expect("save empty");
+        let empty_json = fs::read_to_string(store.settings_path()).expect("read empty");
+        assert!(!empty_json.contains("database_remarks"));
+
+        settings
+            .database_remarks
+            .entry("conn-1".to_string())
+            .or_default()
+            .insert("fusion_gold".to_string(), "国际版".to_string());
+        store.save_settings(&settings).expect("save with remarks");
+        let loaded = store.load_settings().expect("load with remarks");
+        assert_eq!(
+            loaded
+                .database_remarks
+                .get("conn-1")
+                .and_then(|map| map.get("fusion_gold"))
+                .map(String::as_str),
+            Some("国际版")
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 }

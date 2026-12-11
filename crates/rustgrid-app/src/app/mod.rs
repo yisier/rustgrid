@@ -1703,6 +1703,13 @@ struct SchemaDialog {
     error: Option<String>,
 }
 
+/// The "Set Remark" dialog for one database row in the connection tree.
+struct DatabaseRemarkDialog {
+    connection_id: String,
+    database_name: String,
+    remark: String,
+}
+
 /// The Tables/Views object browser for one database. Owns its own list state and renders the
 /// list body independently of `AppView`; the surrounding toolbar/search stays on `AppView`.
 struct ObjectPane {
@@ -2278,6 +2285,7 @@ enum TableOperation {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DialogKind {
     DbDialog,
+    DatabaseRemark,
     Schema,
     CreateTable,
     /// The 新建/设计集合 dialog (document-store engines).
@@ -2710,6 +2718,12 @@ pub struct AppView {
     schema_dialog: Option<SchemaDialog>,
     /// Focus the schema name field on the next frame, once its inner state exists.
     schema_focus_pending: bool,
+    /// The remark field inside the "Set Remark" dialog.
+    db_remark_input: Option<Entity<TextInput>>,
+    /// The pending "Set Remark" dialog; `None` when it is closed.
+    db_remark_dialog: Option<DatabaseRemarkDialog>,
+    /// Focus and select the remark field on the next frame, once its inner state exists.
+    db_remark_focus_pending: bool,
     db_sql_focus: FocusHandle,
     db_sql_layout: RefCell<TextLayout>,
     db_sql_text: RefCell<String>,
@@ -2992,6 +3006,9 @@ pub struct AppView {
     /// The per-connection environment colour, keyed by profile id (see [`ConnectionColor`]).
     /// Persisted in settings; an absent entry means no colour.
     connection_colors: BTreeMap<String, String>,
+    /// Per-database user remarks shown beside the database name in the connection tree, keyed by
+    /// profile id and then database name.
+    database_remarks: BTreeMap<String, BTreeMap<String, String>>,
     /// The group whose in-place rename editor is open, if any.
     group_rename: Option<GroupRenameEdit>,
     group_rename_focus_pending: bool,
@@ -3663,6 +3680,9 @@ impl AppView {
             schema_name_input: None,
             schema_dialog: None,
             schema_focus_pending: false,
+            db_remark_input: None,
+            db_remark_dialog: None,
+            db_remark_focus_pending: false,
             db_sql_focus: cx.focus_handle(),
             db_sql_layout: RefCell::new(TextLayout::default()),
             db_sql_text: RefCell::new(String::new()),
@@ -3887,6 +3907,7 @@ impl AppView {
             tab_revision: 0,
             tree_layout,
             connection_colors: settings.connection_colors.clone(),
+            database_remarks: settings.database_remarks.clone(),
             group_rename: None,
             group_rename_focus_pending: false,
             pending_group: None,
@@ -4215,6 +4236,56 @@ impl AppView {
         cx.notify();
     }
 
+    /// The user remark configured for `(connection_id, database)`, if any.
+    pub(super) fn database_remark(&self, connection_id: &str, database: &str) -> Option<&str> {
+        self.database_remarks
+            .get(connection_id)
+            .and_then(|remarks| remarks.get(database))
+            .map(String::as_str)
+    }
+
+    /// Save (or clear when blank) a remark for `(connection_id, database)` and persist settings.
+    pub(super) fn set_database_remark(
+        &mut self,
+        connection_id: &str,
+        database: &str,
+        remark: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let normalized = normalize_database_remark(remark);
+        let changed = if normalized.is_empty() {
+            let removed = self
+                .database_remarks
+                .get_mut(connection_id)
+                .and_then(|remarks| remarks.remove(database))
+                .is_some();
+            if removed
+                && self
+                    .database_remarks
+                    .get(connection_id)
+                    .is_some_and(BTreeMap::is_empty)
+            {
+                self.database_remarks.remove(connection_id);
+            }
+            removed
+        } else {
+            let entry = self
+                .database_remarks
+                .entry(connection_id.to_string())
+                .or_default();
+            if entry.get(database).map(String::as_str) == Some(normalized.as_str()) {
+                false
+            } else {
+                entry.insert(database.to_string(), normalized);
+                true
+            }
+        };
+        if changed {
+            self.persist_settings();
+            cx.notify();
+        }
+    }
+
     /// Write the current settings to disk. Every preference change funnels through here so new
     /// fields are persisted once.
     fn persist_settings(&self) {
@@ -4260,6 +4331,7 @@ impl AppView {
             expanded_databases,
             groups: self.tree_layout.clone(),
             connection_colors: self.connection_colors.clone(),
+            database_remarks: self.database_remarks.clone(),
             grid_field_layouts: self.grid_field_layouts.clone(),
             grid_show_comments: self.grid_show_comments,
             grid_show_types: self.grid_show_types,
@@ -4735,6 +4807,7 @@ impl AppView {
         // Environment colours change the tree node/subtree backgrounds, so a colour edit must
         // invalidate the cached tree even when nothing else about the connection changed.
         self.connection_colors.hash(&mut hasher);
+        self.database_remarks.hash(&mut hasher);
         self.group_rename
             .as_ref()
             .map(|edit| edit.id)
@@ -4952,6 +5025,9 @@ impl AppView {
             input.update(cx, |input, cx| input.set_theme(theme, cx));
         }
         if let Some(input) = self.schema_name_input.as_ref() {
+            input.update(cx, |input, cx| input.set_theme(theme, cx));
+        }
+        if let Some(input) = self.db_remark_input.as_ref() {
             input.update(cx, |input, cx| input.set_theme(theme, cx));
         }
         if let Some(prompt) = self.password_prompt.as_ref() {
@@ -5465,6 +5541,18 @@ impl Render for AppView {
             }
         }
 
+        if self.db_remark_focus_pending {
+            self.db_remark_focus_pending = false;
+            if let Some(input) = self.db_remark_input.clone() {
+                cx.on_next_frame(window, move |_this, window, cx| {
+                    input.update(cx, |input, cx| {
+                        input.focus_state(window, cx);
+                        input.select_all(cx);
+                    });
+                });
+            }
+        }
+
         // When the shown tab changed (click, Ctrl+Tab, a close): give the newly shown pane the
         // keyboard focus, and clear the object search unless the user keeps it.
         let shown = self.current_tab(cx);
@@ -5895,6 +5983,11 @@ fn parse_datetime(value: &str) -> Option<NaiveDateTime> {
     None
 }
 
+/// Collapse runs of whitespace in a database remark into single spaces so tree labels stay single-line.
+fn normalize_database_remark(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6075,5 +6168,14 @@ mod tests {
             assert!(missing.is_empty(), "{name} is missing keys: {missing:?}");
             assert!(extra.is_empty(), "{name} has keys not in en.yml: {extra:?}");
         }
+    }
+
+    #[test]
+    fn normalize_database_remark_collapses_whitespace_and_trims() {
+        assert_eq!(normalize_database_remark("   "), "");
+        assert_eq!(
+            normalize_database_remark("  国际版 \n  主库\t "),
+            "国际版 主库"
+        );
     }
 }

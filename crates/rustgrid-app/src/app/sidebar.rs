@@ -48,6 +48,7 @@ struct TreeConnection {
 struct TreeDatabase {
     index: usize,
     name: String,
+    remark: Option<String>,
     opened: bool,
     expanded: bool,
     categories: CategoryExpansion,
@@ -374,9 +375,11 @@ fn snapshot_connections(app: &AppView, search: Option<&str>) -> Vec<TreeConnecti
                         .iter()
                         .enumerate()
                         .filter_map(|(database_index, database)| {
+                            let remark = app.database_remark(&node.profile.id, &database.name);
                             snapshot_database(
                                 database,
                                 database_index,
+                                remark,
                                 search,
                                 key_value,
                                 connection_matches,
@@ -473,13 +476,16 @@ fn snapshot_connections(app: &AppView, search: Option<&str>) -> Vec<TreeConnecti
 fn snapshot_database(
     database: &DatabaseNode,
     index: usize,
+    remark: Option<&str>,
     search: Option<&str>,
     key_value: bool,
     parent_matched: bool,
 ) -> Option<TreeDatabase> {
     let searching = search.is_some();
     let query = search.unwrap_or_default();
-    let database_matches = searching && tree_search_matches(query, &database.name);
+    let database_matches = searching
+        && (tree_search_matches(query, &database.name)
+            || remark.is_some_and(|text| tree_search_matches(query, text)));
 
     // Leaf tables are read when the database is expanded, and while searching for an opened
     // database even if it is collapsed: opening it already loaded the objects, and a hit expands
@@ -614,6 +620,7 @@ fn snapshot_database(
     Some(TreeDatabase {
         index,
         name: database.name.clone(),
+        remark: remark.map(str::to_string),
         opened: database.opened,
         expanded,
         categories,
@@ -1608,10 +1615,34 @@ impl TreePane {
             ))
             .child(
                 div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
                     .flex_1()
+                    .min_w(px(0.0))
                     .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(database.name.clone()),
+                    .child(
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .child(database.name.clone()),
+                    )
+                    .when_some(database.remark.as_ref(), |label, remark| {
+                        label.child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .text_color(rgb(if selected {
+                                    theme.tree_active_text
+                                } else {
+                                    theme.text_muted
+                                }))
+                                .when(selected, |el| el.opacity(0.8))
+                                .child(format!("({remark})")),
+                        )
+                    }),
             )
             .when_some(key_count, |row, count| {
                 row.child(
@@ -1636,7 +1667,10 @@ impl TreePane {
                         theme,
                     ))
                 },
-            );
+            )
+            .when_some(database.remark.clone(), |row, remark| {
+                row.tooltip(ui::text_tooltip(format!("{} ({remark})", database.name)))
+            });
         let nav_id = format!("db-{connection_index}-{database_index}");
         let toggle_id = nav_id.clone();
         let row = self.nav_row(
@@ -3808,7 +3842,7 @@ mod nav_tests {
         );
         let query = tree_search_query("shop.ORDER.ORDER_INFO").unwrap();
         let snapshot =
-            snapshot_database(&database, 2, Some(&query), false, false).expect("a match");
+            snapshot_database(&database, 2, None, Some(&query), false, false).expect("a match");
         assert!(snapshot.searching);
         assert!(snapshot.expanded);
         assert_eq!(snapshot.index, 2);
@@ -3842,19 +3876,19 @@ mod nav_tests {
         );
         // Neither opened nor expanded: no table of that schema is a search result.
         let query = tree_search_query("users").unwrap();
-        assert!(snapshot_database(&database, 0, Some(&query), false, false).is_none());
+        assert!(snapshot_database(&database, 0, None, Some(&query), false, false).is_none());
 
         // Merely expanding a schema (keyboard Right) is not opening it: its tables are not
         // search results either.
         database.expanded_schemas.insert("public".to_string());
         let query = tree_search_query("users").unwrap();
-        assert!(snapshot_database(&database, 0, Some(&query), false, false).is_none());
+        assert!(snapshot_database(&database, 0, None, Some(&query), false, false).is_none());
 
         // An opened schema's table is found by its bare name.
         database.opened_schemas.insert("public".to_string());
         let query = tree_search_query("users").unwrap();
         let snapshot =
-            snapshot_database(&database, 0, Some(&query), false, false).expect("a match");
+            snapshot_database(&database, 0, None, Some(&query), false, false).expect("a match");
         let Loadable::Loaded(tables) = &snapshot.tables else {
             panic!("tables should be loaded");
         };
@@ -3869,12 +3903,12 @@ mod nav_tests {
 
         // A table in a schema that was never opened is not pulled in by its bare name.
         let query = tree_search_query("orders").unwrap();
-        assert!(snapshot_database(&database, 0, Some(&query), false, false).is_none());
+        assert!(snapshot_database(&database, 0, None, Some(&query), false, false).is_none());
 
         // The schema name itself still locates it...
         let query = tree_search_query("sales").unwrap();
         let snapshot =
-            snapshot_database(&database, 0, Some(&query), false, false).expect("a match");
+            snapshot_database(&database, 0, None, Some(&query), false, false).expect("a match");
         let Loadable::Loaded(tables) = &snapshot.tables else {
             panic!("tables should be loaded");
         };
@@ -3889,7 +3923,7 @@ mod nav_tests {
         // ...and so does a qualified `schema.table` query.
         let query = tree_search_query("sales.orders").unwrap();
         let snapshot =
-            snapshot_database(&database, 0, Some(&query), false, false).expect("a match");
+            snapshot_database(&database, 0, None, Some(&query), false, false).expect("a match");
         assert_eq!(snapshot.schemas, vec!["sales".to_string()]);
         let Loadable::Loaded(tables) = &snapshot.tables else {
             panic!("tables should be loaded");
@@ -3915,7 +3949,7 @@ mod nav_tests {
         );
         let query = tree_search_query("sales").unwrap();
         let snapshot =
-            snapshot_database(&database, 0, Some(&query), false, false).expect("a match");
+            snapshot_database(&database, 0, None, Some(&query), false, false).expect("a match");
         let Loadable::Loaded(tables) = &snapshot.tables else {
             panic!("tables should be loaded");
         };
@@ -3932,7 +3966,7 @@ mod nav_tests {
         // A schema with no objects still matches by its own name.
         let query = tree_search_query("empty").unwrap();
         let snapshot =
-            snapshot_database(&database, 0, Some(&query), false, false).expect("a match");
+            snapshot_database(&database, 0, None, Some(&query), false, false).expect("a match");
         assert_eq!(snapshot.schemas, vec!["empty".to_string()]);
         assert!(snapshot.expanded);
     }
@@ -3949,7 +3983,7 @@ mod nav_tests {
         );
         let query = tree_search_query("shop").unwrap();
         let snapshot =
-            snapshot_database(&database, 0, Some(&query), false, false).expect("a match");
+            snapshot_database(&database, 0, None, Some(&query), false, false).expect("a match");
         let Loadable::Loaded(tables) = &snapshot.tables else {
             panic!("tables should be loaded");
         };
@@ -3969,12 +4003,12 @@ mod nav_tests {
         // The objects are not read (the search issues no catalog query of its own), so the table
         // does not match even if a stale cache were present.
         let query = tree_search_query("users").unwrap();
-        assert!(snapshot_database(&database, 0, Some(&query), false, false).is_none());
+        assert!(snapshot_database(&database, 0, None, Some(&query), false, false).is_none());
 
         // The database name is known from the database list, so it still locates its row.
         let query = tree_search_query("shop").unwrap();
         let snapshot =
-            snapshot_database(&database, 0, Some(&query), false, false).expect("a match");
+            snapshot_database(&database, 0, None, Some(&query), false, false).expect("a match");
         assert!(matches!(snapshot.tables, Loadable::Idle));
         assert!(snapshot.schemas.is_empty());
     }
@@ -3987,8 +4021,8 @@ mod nav_tests {
             &["public"],
         );
         let query = tree_search_query("nothing").unwrap();
-        assert!(snapshot_database(&database, 0, Some(&query), false, false).is_none());
-        let snapshot = snapshot_database(&database, 0, Some(&query), false, true)
+        assert!(snapshot_database(&database, 0, None, Some(&query), false, false).is_none());
+        let snapshot = snapshot_database(&database, 0, None, Some(&query), false, true)
             .expect("a child of a matched connection");
         assert!(!snapshot.expanded);
         let Loadable::Loaded(tables) = &snapshot.tables else {
@@ -3996,5 +4030,37 @@ mod nav_tests {
         };
         assert!(tables.is_empty());
         assert!(snapshot.schemas.is_empty());
+    }
+
+    #[test]
+    fn tree_search_matches_database_remark_and_keeps_remark_on_snapshot() {
+        let database = database(
+            "fusion_gold",
+            vec![table("users", rustgrid_core::ObjectKind::Table)],
+            &[],
+        );
+        let query = tree_search_query("国际版").unwrap();
+        let snapshot =
+            snapshot_database(&database, 0, Some("国际版主库"), Some(&query), false, false)
+                .expect("remark should match");
+        assert_eq!(snapshot.remark.as_deref(), Some("国际版主库"));
+        assert!(snapshot.expanded);
+        let Loadable::Loaded(tables) = &snapshot.tables else {
+            panic!("tables should be loaded");
+        };
+        assert_eq!(tables.len(), 1);
+
+        let unrelated = tree_search_query("测试").unwrap();
+        assert!(
+            snapshot_database(
+                &database,
+                0,
+                Some("国际版主库"),
+                Some(&unrelated),
+                false,
+                false
+            )
+            .is_none()
+        );
     }
 }
