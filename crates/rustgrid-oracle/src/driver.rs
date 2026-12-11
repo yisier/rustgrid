@@ -4,16 +4,17 @@ use std::time::Duration;
 use async_trait::async_trait;
 use oracledb::PoolConfig;
 use rustgrid_core::{
-    AccountKind, AdvancedFields, AutoIncrementRule, Connection, ConnectionConfig,
-    ConnectionFieldChoice, ConnectionFieldKind, ConnectionFieldLabel, ConnectionFieldPlacement,
-    ConnectionFieldSpec, ConnectionFormSpec, ConnectionHomePage, ConnectionPage,
-    ConnectionStandardField, DatabaseEditorSpec, DefaultSuggestion, DesignerColumnOption,
-    DesignerFieldColumn, DesignerIndexColumn, DesignerIndexKind, DesignerTab, Driver,
-    DriverCapabilities, DriverCapability, DriverDescriptor, DriverDialect, DriverIconStyle,
+    AccountKind, AdvancedFields, AutoIncrementRule, ColumnLengthDefault, Connection,
+    ConnectionConfig, ConnectionFieldChoice, ConnectionFieldKind, ConnectionFieldLabel,
+    ConnectionFieldPlacement, ConnectionFieldSpec, ConnectionFormSpec, ConnectionHomePage,
+    ConnectionPage, ConnectionStandardField, DatabaseEditorSpec, DefaultSuggestion,
+    DesignerColumnOption, DesignerFieldColumn, DesignerIndexColumn, DesignerIndexKind, DesignerTab,
+    Driver, DriverCapabilities, DriverCapability, DriverDescriptor, DriverDialect, DriverIconStyle,
     DriverId, Error, Result, TableDesignerSpec, TlsMode, TriggerDefinition, UserEditorSpec,
 };
 
 use crate::connection::OracleConnection;
+use crate::schema::{ORACLE_DEFAULT_STRING_LENGTH, ORACLE_LENGTH_TYPES};
 use crate::tns;
 
 /// The Oracle driver, built on Oracle's official pure-Rust thin driver (`oracledb`).
@@ -165,6 +166,12 @@ impl Driver for OracleDriver {
                     DefaultSuggestion::for_types("SYS_GUID()", &["raw"]),
                     DefaultSuggestion::every("NULL"),
                 ],
+                // `VARCHAR2`/`NVARCHAR2`/`RAW` need a size: picking one with an empty (or `0`)
+                // 长度 cell shows the 255 the driver writes instead of failing with ORA-00906.
+                length_default: Some(ColumnLengthDefault {
+                    types: &ORACLE_LENGTH_TYPES,
+                    length: ORACLE_DEFAULT_STRING_LENGTH,
+                }),
                 // Oracle allows one `GENERATED … AS IDENTITY` column per table, on a numeric type.
                 auto_increment: AutoIncrementRule {
                     types: vec!["number", "numeric", "decimal", "integer", "int"],

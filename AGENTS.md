@@ -422,9 +422,11 @@ touching UI code.
   the same cells under different names), `option_fields` the rows of the 选项 page
   (`DesignerOptionField`) and `default_suggestions` the common expressions offered by the chevron
   beside 默认, each narrowed to the column types it suits (`DefaultSuggestion::applies` filters them
-  against the selected column, so 长度/类型 changes change the list). The default is MySQL's shape,
-  so an engine opts in by declaring its own, and only a control the engine's designer SQL actually
-  honors is listed, so no driver shows a dead knob.
+  against the selected column, so 长度/类型 changes change the list). `length_default` gives a
+  string type a size when its 长度 cell is empty or `0` — MySQL/MariaDB's and Oracle's 255,
+  matching Navicat, written into the field cell by the designer and into the driver's DDL alike.
+  The default is MySQL's shape, so an engine opts in by declaring its own, and only a control the
+  engine's designer SQL actually honors is listed, so no driver shows a dead knob.
   MySQL/MariaDB keep 自动递增/无符号/填充零 and every tab; an ENUM/SET column also shows 枚举值 —
   a popup whose per-value rows write the quoted member list into `ColumnDef::length` (the
   detail-panel text field edits the same list, while the field grid's 长度/小数 cells stay blank

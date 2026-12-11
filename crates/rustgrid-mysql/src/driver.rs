@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use rustgrid_core::{
-    Connection, ConnectionConfig, ConnectionFieldChoice, ConnectionFieldKind,
+    ColumnLengthDefault, Connection, ConnectionConfig, ConnectionFieldChoice, ConnectionFieldKind,
     ConnectionFieldPlacement, ConnectionFieldSpec, ConnectionFormSpec, ConnectionPage,
     ConnectionProfile, DatabaseEditorSpec, DesignerTab, Driver, DriverCapabilities,
     DriverCapability, DriverDescriptor, DriverDialect, DriverIconStyle, DriverId, Error, Result,
@@ -13,7 +13,9 @@ use rustgrid_core::{
 use sqlx::Row;
 use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions, MySqlSslMode};
 
-use crate::connection::{MysqlConnection, is_prepare_sticky_proxy};
+use crate::connection::{
+    MYSQL_DEFAULT_STRING_LENGTH, MYSQL_LENGTH_TYPES, MysqlConnection, is_prepare_sticky_proxy,
+};
 use crate::engine::Engine;
 use rustgrid_tunnel::Tunnel;
 
@@ -30,6 +32,12 @@ fn mysql_table_designer() -> TableDesignerSpec {
     spec.tabs.insert(position, DesignerTab::Checks);
     spec.tabs.insert(position + 1, DesignerTab::Triggers);
     spec.tabs.insert(position + 2, DesignerTab::Partition);
+    // MySQL rejects a `varchar` without a size; picking one from the type list fills the 长度
+    // cell with 255 (Navicat's default) instead of leaving an invalid definition behind.
+    spec.length_default = Some(ColumnLengthDefault {
+        types: &MYSQL_LENGTH_TYPES,
+        length: MYSQL_DEFAULT_STRING_LENGTH,
+    });
     spec
 }
 

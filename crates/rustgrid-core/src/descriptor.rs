@@ -660,6 +660,23 @@ fn base_column_type(data_type: &str) -> String {
     base.strip_suffix("[]").unwrap_or(base).trim().to_string()
 }
 
+/// The length an engine writes for a string-typed column that leaves its length unset.
+///
+/// MySQL/MariaDB reject a length-less `char`/`varchar`, and Oracle a length-less
+/// `VARCHAR2`/`RAW`, as a syntax error; Navicat writes `255` instead. The designer fills this
+/// into the 长度 cell when a type is picked (so the grid shows what will be created) and the
+/// driver writes the same length into its DDL, so neither an empty cell nor a `0` reaches the
+/// server as invalid SQL. Engines whose string types are valid without a length (PostgreSQL's
+/// `varchar`, SQLite's `TEXT`) leave this unset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnLengthDefault {
+    /// The base column types the default applies to (`varchar`, `char`, ...). A `(p)` qualifier
+    /// and an array suffix are ignored, and matching is case-insensitive.
+    pub types: &'static [&'static str],
+    /// The length written when the column has none (its 长度 cell is empty or `0`).
+    pub length: &'static str,
+}
+
 /// How the table designer presents one engine's tables.
 ///
 /// The designer is one view shared by every engine; this spec is what makes it engine-correct.
@@ -680,6 +697,10 @@ pub struct TableDesignerSpec {
     /// Common default expressions offered beside the 默认 field, in order. The designer filters
     /// them by the selected column's type; empty leaves the field a plain text box.
     pub default_suggestions: Vec<DefaultSuggestion>,
+    /// The length a string type gets when its 长度 cell is empty or `0`, or `None` for an engine
+    /// whose string types take no length. MySQL/MariaDB and Oracle set `255`, which is what
+    /// Navicat writes for a blank `varchar`; see [`ColumnLengthDefault`].
+    pub length_default: Option<ColumnLengthDefault>,
     /// The per-column options the index field editor shows, in order.
     pub index_columns: Vec<DesignerIndexColumn>,
     /// The 索引类型 choices, in order: each engine's own index kinds.
@@ -705,6 +726,19 @@ impl TableDesignerSpec {
             DesignerTab::Comment,
             DesignerTab::Sql,
         ]
+    }
+
+    /// The length this engine writes for `data_type` when the column leaves it unset (an empty
+    /// 长度 cell, or `0`), or `None` when the engine takes no length for that type. The designer
+    /// uses it when a type is picked, and each driver applies the same default in its DDL.
+    pub fn default_length(&self, data_type: &str) -> Option<&'static str> {
+        let default = self.length_default.as_ref()?;
+        let base = base_column_type(data_type);
+        default
+            .types
+            .iter()
+            .any(|kind| kind.eq_ignore_ascii_case(&base))
+            .then_some(default.length)
     }
 
     /// The access methods the index grid's 索引方法 cell offers, or `None` when the engine has none
@@ -828,6 +862,8 @@ impl Default for TableDesignerSpec {
                 DefaultSuggestion::for_types("false", &["boolean", "bool", "tinyint"]),
                 DefaultSuggestion::every("NULL"),
             ],
+            // MySQL's string types need a size; a driver that shares them sets 255 here.
+            length_default: None,
             // MySQL's `AUTO_INCREMENT` is a single integer column per table, changeable in place.
             auto_increment: AutoIncrementRule {
                 types: vec![
@@ -1146,6 +1182,22 @@ mod tests {
         assert_eq!(values("integer[]"), vec!["0", "NULL"]);
         // A timestamp gets the timestamp expression only.
         assert_eq!(values("timestamp"), vec!["CURRENT_TIMESTAMP", "NULL"]);
+    }
+
+    #[test]
+    fn a_length_default_covers_only_the_types_it_declares() {
+        let mut spec = TableDesignerSpec::default();
+        // The default shape leaves lengths to the engine.
+        assert_eq!(spec.default_length("varchar"), None);
+        spec.length_default = Some(ColumnLengthDefault {
+            types: &["char", "varchar"],
+            length: "255",
+        });
+        assert_eq!(spec.default_length("varchar"), Some("255"));
+        assert_eq!(spec.default_length("CHAR"), Some("255"));
+        // A qualifier does not hide the type, exactly like the default suggestions.
+        assert_eq!(spec.default_length("varchar(50)"), Some("255"));
+        assert_eq!(spec.default_length("text"), None);
     }
 
     #[test]

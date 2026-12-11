@@ -394,6 +394,20 @@ pub(super) fn field_column_display(kind: DesignerFieldColumn, column: &ColumnDef
     }
 }
 
+/// Fill in the engine's default length when `data_type` needs one and the column's 长度 cell is
+/// empty (or `0`). MySQL/MariaDB reject a length-less `varchar`; the designer shows the 255 their
+/// drivers write, exactly as Navicat does, so the grid and the created table agree. A length the
+/// user already gave is never replaced, and a type that carries a member list has no length.
+pub(super) fn fill_default_length(designer: &TableDesignerSpec, column: &mut ColumnDef) {
+    let length = column.length.trim();
+    if !length.is_empty() && length != "0" {
+        return;
+    }
+    if let Some(default) = designer.default_length(&column.data_type) {
+        column.length = default.to_string();
+    }
+}
+
 /// ENUM/SET columns whose value list the server would reject: the list must hold at least one
 /// value, and a value cannot appear twice. Keyed by field row, like the field-name errors, so the
 /// save can stop on the first one.
@@ -3808,9 +3822,14 @@ impl TableDesignView {
                 if !was_member_list {
                     column.length.clear();
                 }
-            } else if was_member_list {
-                // Leaving ENUM/SET drops the quoted member list, which would read as a length.
-                column.length.clear();
+            } else {
+                if was_member_list {
+                    // Leaving ENUM/SET drops the quoted member list, which would read as a length.
+                    column.length.clear();
+                }
+                // MySQL's string types need a size: picking `varchar` with an empty (or `0`)
+                // 长度 cell shows the 255 the driver will write, exactly as Navicat does.
+                fill_default_length(&self.designer, column);
             }
         }
     }
@@ -6743,6 +6762,42 @@ mod tests {
         let user_parsed = parse_member_list(user_raw);
         assert_eq!(user_parsed, vec!["first", "second", "third"]);
         assert_eq!(format_member_list(&user_parsed), "'first','second','third'");
+    }
+
+    #[test]
+    fn a_picked_string_type_takes_the_engines_default_length() {
+        let spec = TableDesignerSpec {
+            length_default: Some(rustgrid_core::ColumnLengthDefault {
+                types: &["char", "varchar"],
+                length: "255",
+            }),
+            ..TableDesignerSpec::default()
+        };
+        let mut column = ColumnDef {
+            data_type: "varchar".to_string(),
+            ..ColumnDef::default()
+        };
+        fill_default_length(&spec, &mut column);
+        assert_eq!(column.length, "255");
+        // `0` is "unset" for the designer too, while a length the user gave is never replaced.
+        column.length = "0".to_string();
+        fill_default_length(&spec, &mut column);
+        assert_eq!(column.length, "255");
+        column.length = "80".to_string();
+        fill_default_length(&spec, &mut column);
+        assert_eq!(column.length, "80");
+        // An engine that declares no default (or a type outside it) leaves the cell alone.
+        let mut numeric = ColumnDef {
+            data_type: "int".to_string(),
+            ..ColumnDef::default()
+        };
+        fill_default_length(&spec, &mut numeric);
+        assert!(numeric.length.is_empty());
+        let mut plain = column.clone();
+        plain.data_type = "varchar".to_string();
+        plain.length.clear();
+        fill_default_length(&TableDesignerSpec::default(), &mut plain);
+        assert!(plain.length.is_empty());
     }
 
     #[test]

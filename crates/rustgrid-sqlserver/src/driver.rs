@@ -202,6 +202,8 @@ impl Driver for SqlServerDriver {
                     DefaultSuggestion::for_types("1", &["bit"]),
                     DefaultSuggestion::every("NULL"),
                 ],
+                // SQL Server defaults a length-less `varchar` to one character by itself.
+                length_default: None,
                 // SQL Server has at most one `IDENTITY` column per table, only a numeric one, and
                 // `ALTER COLUMN` cannot give an existing column an `IDENTITY`: it is offered on a
                 // new column (or a new table) and shown read-only on one the table already has.

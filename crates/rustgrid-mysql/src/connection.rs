@@ -2693,6 +2693,34 @@ fn schema_sql(
     format!("ALTER TABLE {qualified}\n  {};", clauses.join(",\n  "))
 }
 
+/// The MySQL types whose declaration needs a length: the server rejects a bare `char`, `varchar`,
+/// `binary` or `varbinary` (`... near ')'`). The national aliases are written out because a type
+/// may be typed freely into the designer's 类型 cell.
+pub(crate) const MYSQL_LENGTH_TYPES: [&str; 8] = [
+    "char",
+    "varchar",
+    "binary",
+    "varbinary",
+    "nchar",
+    "nvarchar",
+    "national char",
+    "national varchar",
+];
+
+/// The length a MySQL string column gets when its 长度 cell is empty or `0`: Navicat writes
+/// `varchar(255)` for a blank length, and the server returns a syntax error without one.
+pub(crate) const MYSQL_DEFAULT_STRING_LENGTH: &str = "255";
+
+/// The length MySQL gets for a string type that left its length out, or `None` for a type that
+/// takes none (`text`, `int`, ...).
+pub(crate) fn default_column_length(data_type: &str) -> Option<&'static str> {
+    let base = data_type.trim().to_ascii_lowercase();
+    MYSQL_LENGTH_TYPES
+        .iter()
+        .any(|kind| *kind == base)
+        .then_some(MYSQL_DEFAULT_STRING_LENGTH)
+}
+
 /// The MySQL types offered by the table designer's type list.
 const MYSQL_COLUMN_TYPES: [&str; 37] = [
     "bigint",
@@ -2934,7 +2962,13 @@ fn column_sql(column: &ColumnDef) -> String {
         formatted_length = format_member_list(&parse_member_list(trimmed_length));
         formatted_length.as_str()
     } else {
-        trimmed_length
+        // `0` means "no length" for every type here (an `int(0)` is written as `int`), and a
+        // length-less `varchar` is not valid SQL. A string type therefore takes MySQL's own
+        // default, 255, which is what Navicat writes for an empty 长度 cell.
+        match default_column_length(&column.data_type) {
+            Some(default) if trimmed_length.is_empty() || trimmed_length == "0" => default,
+            _ => trimmed_length,
+        }
     };
     let decimals = column.decimals.trim();
     if !length.is_empty() && length != "0" && !type_ignores_length(&column.data_type) {
@@ -4521,6 +4555,37 @@ mod tests {
             column_sql(&unsigned),
             "`qty` int(11) unsigned NULL AUTO_INCREMENT"
         );
+    }
+
+    #[test]
+    fn a_lengthless_string_column_takes_the_default_length() {
+        let column = |data_type: &str, length: &str| ColumnDef {
+            name: "name".to_string(),
+            data_type: data_type.to_string(),
+            length: length.to_string(),
+            ..Default::default()
+        };
+        // Navicat writes 255 for an empty (or `0`) 长度 cell; a bare `varchar` is a syntax error.
+        assert_eq!(
+            column_sql(&column("varchar", "")),
+            "`name` varchar(255) NOT NULL"
+        );
+        assert_eq!(
+            column_sql(&column("varchar", "0")),
+            "`name` varchar(255) NOT NULL"
+        );
+        assert_eq!(column_sql(&column("char", "")), "`name` char(255) NOT NULL");
+        assert_eq!(
+            column_sql(&column("varbinary", "")),
+            "`name` varbinary(255) NOT NULL"
+        );
+        // A length the user gave stays, and types that take none are untouched.
+        assert_eq!(
+            column_sql(&column("varchar", "50")),
+            "`name` varchar(50) NOT NULL"
+        );
+        assert_eq!(column_sql(&column("int", "0")), "`name` int NOT NULL");
+        assert_eq!(column_sql(&column("text", "")), "`name` text NOT NULL");
     }
 
     #[test]

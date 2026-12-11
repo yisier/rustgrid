@@ -84,6 +84,8 @@ impl Driver for ClickHouseDriver {
                     DefaultSuggestion::for_types("false", &["Bool"]),
                     DefaultSuggestion::every("NULL"),
                 ],
+                // ClickHouse's `String` takes no length.
+                length_default: None,
                 index_columns: Vec::new(),
                 index_kinds: Vec::new(),
                 index_comment: false,
