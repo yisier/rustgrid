@@ -53,7 +53,9 @@ struct FormGrid {
 }
 
 /// One field of the row form: its display column's metadata plus the value to show, with any
-/// pending edit already applied.
+/// pending edit already applied. The presentation flags are derived once, when the value is read;
+/// deriving them per render parsed every JSON/long-text value again on every repaint (the pane
+/// repaints on each scroll step), which made scrolling a form with large values lag.
 struct FormField {
     name: String,
     data_type: String,
@@ -63,6 +65,126 @@ struct FormField {
     original: String,
     /// Whether the value is SQL `NULL` (shown as an empty field with a `NULL` placeholder).
     null: bool,
+    /// The value is shown as a JSON code block (structured value or a JSON-typed column).
+    json: bool,
+    /// The field uses a multi-line editor (`json` or long/text-like values).
+    multiline: bool,
+}
+
+impl FormField {
+    fn new(
+        name: String,
+        data_type: String,
+        comment: String,
+        value: String,
+        original: String,
+        null: bool,
+    ) -> Self {
+        let json = form_value_is_json(&data_type, &value);
+        let multiline = form_value_is_multiline(&data_type, &value, json);
+        Self {
+            name,
+            data_type,
+            comment,
+            value,
+            original,
+            null,
+            json,
+            multiline,
+        }
+    }
+
+    /// Whether the value is already pretty-printed JSON (the 格式化 switch starts on). Computed
+    /// on demand: a row switch keeps the editor kind, so only a newly built JSON editor pays
+    /// this parse/serialize.
+    fn pretty(&self) -> bool {
+        self.json && form_value_is_pretty_json(&self.value)
+    }
+}
+
+/// Read one display column of a row from the grid, with any staged edit applied.
+fn form_field_at(state: &GridState, row: usize, col: usize) -> Option<FormField> {
+    let column = state.columns.get(col)?;
+    let values = state.rows.get(row)?;
+    // The page's own value is what Escape restores; a staged edit wins over it for display,
+    // exactly like the grid's own cells.
+    let (original, page_null) = match values.get(state.source_col(col)) {
+        Some(CellValue::Null) | None => (String::new(), true),
+        Some(cell) => (cell.as_edit_string(), false),
+    };
+    let (value, null) = match state.edits.get(&(row, col)) {
+        Some(Some(value)) => (value.clone(), false),
+        Some(None) => (String::new(), true),
+        None => (original.clone(), page_null),
+    };
+    Some(FormField::new(
+        column.name.clone(),
+        column.data_type.clone(),
+        column.comment.clone(),
+        value,
+        original,
+        null,
+    ))
+}
+
+/// Adopt another row's fields while keeping the editor entities. An editor whose kind changed
+/// (single-line versus multi-line/JSON) is rebuilt, since its widget cannot change kind; the
+/// others stay, so their undo history, caret and the user's dragged height survive the switch.
+fn adopt_form_row_fields(
+    form: &mut FormState,
+    fields: Vec<FormField>,
+    grid_id: u64,
+    theme: Theme,
+    grid: &Entity<GridView>,
+    remembered: &std::collections::HashMap<(u64, String), f32>,
+    cx: &mut Context<'_, InfoPane>,
+) -> Vec<bool> {
+    let mut value_changed = Vec::with_capacity(fields.len());
+    for (index, field) in fields.into_iter().enumerate() {
+        let old = form.fields.get(index);
+        let changed = old.is_none_or(|old| old.value != field.value || old.null != field.null);
+        let kind_changed =
+            old.is_none_or(|old| old.json != field.json || old.multiline != field.multiline);
+        // A rebuilt editor already shows the new value, so it needs no mirror write.
+        value_changed.push(changed && !kind_changed);
+        if kind_changed {
+            let input = build_form_input(index, &field, grid, &form.row_cell, theme, cx);
+            if let Some(slot) = form.inputs.get_mut(index) {
+                *slot = input;
+            }
+            if let Some(slot) = form.json_formatted.get_mut(index) {
+                *slot = field.pretty();
+            }
+            if let Some(slot) = form.heights.get_mut(index) {
+                *slot = if field.multiline {
+                    remembered
+                        .get(&(grid_id, field.name.clone()))
+                        .copied()
+                        .unwrap_or(if field.json {
+                            FORM_TEXTAREA_HEIGHT + FORM_JSON_HEADER_HEIGHT
+                        } else {
+                            FORM_TEXTAREA_HEIGHT
+                        })
+                } else {
+                    FORM_INPUT_HEIGHT
+                };
+            }
+        }
+        if let Some(slot) = form.fields.get_mut(index) {
+            *slot = field;
+        }
+    }
+    value_changed
+}
+
+/// Refresh the current row's values in place after a grid edit, undo or reload, keeping the
+/// input kinds built for this row.
+fn adopt_form_values(form: &mut FormState, fields: Vec<FormField>) {
+    for (slot, field) in form.fields.iter_mut().zip(fields) {
+        slot.value = field.value;
+        slot.original = field.original;
+        slot.null = field.null;
+    }
 }
 
 /// A form field's editor: a single-line input for ordinary values, or a resizable multi-line
@@ -93,6 +215,15 @@ impl FormInput {
         match self {
             Self::Single(input) => input.read(cx).is_focused(window, cx),
             Self::Multi(input) => input.read(cx).is_focused(window, cx),
+        }
+    }
+
+    /// Take an edit the editor accepted but has not yet flushed to its host, so switching rows
+    /// can stage it on the row it was typed on before the callbacks point at the next one.
+    fn take_pending_change(&self, cx: &mut App) -> Option<String> {
+        match self {
+            Self::Single(input) => input.update(cx, |input, _cx| input.take_pending_change()),
+            Self::Multi(input) => input.update(cx, |input, _cx| input.take_pending_change()),
         }
     }
 
@@ -141,12 +272,17 @@ const FORM_INPUT_HEIGHT: f32 = 24.0;
 /// A JSON/JSONB column counts as one — except when it stores a scalar (`123`, `"text"`, `true`,
 /// `null`): those are ordinary values and must keep the plain editor. A non-JSON column also gets
 /// the code block when its value is a JSON object or array, regardless of the declared type.
-fn form_field_is_json(field: &FormField) -> bool {
-    let value = field.value.trim();
-    let column_is_json = field.data_type.to_ascii_lowercase().contains("json");
+fn form_value_is_json(data_type: &str, value: &str) -> bool {
+    let value = value.trim();
+    let column_is_json = data_type.to_ascii_lowercase().contains("json");
     if value.is_empty() {
         // An empty JSON column is waiting for structured data; an empty ordinary column is not.
         return column_is_json;
+    }
+    if !column_is_json && !value.starts_with('{') && !value.starts_with('[') {
+        // Only an object/array can turn an ordinary column into a code block; skip the parse for
+        // every other value (forms read a whole row on each row switch).
+        return false;
     }
     match serde_json::from_str::<serde_json::Value>(value) {
         Ok(serde_json::Value::Object(_) | serde_json::Value::Array(_)) => true,
@@ -157,14 +293,14 @@ fn form_field_is_json(field: &FormField) -> bool {
     }
 }
 
-fn form_field_is_multiline(field: &FormField) -> bool {
-    if form_field_is_json(field) {
+fn form_value_is_multiline(data_type: &str, value: &str, json: bool) -> bool {
+    if json {
         return true;
     }
-    if field.value.contains('\n') || field.value.chars().count() > 80 {
+    if value.contains('\n') || value.chars().nth(80).is_some() {
         return true;
     }
-    let data_type = field.data_type.to_ascii_lowercase();
+    let data_type = data_type.to_ascii_lowercase();
     ["text", "blob", "clob", "ntext"]
         .iter()
         .any(|kind| data_type.contains(kind))
@@ -172,15 +308,12 @@ fn form_field_is_multiline(field: &FormField) -> bool {
 
 /// Whether the value is already in serde's pretty-printed JSON form (so the 格式化 switch starts
 /// on for a field that was stored formatted).
-fn form_field_is_pretty(field: &FormField) -> bool {
-    if !form_field_is_json(field) {
-        return false;
-    }
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&field.value) else {
+fn form_value_is_pretty_json(value: &str) -> bool {
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(value) else {
         return false;
     };
-    serde_json::to_string_pretty(&value)
-        .map(|pretty| pretty.trim() == field.value.trim())
+    serde_json::to_string_pretty(&parsed)
+        .map(|pretty| pretty.trim() == value.trim())
         .unwrap_or(false)
 }
 
@@ -190,10 +323,17 @@ fn form_field_is_pretty(field: &FormField) -> bool {
 struct FormState {
     grid_id: u64,
     row: usize,
+    /// The row the editors' callbacks stage into. Shared with the inputs so switching rows can
+    /// keep the same editor entities (and their undo/caret) instead of rebuilding every field.
+    row_cell: Rc<std::cell::Cell<usize>>,
     /// The grid the edits are staged into (the form's inputs and date picker write through it).
     grid: WeakEntity<GridView>,
     /// Display-column names, in form order.
     columns: Vec<String>,
+    /// The row's values and derived presentation flags, refreshed when the grid changes data.
+    /// Keeping them here means a repaint (scrolling, hover) renders the form without re-reading
+    /// and re-parsing the row.
+    fields: Vec<FormField>,
     inputs: Vec<FormInput>,
     /// Each multi-line editor's dragged height; single-line fields keep [`FORM_INPUT_HEIGHT`].
     heights: Vec<f32>,
@@ -409,6 +549,9 @@ pub(super) struct InfoPane {
     form_grid_entity: Option<WeakEntity<GridView>>,
     /// The page row the form is showing, captured on every form render.
     form_row_index: Option<usize>,
+    /// Whether the observed grid notified since the form last read its values. The pane also
+    /// re-renders for its own scroll steps, which must not re-read and re-parse the row.
+    form_data_dirty: bool,
     /// The row form's editors while a table row is selected.
     form: Option<FormState>,
     /// Which representation the form shows. A document-store connection starts on JSON because
@@ -424,6 +567,11 @@ pub(super) struct InfoPane {
     form_json_loaded: Option<String>,
     /// The form field whose inline date/time picker is open, if any.
     form_picker: Option<FormPicker>,
+    /// Dragged multi-line editor heights, keyed by the grid's id and the field's column name, so
+    /// switching rows keeps the height the user chose (the `FormState` is rebuilt per row).
+    form_heights: std::collections::HashMap<(u64, String), f32>,
+    /// The theme the form's inputs were last styled with, so a repaint does not touch every input.
+    form_theme: Option<Theme>,
     /// The form's multi-line editor being resized.
     form_resize: Option<FormResize>,
     /// Timer-based edge auto-scroll for a grip drag held at the field list's bottom edge, so the
@@ -458,6 +606,7 @@ impl InfoPane {
             form_grid: None,
             form_grid_entity: None,
             form_row_index: None,
+            form_data_dirty: false,
             form: None,
             form_mode: FormMode::Fields,
             form_json_editor: None,
@@ -465,6 +614,8 @@ impl InfoPane {
             form_json_row: None,
             form_json_loaded: None,
             form_picker: None,
+            form_heights: std::collections::HashMap::new(),
+            form_theme: None,
             form_resize: None,
             form_resize_scroll: gpui_kit::base::AutoScroll::default(),
             form_click_seen: None,
@@ -546,6 +697,7 @@ impl InfoPane {
             return;
         }
         self.form = None;
+        self.form_data_dirty = false;
         self.form_picker = None;
         self.form_resize = None;
         self.form_resize_scroll.stop();
@@ -560,7 +712,11 @@ impl InfoPane {
             };
         }
         self.form_grid = grid.map(|grid| {
-            let subscription = cx.observe(&grid.entity, |_, _, cx| cx.notify());
+            let subscription = cx.observe(&grid.entity, |pane, _, cx| {
+                // Values changed (an edit, undo, a reload): the next render must re-read them.
+                pane.form_data_dirty = true;
+                cx.notify();
+            });
             (grid.id, subscription)
         });
         self.form_grid_entity = grid.map(|grid| grid.entity.downgrade());
@@ -608,106 +764,187 @@ impl InfoPane {
                 cx,
             );
         }
-        let view = grid.entity.read(cx);
-        let state = &view.state;
-        if row >= state.rows.len() || state.visible_columns == 0 {
-            return None;
-        }
-        let values = &state.rows[row];
-        let fields: Vec<FormField> = (0..state.visible_columns)
-            .filter_map(|col| {
-                let column = state.columns.get(col)?;
-                // The page's own value is what Escape restores; a staged edit wins over it for
-                // display, exactly like the grid's own cells.
-                let (original, page_null) = match values.get(state.source_col(col)) {
-                    Some(CellValue::Null) | None => (String::new(), true),
-                    Some(cell) => (cell.as_edit_string(), false),
-                };
-                let (value, null) = match state.edits.get(&(row, col)) {
-                    Some(Some(value)) => (value.clone(), false),
-                    Some(None) => (String::new(), true),
-                    None => (original.clone(), page_null),
-                };
-                Some(FormField {
-                    name: column.name.clone(),
-                    data_type: column.data_type.clone(),
-                    comment: column.comment.clone(),
-                    value,
-                    original,
-                    null,
-                })
-            })
-            .collect();
-        if fields.is_empty() {
-            return None;
-        }
-
-        let columns: Vec<String> = fields.iter().map(|field| field.name.clone()).collect();
-        let rebuild = self.form.as_ref().is_none_or(|form| {
-            form.grid_id != grid.id || form.row != row || form.columns != columns
-        });
-        if rebuild {
-            let inputs = build_form_inputs(theme, &fields, &grid.entity, row, cx);
+        // Read the grid's current data into owned values and drop the entity borrow before the
+        // form's editors are touched: staging an un-flushed keystroke updates the grid, and a
+        // live read of it here would panic.
+        let layout_changed;
+        let (columns, new_fields) = {
+            let view = grid.entity.read(cx);
+            let state = &view.state;
+            if row >= state.rows.len() || state.visible_columns == 0 {
+                return None;
+            }
+            let columns: Vec<String> = (0..state.visible_columns)
+                .filter_map(|col| state.columns.get(col).map(|column| column.name.clone()))
+                .collect();
+            if columns.is_empty() {
+                return None;
+            }
+            layout_changed = self
+                .form
+                .as_ref()
+                .is_none_or(|form| form.grid_id != grid.id || form.columns != columns);
+            let rebuild = layout_changed
+                || self.form.as_ref().is_some_and(|form| form.row != row)
+                || self.form_data_dirty;
+            let fields = rebuild.then(|| {
+                (0..state.visible_columns)
+                    .filter_map(|col| form_field_at(state, row, col))
+                    .collect::<Vec<_>>()
+            });
+            (columns, fields)
+        };
+        // The grid's entity notifies this pane when its data changes (an edit, undo, a reload).
+        // Scrolling the form list also re-renders the pane, so without this flag every scroll
+        // step re-read the row and re-parsed every large JSON/long-text value.
+        let data_changed = std::mem::take(&mut self.form_data_dirty);
+        if layout_changed {
+            let fields = new_fields?;
+            if fields.is_empty() {
+                return None;
+            }
+            // A dragged height belongs to the field, not the row: keep it when the form is
+            // rebuilt for another row (the grid and the column name identify it).
             let heights = fields
                 .iter()
                 .map(|field| {
-                    if form_field_is_json(field) {
-                        FORM_TEXTAREA_HEIGHT + FORM_JSON_HEADER_HEIGHT
-                    } else if form_field_is_multiline(field) {
-                        FORM_TEXTAREA_HEIGHT
-                    } else {
-                        FORM_INPUT_HEIGHT
+                    if !field.multiline {
+                        return FORM_INPUT_HEIGHT;
                     }
+                    let default = if field.json {
+                        FORM_TEXTAREA_HEIGHT + FORM_JSON_HEADER_HEIGHT
+                    } else {
+                        FORM_TEXTAREA_HEIGHT
+                    };
+                    self.form_heights
+                        .get(&(grid.id, field.name.clone()))
+                        .copied()
+                        .unwrap_or(default)
                 })
                 .collect();
-            let json_formatted = fields.iter().map(form_field_is_pretty).collect();
+            let nulls = fields.iter().map(|field| field.null).collect();
+            let json_formatted = fields.iter().map(FormField::pretty).collect();
+            let row_cell = Rc::new(std::cell::Cell::new(row));
+            let inputs = build_form_inputs(theme, &fields, &grid.entity, &row_cell, cx);
+            self.form_theme = Some(theme);
             self.form = Some(FormState {
                 grid_id: grid.id,
                 row,
+                row_cell,
                 grid: grid.entity.downgrade(),
                 columns,
+                fields,
                 inputs,
                 heights,
                 json_formatted,
-                nulls: fields.iter().map(|field| field.null).collect(),
+                nulls,
             });
             // The picker belonged to the previous row/field layout.
             self.form_picker = None;
             self.form_resize = None;
             self.form_resize_scroll.stop();
-        }
-        let form = self.form.as_mut()?;
-        // Mirror the model into the editors. Typing already staged the same value, so this only
-        // touches a field whose value changed elsewhere (a reload, undo, the grid's editor).
-        // Never programmatically rewrite the field that holds focus: its edit callback is
-        // dispatched on the wrapper's next render, so the model can legitimately lag one
-        // keystroke behind — setting the text then would drop that keystroke and, because the kit
-        // input clears its history on `set_value`, the field's undo stack with it.
-        for (index, field) in fields.iter().enumerate() {
-            let Some(input) = form.inputs.get(index).cloned() else {
-                continue;
-            };
-            let focused = input.is_focused(window, cx);
-            if !focused && input.current_text(cx).as_deref() != Some(field.value.as_str()) {
-                input.set_text(field.value.clone(), cx);
-            }
-            if form.nulls.get(index).copied() != Some(field.null) {
-                if let Some(null) = form.nulls.get_mut(index) {
-                    *null = field.null;
+        } else {
+            let row_changed = self.form.as_ref().is_some_and(|form| form.row != row);
+            if row_changed {
+                // Take every edit the editors accepted but have not flushed yet and stage it on
+                // the row it was typed on, before their shared row moves on. Then the same editor
+                // entities can show the next row (no per-row widget recreation).
+                let (old_row, pending) = {
+                    let form = self.form.as_mut()?;
+                    let old_row = form.row;
+                    let pending: Vec<(usize, String)> = form
+                        .inputs
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, input)| {
+                            input.take_pending_change(cx).map(|text| (index, text))
+                        })
+                        .collect();
+                    form.row = row;
+                    form.row_cell.set(row);
+                    (old_row, pending)
+                };
+                if !pending.is_empty() {
+                    grid.entity.update(cx, |grid, cx| {
+                        for (col, text) in pending {
+                            // Just the last keystroke; no repaint while the row walk scrolls.
+                            grid.stage_form_edit(old_row, col, &text, false, cx);
+                        }
+                    });
                 }
-                let placeholder: SharedString = if field.null { "NULL".into() } else { "".into() };
-                input.set_placeholder(placeholder, cx);
+                // The picker and the resize grip belonged to the old row.
+                self.form_picker = None;
+                self.form_resize = None;
+                self.form_resize_scroll.stop();
             }
-            if !focused && let Some(formatted) = form.json_formatted.get_mut(index) {
-                let pretty = form_field_is_pretty(field);
-                if *formatted != pretty {
-                    *formatted = pretty;
-                    if let FormInput::Multi(ref editor) = input {
-                        editor.update(cx, |editor, cx| editor.set_line_numbers(pretty, cx));
+            let mut row_value_changed = Vec::new();
+            if let Some(fields) = new_fields {
+                let form = self.form.as_mut()?;
+                if row_changed {
+                    // Adopt the new row's fields. An editor whose kind changed (a longtext can
+                    // be short on one row and long on the next) is rebuilt; the rest stay, so
+                    // their undos and the user's dragged heights survive the switch.
+                    row_value_changed = adopt_form_row_fields(
+                        form,
+                        fields,
+                        grid.id,
+                        theme,
+                        &grid.entity,
+                        &self.form_heights,
+                        cx,
+                    );
+                } else {
+                    adopt_form_values(form, fields);
+                }
+            }
+            // Mirror the model into the editors. Typing already staged the same value, so this
+            // only touches a field whose value changed elsewhere (a reload, undo, the grid's
+            // editor). A row switch rewrites every field (the value is genuinely another row's);
+            // keeping the focused field alone would leave the previous row's text on screen.
+            // Within one row, never programmatically rewrite the field that holds focus: its
+            // edit callback is dispatched on the wrapper's next render, so the model can
+            // legitimately lag one keystroke behind — setting the text then would drop that
+            // keystroke and, because the kit input clears its history on `set_value`, the
+            // field's undo stack with it.
+            if row_changed || data_changed {
+                let form = self.form.as_mut()?;
+                for index in 0..form.fields.len() {
+                    let Some(input) = form.inputs.get(index).cloned() else {
+                        continue;
+                    };
+                    let field = &form.fields[index];
+                    if !row_changed && input.is_focused(window, cx) {
+                        continue;
+                    }
+                    if row_changed {
+                        // Only a field whose value changed needs the write; a focused editor is
+                        // always rewritten (its old text may lag a keystroke).
+                        if row_value_changed.get(index).copied().unwrap_or(true)
+                            || input.is_focused(window, cx)
+                        {
+                            input.set_text(field.value.clone(), cx);
+                        }
+                    } else if input.current_text(cx).as_deref() != Some(field.value.as_str()) {
+                        input.set_text(field.value.clone(), cx);
+                    }
+                    if form.nulls.get(index).copied() != Some(field.null) {
+                        if let Some(slot) = form.nulls.get_mut(index) {
+                            *slot = field.null;
+                        }
+                        let placeholder: SharedString =
+                            if field.null { "NULL".into() } else { "".into() };
+                        input.set_placeholder(placeholder, cx);
                     }
                 }
             }
-            input.set_theme(theme, cx);
+        }
+        let form = self.form.as_ref()?;
+        // The theme only changes through Options, not through a repaint or a scroll step.
+        if self.form_theme != Some(theme) {
+            self.form_theme = Some(theme);
+            for input in &form.inputs {
+                input.set_theme(theme, cx);
+            }
         }
 
         // Clicking a cell in the table focuses the matching field here, so the form follows the
@@ -750,7 +987,6 @@ impl InfoPane {
         Some(render_row_form(
             &style,
             FormBody::Fields {
-                fields: &fields,
                 form,
                 picker: self.form_picker.as_ref(),
             },
@@ -915,6 +1151,30 @@ impl InfoPane {
         }
     }
 
+    /// The form header's close button: turn the form off exactly like the grid footer's 表单
+    /// toggle. Called from inside this pane's own click listener, so the pane's form state is
+    /// cleared here (it may leave the element tree without rendering again) and the `AppView`
+    /// change is deferred — `AppView::toggle_form` updates this pane, which would be a second
+    /// borrow from inside its own update. Staged edits stay in the grid.
+    fn close_form(&mut self, cx: &mut Context<'_, Self>) {
+        self.form = None;
+        self.form_picker = None;
+        self.form_resize = None;
+        self.form_resize_scroll.stop();
+        if let Some(app) = self.app.upgrade() {
+            cx.defer(move |cx| {
+                app.update(cx, |app, cx| {
+                    if app.form_open {
+                        app.form_open = false;
+                        // Keep the grid footer's 表单 button in step.
+                        app.notify_grids(cx);
+                        cx.notify();
+                    }
+                });
+            });
+        }
+    }
+
     /// Ctrl+S / the form header's 保存: stage every field's live text first (the focused field's
     /// change callback is dispatched on the wrapper's next render, so the grid may not have seen
     /// the last keystroke yet), then save through the grid's normal commit path.
@@ -995,6 +1255,26 @@ impl InfoPane {
         cx.notify();
     }
 
+    /// Record a multi-line editor's dragged height, both on the live form and in the per-field
+    /// map that survives a switch to another row (the form state is rebuilt per row).
+    fn set_form_field_height(&mut self, col: usize, height: f32) {
+        let Some(form) = self.form.as_ref() else {
+            return;
+        };
+        let key = form
+            .columns
+            .get(col)
+            .map(|name| (form.grid_id, name.clone()));
+        if let Some(form) = self.form.as_mut()
+            && let Some(slot) = form.heights.get_mut(col)
+        {
+            *slot = height;
+        }
+        if let Some(key) = key {
+            self.form_heights.insert(key, height);
+        }
+    }
+
     /// Begin dragging a multi-line field's bottom grip.
     fn start_form_resize(&mut self, col: usize, y: f32, cx: &mut Context<'_, Self>) {
         let Some(height) = self
@@ -1030,11 +1310,7 @@ impl InfoPane {
         let col = resize.col;
         let delta = f32::from(event.position.y) - resize.start_y + resize.extra;
         let height = (resize.start_height + delta).clamp(FORM_INPUT_HEIGHT, 600.0);
-        if let Some(form) = self.form.as_mut()
-            && let Some(slot) = form.heights.get_mut(col)
-        {
-            *slot = height;
-        }
+        self.set_form_field_height(col, height);
         // Only the downward edge needs help: the grip sits below the editor, so growing down is
         // the direction that runs out of pointer travel at the bottom of the window.
         let viewport = self.form_scroll.bounds();
@@ -1066,11 +1342,7 @@ impl InfoPane {
         let height = (resize.start_height + (f32::from(pointer.y) - resize.start_y) + resize.extra)
             .clamp(FORM_INPUT_HEIGHT, 600.0);
         let reached_max = height >= 600.0;
-        if let Some(form) = self.form.as_mut()
-            && let Some(slot) = form.heights.get_mut(col)
-        {
-            *slot = height;
-        }
+        self.set_form_field_height(col, height);
         // Scroll by the same distance the editor grew. The content grows with the field, so the
         // list's new maximum covers it; the grip therefore stays exactly under the pointer.
         let offset = self.form_scroll.offset();
@@ -1108,12 +1380,14 @@ impl InfoPane {
         let text = editor.read(cx).current_text(cx).unwrap_or_default();
         if text.trim().is_empty() {
             // Nothing to format yet; just let the switch move so the field does not report an
-            // invalid JSON error before the user has typed anything.
+            // invalid JSON error before the user has typed anything. The line-number gutter
+            // follows the switch even here.
             if let Some(form) = self.form.as_mut()
                 && let Some(slot) = form.json_formatted.get_mut(col)
             {
                 *slot = formatted;
             }
+            editor.update(cx, |editor, cx| editor.set_line_numbers(formatted, cx));
             cx.notify();
             return;
         }
@@ -2355,122 +2629,152 @@ fn build_form_inputs(
     theme: Theme,
     fields: &[FormField],
     grid: &Entity<GridView>,
-    row: usize,
+    row: &Rc<std::cell::Cell<usize>>,
     cx: &mut Context<'_, InfoPane>,
 ) -> Vec<FormInput> {
     fields
         .iter()
         .enumerate()
-        .map(|(col, field)| {
-            let value = field.value.clone();
-            let original = field.original.clone();
-            let null = field.null;
-            let placeholder: SharedString = if null { "NULL".into() } else { "".into() };
-            let changed = grid.downgrade();
-            let committed = changed.clone();
-            let cancelled = changed.clone();
-            if form_field_is_multiline(field) {
-                // The field's own entity, so Escape can put its text back before dropping the
-                // staged edit (the pane skips a focused field when it mirrors the model).
-                let input_slot: Rc<std::cell::RefCell<Option<WeakEntity<ui::TextArea>>>> =
-                    Rc::new(std::cell::RefCell::new(None));
-                let cancel_slot = input_slot.clone();
-                let input = cx.new(|cx| {
-                    ui::TextArea::new(
-                        theme,
-                        value.clone(),
-                        ui::TextAreaOptions {
-                            json: form_field_is_json(field),
-                            line_numbers: form_field_is_pretty(field),
-                            placeholder: placeholder.clone(),
-                            text_size: 12.0,
-                        },
-                        cx,
-                    )
-                    .on_change(Rc::new(move |text, _window, cx| {
-                        let _ = changed.clone().update(cx, |grid, cx| {
-                            grid.stage_form_edit(row, col, text, false, cx)
-                        });
-                    }))
-                    .on_blur(Rc::new(move |_window, cx| {
-                        let _ = committed
-                            .clone()
-                            .update(cx, |grid, cx| grid.form_field_committed(cx));
-                    }))
-                    .on_cancel(Rc::new(move |_window, cx| {
-                        let Some(input) = cancel_slot.borrow().as_ref().cloned() else {
-                            return;
-                        };
-                        let grid = cancelled.clone();
-                        let fallback = original.clone();
-                        cx.defer(move |cx| {
-                            let value = grid
-                                .update(cx, |grid, _cx| grid.form_original_text(row, col))
-                                .unwrap_or(fallback);
-                            let _ = input.update(cx, |input, cx| input.set_text(value, cx));
-                            let _ = grid.update(cx, |grid, cx| grid.cancel_form_edit(row, col, cx));
-                        });
-                    }))
-                });
-                *input_slot.borrow_mut() = Some(input.downgrade());
-                FormInput::Multi(input)
-            } else {
-                let submitted = changed.clone();
-                // The field's own entity, so Escape can put its text back before dropping the
-                // staged edit (the pane skips a focused field when it mirrors the model).
-                let input_slot: Rc<std::cell::RefCell<Option<WeakEntity<TextInput>>>> =
-                    Rc::new(std::cell::RefCell::new(None));
-                let cancel_slot = input_slot.clone();
-                let input = cx.new(|cx| {
-                    TextInput::new(
-                        theme,
-                        value.clone(),
-                        TextInputOptions {
-                            text_size: Some(12.0),
-                            placeholder: placeholder.clone(),
-                            ..Default::default()
-                        },
-                        cx,
-                    )
-                    .on_change(Rc::new(move |text, _window, cx| {
-                        let _ = changed.clone().update(cx, |grid, cx| {
-                            grid.stage_form_edit(row, col, text, false, cx)
-                        });
-                    }))
-                    .on_submit(Rc::new(move |_window, cx| {
-                        let _ = submitted
-                            .clone()
-                            .update(cx, |grid, cx| grid.submit_form(cx));
-                    }))
-                    .on_blur(Rc::new(move |_window, cx| {
-                        let _ = committed
-                            .clone()
-                            .update(cx, |grid, cx| grid.form_field_committed(cx));
-                    }))
-                    .on_cancel(Rc::new(move |_window, cx| {
-                        let Some(input) = cancel_slot.borrow().as_ref().cloned() else {
-                            return;
-                        };
-                        let grid = cancelled.clone();
-                        let fallback = original.clone();
-                        // Escape arrives through this field's own `handle_key_down`, so rewriting
-                        // the field must wait until that update has ended; doing it inline would
-                        // re-enter the entity. The deferred rewrite also clears the change callback
-                        // still queued for the keystroke being undone.
-                        cx.defer(move |cx| {
-                            let value = grid
-                                .update(cx, |grid, _cx| grid.form_original_text(row, col))
-                                .unwrap_or(fallback);
-                            let _ = input.update(cx, |input, cx| input.set_text(value, cx));
-                            let _ = grid.update(cx, |grid, cx| grid.cancel_form_edit(row, col, cx));
-                        });
-                    }))
-                });
-                *input_slot.borrow_mut() = Some(input.downgrade());
-                FormInput::Single(input)
-            }
-        })
+        .map(|(col, field)| build_form_input(col, field, grid, row, theme, cx))
         .collect()
+}
+
+/// Build the editor of one field. `row` is shared with its callbacks, so switching rows keeps the
+/// same editor entities (undo history, caret, field height) while every edit still lands on the
+/// row the form is currently showing.
+fn build_form_input(
+    col: usize,
+    field: &FormField,
+    grid: &Entity<GridView>,
+    row: &Rc<std::cell::Cell<usize>>,
+    theme: Theme,
+    cx: &mut Context<'_, InfoPane>,
+) -> FormInput {
+    let value = field.value.clone();
+    let original = field.original.clone();
+    let null = field.null;
+    let row = row.clone();
+    let placeholder: SharedString = if null { "NULL".into() } else { "".into() };
+    let changed = grid.downgrade();
+    let committed = changed.clone();
+    let cancelled = changed.clone();
+    if field.multiline {
+        // The field's own entity, so Escape can put its text back before dropping the
+        // staged edit (the pane skips a focused field when it mirrors the model).
+        let input_slot: Rc<std::cell::RefCell<Option<WeakEntity<ui::TextArea>>>> =
+            Rc::new(std::cell::RefCell::new(None));
+        let cancel_slot = input_slot.clone();
+        let change_row = row.clone();
+        let input = cx.new(|cx| {
+            ui::TextArea::new(
+                theme,
+                value.clone(),
+                ui::TextAreaOptions {
+                    json: field.json,
+                    line_numbers: field.pretty(),
+                    placeholder: placeholder.clone(),
+                    text_size: 12.0,
+                },
+                cx,
+            )
+            .on_change(Rc::new(move |text, _window, cx| {
+                let _ = changed.clone().update(cx, |grid, cx| {
+                    grid.stage_form_edit(change_row.get(), col, text, false, cx)
+                });
+            }))
+            .on_blur(Rc::new(move |_window, cx| {
+                let _ = committed
+                    .clone()
+                    .update(cx, |grid, cx| grid.form_field_committed(cx));
+            }))
+            .on_cancel(Rc::new(move |_window, cx| {
+                let Some(input) = cancel_slot.borrow().as_ref().cloned() else {
+                    return;
+                };
+                let grid = cancelled.clone();
+                let fallback = original.clone();
+                // The Escape applies to the row the field showed when the key was pressed, even
+                // if the deferred rewrite runs after a row switch. The editor text is only
+                // rewritten while that row is still shown; on a later row it belongs to
+                // another value.
+                let cancel_row = row.get();
+                let row_cell = row.clone();
+                cx.defer(move |cx| {
+                    let value = grid
+                        .update(cx, |grid, _cx| grid.form_original_text(cancel_row, col))
+                        .unwrap_or(fallback);
+                    if row_cell.get() == cancel_row {
+                        let _ = input.update(cx, |input, cx| input.set_text(value, cx));
+                    }
+                    let _ = grid.update(cx, |grid, cx| grid.cancel_form_edit(cancel_row, col, cx));
+                });
+            }))
+        });
+        *input_slot.borrow_mut() = Some(input.downgrade());
+        FormInput::Multi(input)
+    } else {
+        let submitted = changed.clone();
+        // The field's own entity, so Escape can put its text back before dropping the
+        // staged edit (the pane skips a focused field when it mirrors the model).
+        let input_slot: Rc<std::cell::RefCell<Option<WeakEntity<TextInput>>>> =
+            Rc::new(std::cell::RefCell::new(None));
+        let cancel_slot = input_slot.clone();
+        let change_row = row.clone();
+        let input = cx.new(|cx| {
+            TextInput::new(
+                theme,
+                value.clone(),
+                TextInputOptions {
+                    text_size: Some(12.0),
+                    placeholder: placeholder.clone(),
+                    ..Default::default()
+                },
+                cx,
+            )
+            .on_change(Rc::new(move |text, _window, cx| {
+                let _ = changed.clone().update(cx, |grid, cx| {
+                    grid.stage_form_edit(change_row.get(), col, text, false, cx)
+                });
+            }))
+            .on_submit(Rc::new(move |_window, cx| {
+                let _ = submitted
+                    .clone()
+                    .update(cx, |grid, cx| grid.submit_form(cx));
+            }))
+            .on_blur(Rc::new(move |_window, cx| {
+                let _ = committed
+                    .clone()
+                    .update(cx, |grid, cx| grid.form_field_committed(cx));
+            }))
+            .on_cancel(Rc::new(move |_window, cx| {
+                let Some(input) = cancel_slot.borrow().as_ref().cloned() else {
+                    return;
+                };
+                let grid = cancelled.clone();
+                let fallback = original.clone();
+                // Escape arrives through this field's own `handle_key_down`, so rewriting
+                // the field must wait until that update has ended; doing it inline would
+                // re-enter the entity. The deferred rewrite also clears the change callback
+                // still queued for the keystroke being undone. It applies to the row the field
+                // showed when Escape was pressed, even after a row switch. The editor text is
+                // only rewritten while that row is still shown; on a later row it belongs to
+                // another value.
+                let cancel_row = row.get();
+                let row_cell = row.clone();
+                cx.defer(move |cx| {
+                    let value = grid
+                        .update(cx, |grid, _cx| grid.form_original_text(cancel_row, col))
+                        .unwrap_or(fallback);
+                    if row_cell.get() == cancel_row {
+                        let _ = input.update(cx, |input, cx| input.set_text(value, cx));
+                    }
+                    let _ = grid.update(cx, |grid, cx| grid.cancel_form_edit(cancel_row, col, cx));
+                });
+            }))
+        });
+        *input_slot.borrow_mut() = Some(input.downgrade());
+        FormInput::Single(input)
+    }
 }
 
 /// The row form's shared layout inputs: the palette, the table it edits and the width the header
@@ -2496,7 +2800,6 @@ struct FormStyle<'a> {
 enum FormBody<'a> {
     /// One editor per column.
     Fields {
-        fields: &'a [FormField],
         form: &'a FormState,
         picker: Option<&'a FormPicker>,
     },
@@ -2636,14 +2939,33 @@ fn render_row_form(
                 );
             }
             chips
+        })
+        .child({
+            // Close the form, exactly like the grid footer's 表单 toggle. The click runs inside
+            // this pane's own update, so the `AppView` change is deferred — `toggle_form` clears
+            // this pane's picker, which would borrow it a second time. Pending edits stay staged
+            // in the grid, as they do when the footer button closes the form.
+            let close_pane = pane.clone();
+            ui::icon_button(
+                "info-form-close",
+                "icons/cross.svg",
+                theme.text_muted,
+                28.0,
+                26.0,
+                false,
+                theme,
+                move |_event, _window, cx| {
+                    let close_pane = close_pane.clone();
+                    cx.defer(move |cx| {
+                        let _ = close_pane.update(cx, |pane, cx| pane.close_form(cx));
+                    });
+                },
+            )
+            .tooltip(ui::text_tooltip(t!("info.form.close").to_string()))
         });
 
     let content: AnyElement = match body {
-        FormBody::Fields {
-            fields,
-            form,
-            picker,
-        } => {
+        FormBody::Fields { form, picker } => {
             // Each field block is a direct child of the scrolling list, so the pane can reveal one
             // by index (`ScrollHandle::scroll_to_item`) when a grid click focuses it.
             let mut list = div()
@@ -2655,7 +2977,7 @@ fn render_row_form(
                 .w_full()
                 .overflow_y_scroll()
                 .track_scroll(style.scroll);
-            for (index, field) in fields.iter().enumerate() {
+            for (index, field) in form.fields.iter().enumerate() {
                 list = list.child(render_form_field(
                     style,
                     index,
@@ -2880,7 +3202,7 @@ fn render_form_field(
             let temporal = is_temporal_type(&field.data_type);
             let has_time = temporal_has_time(&field.data_type);
             let multiline = matches!(input, FormInput::Multi(_));
-            let json = form_field_is_json(field);
+            let json = field.json;
             let editor_height = if multiline { height } else { FORM_INPUT_HEIGHT };
             let mut editor = div().flex_1().min_w(px(0.0)).h(px(editor_height));
             if json {
@@ -2919,7 +3241,7 @@ fn render_form_field(
                 value_row = value_row.child(form_picker_toggle(
                     theme,
                     index,
-                    field.value.clone(),
+                    input.clone(),
                     has_time,
                     picker.is_some(),
                     pane,
@@ -3020,7 +3342,7 @@ fn form_json_code_header(
 fn form_picker_toggle(
     theme: Theme,
     col: usize,
-    value: String,
+    input: FormInput,
     has_time: bool,
     open: bool,
     pane: &WeakEntity<InfoPane>,
@@ -3048,7 +3370,9 @@ fn form_picker_toggle(
         .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
         .child("…")
         .on_click(move |_event, window, cx| {
-            let text = value.clone();
+            // Read the editor's live text: the cached field value may lag the last keystroke
+            // (typing does not re-render the pane), and the picker must start from what is shown.
+            let text = input.current_text(cx).unwrap_or_default();
             let _ = weak.update(cx, |pane, cx| {
                 pane.toggle_form_picker(col, text, has_time, window, cx);
             });
@@ -3286,36 +3610,34 @@ mod tests {
     use super::*;
 
     fn field(data_type: &str, value: &str) -> FormField {
-        FormField {
-            name: "value".to_string(),
-            data_type: data_type.to_string(),
-            comment: String::new(),
-            value: value.to_string(),
-            original: value.to_string(),
-            null: false,
-        }
+        FormField::new(
+            "value".to_string(),
+            data_type.to_string(),
+            String::new(),
+            value.to_string(),
+            value.to_string(),
+            false,
+        )
     }
 
     #[test]
     fn json_columns_and_json_values_get_the_json_editor() {
-        assert!(form_field_is_json(&field("json", "not checked")));
-        assert!(form_field_is_json(&field(
-            "varchar",
-            "{\"date\": \"2026-11-04\", \"week\": 45}"
-        )));
-        assert!(form_field_is_json(&field("json", "")));
-        assert!(!form_field_is_json(&field("varchar", "hello")));
+        assert!(field("json", "not checked").json);
+        assert!(field("varchar", "{\"date\": \"2026-11-04\", \"week\": 45}").json);
+        assert!(field("json", "").json);
+        assert!(!field("varchar", "hello").json);
         // A JSON column that holds a scalar is an ordinary value, not a code block.
-        assert!(!form_field_is_json(&field("json", "3312312")));
-        assert!(!form_field_is_json(&field("json", "\"a string\"")));
-        assert!(!form_field_is_json(&field("json", "null")));
+        assert!(!field("json", "3312312").json);
+        assert!(!field("json", "\"a string\"").json);
+        assert!(!field("json", "null").json);
     }
 
     #[test]
     fn long_text_gets_the_multi_line_editor_and_short_values_do_not() {
-        assert!(form_field_is_multiline(&field("varchar", &"x".repeat(81))));
-        assert!(form_field_is_multiline(&field("varchar", "a\nb")));
-        assert!(form_field_is_multiline(&field("longtext", "")));
-        assert!(!form_field_is_multiline(&field("varchar", "short")));
+        assert!(field("varchar", &"x".repeat(81)).multiline);
+        assert!(!field("varchar", &"x".repeat(80)).multiline);
+        assert!(field("varchar", "a\nb").multiline);
+        assert!(field("longtext", "").multiline);
+        assert!(!field("varchar", "short").multiline);
     }
 }

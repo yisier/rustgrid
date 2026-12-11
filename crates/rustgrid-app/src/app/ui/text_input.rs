@@ -172,6 +172,13 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Take an edit the inner input accepted but this wrapper has not flushed to its host yet.
+    /// The row form uses it to stage the last keystroke on the row it was typed on before the
+    /// form starts showing another row.
+    pub(crate) fn take_pending_change(&mut self) -> Option<String> {
+        self.pending_change.take()
+    }
+
     /// The text currently shown in the field, including an edit the wrapper has not flushed back
     /// to its host yet. Hosts that read their model in the same gesture as another control (the
     /// grid filter's 应用) use this so the visible text is always what gets applied.

@@ -1214,13 +1214,22 @@ shadcn chrome described above. Implemented today:
     form's `RowForm` context) saves too, and Escape restores the page's value for that field.
     A long text value (over 80 characters, containing a newline, or a `text`/`blob`-like column) and
     every multi-line JSON value use the multi-line `ui::TextArea` (`EditorState`; JSON points it at
-    the `json` grammar) with a three-row default height and a bottom drag handle that resizes it.
+    the `json` grammar) with a three-row default height and a bottom drag handle that resizes it;
+    a dragged height is remembered per grid and field name, so switching rows keeps it. The field
+    values/flags are cached in the form state and refreshed only when the grid notifies (an edit,
+    undo or reload), so repainting the pane for a scroll step renders without re-parsing every
+    JSON/long-text value. Switching rows reuses the editor widgets (only a field whose value
+    changed between single-line and multi-line/JSON is rebuilt), so walking the grid's selection
+    with the wheel does not recreate every input; each field's callbacks stage into the row the
+    form currently shows, and an un-flushed keystroke is staged on the row it was typed on before
+    the switch.
     A JSON value renders as a code block: a header strip carries the `json` label on the left and a
     `格式化` switch on the right (on = pretty-print, off = compact; both stage the rewritten text),
     and the editor underneath shows line numbers and syntax colours. JSON/JSONB columns holding a
-    scalar value (`123`, `"text"`, `true`, `null`) keep the ordinary single-line editor. The header (table name + ✓ / ✕) stays fixed above the field list, which is the only part that
+    scalar value (`123`, `"text"`, `true`, `null`) keep the ordinary single-line editor. The header (table name + ✓ / ✕ + the close button) stays fixed above the field list, which is the only part that
     scrolls; the buttons are muted grey while the grid has nothing staged and take their save /
-    rollback colours once it does. A `NULL` cell shows an empty field
+    rollback colours once it does, and the header's ✕ at the far right closes the form exactly
+    like the grid footer's 表单 toggle. A `NULL` cell shows an empty field
     with a `NULL` placeholder. A temporal field (`date` / `datetime` / `timestamp`, the same types
     the grid's cell picker accepts) carries the grid picker's "…" button; it opens an inline
     `compact_calendar` + `TimeField` panel under the
