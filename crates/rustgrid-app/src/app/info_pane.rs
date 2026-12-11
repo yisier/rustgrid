@@ -1249,7 +1249,25 @@ impl InfoPane {
         let Some(grid) = form.grid.upgrade() else {
             return;
         };
-        grid.update(cx, |grid, cx| grid.cancel_edits(cx));
+        let row = form.row;
+        // Keep the caret's column, so the discard does not also move the grid's selection.
+        let col = grid
+            .read(cx)
+            .state
+            .selection
+            .as_ref()
+            .map(|selection| selection.active_cursor().1)
+            .unwrap_or(0);
+        grid.update(cx, |grid, cx| {
+            grid.cancel_edits(cx);
+            // `cancel_edits` clears the selection to leave editing mode, but the row form reads
+            // "no selected row" as "nothing left to edit" and would close itself. Discarding the
+            // staged changes must leave the form showing the same record, so select that row
+            // again (the pending inserts are gone, so the display row is the page row).
+            let col = col.min(grid.state.visible_columns.saturating_sub(1));
+            grid.state.selection = Some(CellSelection::single((row, col), (row, col)));
+            cx.notify();
+        });
         self.form = None;
         self.form_picker = None;
         cx.notify();
