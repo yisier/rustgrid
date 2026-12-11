@@ -880,7 +880,11 @@ shadcn chrome described above. Implemented today:
    the content pane's tab bar (the bar itself stays neutral so tabs never blend into it; the
    active tab is markedly stronger and bold so it stands out, and the pinned 对象 tab keeps the
    colour while it is the active tab, so the environment stays visible on 用户/查询/备份 too), so
-   production stands out. Tab titles ellipsize and show their full text on hover. A tab sizes to
+   production stands out. Every database row's right-click menu also offers 设置备注: a local
+   remark/alias stored in `settings.json` by profile id and database name (never on the server),
+   painted muted as `(remark)` after the database name in the tree, matched by the tree search,
+   and cleared by submitting an empty field; dropping the database or its connection removes the
+   entry. Tab titles ellipsize and show their full text on hover. A tab sizes to
    its title (up to 260px — the titles carry the object, database and connection), shrinking with
    the others down to 120px when more open; past that the strip scrolls with ◀ / ▶ arrows (or the
    wheel) instead of clipping and the active tab is scrolled into view. Tabs reorder by dragging
@@ -1216,7 +1220,8 @@ shadcn chrome described above. Implemented today:
     and a table matches its bare name, its schema-qualified `schema.table` and its
     fully-qualified `database.schema.table` (`database.table` on engines whose tree has no schema
     level), so `ORDER.ORDER_INFO` (or `sales.ORDER.ORDER_INFO`) finds the table without expanding
-    the ORDER schema first. A schema matches its name or `database.schema`. The filter only sees
+    the ORDER schema first. A schema matches its name or `database.schema`; a database also matches
+    the local 设置备注 remark text beside its name. The filter only sees
     objects that are already loaded: opening a database loads all its schemas' tables, which is
     what makes the qualified search work, while a database that was never opened is matched by its
     name only and the search never issues a catalog query of its own. A bare name search stops at
