@@ -18,7 +18,8 @@
 | 复制 / 粘贴 | `Ctrl+C` / `Ctrl+V` |
 | 撤销 / 重做（编辑器或表单） | `Ctrl+Z` / `Ctrl+Y`（macOS 为 `Cmd+Shift+Z`） |
 | 调整编辑器字体 | `Ctrl` + 鼠标滚轮 |
-| 关闭标签页 | `Ctrl+W` |
+| 关闭标签页 | `Ctrl+W`（macOS 为 `Cmd+W`；没有打开的标签页时，`Cmd+W` 关闭最前的窗口） |
+| 退出 | macOS 为 `Cmd+Q` |
 | 下一个 / 上一个标签页 | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
 
 ## 网格与表单

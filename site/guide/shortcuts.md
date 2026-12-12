@@ -18,7 +18,8 @@ These are the built-in defaults. Every command can be searched and rebound in **
 | Copy / paste | `Ctrl+C` / `Ctrl+V` |
 | Undo / redo (editor or form) | `Ctrl+Z` / `Ctrl+Y` (`Cmd+Shift+Z` on macOS) |
 | Editor font size | `Ctrl` + mouse wheel |
-| Close tab | `Ctrl+W` |
+| Close tab | `Ctrl+W` (`Cmd+W` on macOS; with no tab open, `Cmd+W` closes the front window) |
+| Quit | `Cmd+Q` on macOS |
 | Next / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
 
 ## Grid and form
