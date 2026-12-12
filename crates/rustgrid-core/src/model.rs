@@ -1009,8 +1009,8 @@ pub fn reference_order(tables: &[(String, Vec<String>)]) -> Vec<usize> {
         }
     }
     // A cycle leaves some tables unqueued; keep their original order at the end.
-    for index in 0..count {
-        if !placed[index] {
+    for (index, &is_placed) in placed.iter().enumerate() {
+        if !is_placed {
             order.push(index);
         }
     }

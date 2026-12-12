@@ -6333,7 +6333,7 @@ mod tests {
     #[gpui_kit::test]
     fn the_sub_tab_label_and_the_grid_labels_share_one_left_edge(cx: &mut gpui::TestAppContext) {
         use gpui::prelude::*;
-        use gpui::{Bounds, IntoElement, Point, Render, Window, WindowBounds, WindowOptions, size};
+        use gpui::{IntoElement, Render, Window, size};
         use gpui_kit::TestSupportExt as _;
         use gpui_kit::test::TestWindowExt as _;
 
@@ -6431,21 +6431,8 @@ mod tests {
         }
 
         cx.update(gpui_kit::init);
-        let (handle, _) = cx.update(|cx| {
-            let probe = cx.new(|_| Probe);
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Point::default(),
-                        size: size(px(800.0), px(600.0)),
-                    })),
-                    ..Default::default()
-                },
-                cx,
-                |_, _| probe.clone(),
-            )
-            .expect("open test window")
-        });
+        let probe = cx.update(|cx| cx.new(|_| Probe));
+        let (handle, _) = crate::app::open_test_window(cx, size(px(800.0), px(600.0)), probe);
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
         })

@@ -25,7 +25,7 @@ exclude = ["vendor/sqlx-mysql", "vendor/libsqlite3-sys", "vendor/mongodb"]
 [workspace.package]
 version = "0.1.23"
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.100"
 license = "Apache-2.0"
 repository = "https://github.com/yisier/rustgrid"
 authors = ["yisier"]
@@ -106,12 +106,21 @@ directories = "6"
 sys-locale = "0.3"
 # UI engine. `gpui` aliases the engine the ~40 view files import as `use gpui::…`. Enabling
 # gpui-kit's `gpui-fast` feature makes the kit re-export `gpui-fast`, so this alias must point at
-# gpui-fast too (a mismatched pair is two GPUI cores with incompatible element types). Note that
-# gpui-kit still depends on gpui-pre unconditionally, so both engines are compiled; the alternative
-# is the upstream backend: `gpui = { package = "gpui-pre", version = "0.3.14" }` with
-# `gpui-kit = { version = "0.11", features = ["tree-sitter-sql"] }`.
-gpui = { package = "gpui-fast", version = "0.1.19" }
-gpui-kit = { version = "0.11", features = ["tree-sitter-sql", "gpui-fast"] }
+# gpui-fast too (a mismatched pair is two GPUI cores with incompatible element types). Since 0.12
+# upstream GPUI (`gpui-pre`) is a default feature, so the defaults are off here and the engine is
+# selected explicitly; the `gpui-pre` engine is not compiled (its support crates are shared
+# dependencies of gpui-fast). `component`/`assets` are default features too, and `x11` keeps Linux
+# X11 support (Wayland stays a dependency of the platform).
+# The alternative backend is `gpui = { package = "gpui-pre", version = "0.3.16" }` with
+# `gpui-kit = { version = "0.13", features = ["tree-sitter-sql"] }`.
+gpui = { package = "gpui-fast", version = "0.1.22" }
+gpui-kit = { version = "0.13", default-features = false, features = [
+    "assets",
+    "component",
+    "gpui-fast",
+    "tree-sitter-sql",
+    "x11",
+] }
 # macOS-only: the Dock icon (`rustgrid-app/src/dock_icon.rs`). Every version below is already in the
 # lock file through `gpui-fast-macos`, so this adds no new crates to the tree — which is why the
 # features are listed here rather than at the (single) use site.

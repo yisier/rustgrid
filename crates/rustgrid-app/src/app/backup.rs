@@ -3329,7 +3329,7 @@ impl AppView {
         let app_entity = cx.entity();
         let focus = self.backup_window_focus.clone();
         cx.defer(move |cx: &mut App| {
-            let Some(app) = weak.upgrade() else {
+            let Some(_app) = weak.upgrade() else {
                 return;
             };
             let bounds = Bounds::centered(None, size(px(560.0), px(600.0)), cx);
@@ -3352,20 +3352,9 @@ impl AppView {
                     root
                 },
             );
-            match opened {
-                Ok(handle) => {
-                    app.update(cx, |app, cx| {
-                        app.backup_window = Some(handle);
-                        cx.notify();
-                    });
-                }
-                Err(error) => {
-                    app.update(cx, |app, cx| {
-                        app.error_dialog = Some(error.to_string());
-                        cx.notify();
-                    });
-                }
-            }
+            store_opened_window(weak.clone(), opened, cx, |app, handle| {
+                app.backup_window = Some(handle);
+            });
         });
     }
 
@@ -5480,10 +5469,7 @@ pub(super) fn reveal_in_file_manager(path: &std::path::Path) {
 #[cfg(test)]
 mod log_selection_tests {
     use super::*;
-    use gpui::{
-        Bounds, MouseButton, Point, TestAppContext, VisualTestContext, WindowBounds, WindowOptions,
-        point, size,
-    };
+    use gpui::{MouseButton, TestAppContext, VisualTestContext, point, size};
     use gpui_kit::base::{TextSelection, TextSelectionHandle};
 
     struct LogHarness {
@@ -5513,27 +5499,15 @@ mod log_selection_tests {
     #[gpui_kit::test]
     fn log_lines_can_be_selected_and_copied(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let (window_handle, view) = cx.update(|cx| {
-            let view = cx.new(|cx| LogHarness {
+        let view = cx.update(|cx| {
+            cx.new(|cx| LogHarness {
                 handle: TextSelectionHandle::new(String::new(), cx),
                 scroll: ScrollHandle::new(),
                 focus: cx.focus_handle(),
-            });
-            let handle = gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Point::default(),
-                        size: size(px(600.), px(300.)),
-                    })),
-                    ..Default::default()
-                },
-                cx,
-                |_, _| view.clone(),
-            )
-            .expect("open test window")
-            .0;
-            (handle, view)
+            })
         });
+        let (window_handle, view) =
+            crate::app::open_test_window(cx, size(px(600.), px(300.)), view);
         let mut cx = VisualTestContext::from_window(window_handle, cx);
         cx.update(|window, cx| {
             let focus = view.read(cx).focus.clone();

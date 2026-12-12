@@ -10,6 +10,7 @@ fn main() {
         println!("cargo:rerun-if-changed=locales");
         println!("cargo:rerun-if-changed=assets/logo.rc");
         println!("cargo:rerun-if-changed=assets/logo.ico");
+        println!("cargo:rerun-if-changed=assets/RustGrid.manifest");
         println!("cargo:rerun-if-changed=build.rs");
 
         let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -22,6 +23,16 @@ fn main() {
         // windres resolves paths inside a `.rc` relative to that `.rc`'s directory, but the
         // generated script lives in OUT_DIR — so rewrite the icon reference to an absolute path.
         let logo_rc = logo_rc.replace("assets/logo.ico", &icon);
+        // The process manifest must be embedded by the host: gpui-kit enables gpui-fast's
+        // `windows-manifest-provided-by-host`, which makes the engine skip its own copy. Without
+        // it the loader resolves common controls v5, whose `comctl32.dll` lacks
+        // `TaskDialogIndirect`, so any binary that imports it (the test harness does, through
+        // `rfd`) fails to start with STATUS_ENTRYPOINT_NOT_FOUND.
+        let manifest_xml = manifest
+            .join("assets/RustGrid.manifest")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let logo_rc = format!("1 24 \"{manifest_xml}\"\n{logo_rc}");
 
         let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
         let mut parts: Vec<u32> = version
@@ -62,6 +73,8 @@ END
 
         let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("RustGrid.rc");
         std::fs::write(&out, script).expect("failed to write the generated resource script");
-        let _ = embed_resource::compile(&out, embed_resource::NONE).manifest_optional();
+        embed_resource::compile(&out, embed_resource::NONE)
+            .manifest_required()
+            .expect("embed the Windows resources");
     }
 }

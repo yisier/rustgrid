@@ -3293,6 +3293,56 @@ fn shortcut_label(shortcut: &str, os: OperatingSystem) -> String {
         .map_or_else(|_| shortcut.to_string(), |key| Kbd::format(&key))
 }
 
+/// Await an asynchronous `open_window` request, then record the window handle or report the error.
+///
+/// `App::open_window` returns a `Task`: dropping it cancels the request, so every opener hands it
+/// here instead of dropping it. The store closure runs on the main thread once the window exists;
+/// the error path fills the shared error dialog, exactly as the synchronous `match` did.
+pub(super) fn store_opened_window<V: 'static>(
+    app: WeakEntity<AppView>,
+    opened: gpui::Task<anyhow::Result<WindowHandle<V>>>,
+    cx: &mut App,
+    store: impl FnOnce(&mut AppView, WindowHandle<V>) + 'static,
+) {
+    cx.spawn(async move |cx| {
+        let opened = opened.await;
+        let _ = cx.update(|cx| {
+            app.update(cx, |app, cx| match opened {
+                Ok(handle) => {
+                    store(app, handle);
+                    cx.notify();
+                }
+                Err(error) => {
+                    app.error_dialog = Some(error.to_string());
+                    cx.notify();
+                }
+            })
+        });
+    })
+    .detach();
+}
+
+/// Opens a test window synchronously with gpui-kit's `Root` as the window view.
+///
+/// `gpui_kit::open_window` now returns a task; driving it through the test scheduler's `block_on`
+/// parks while the window-open work still needs the dispatcher, which deadlocks. The test harness
+/// has a synchronous opener, and the kit `Root` (which carries dialogs and the text-selection
+/// layer) is what it is given.
+#[cfg(test)]
+pub(crate) fn open_test_window<V: Render>(
+    cx: &mut gpui::TestAppContext,
+    window_size: gpui::Size<gpui::Pixels>,
+    view: Entity<V>,
+) -> (gpui::AnyWindowHandle, Entity<V>) {
+    use std::ops::Deref as _;
+
+    let root_view = view.clone();
+    let handle = cx.open_window(window_size, move |window, cx| {
+        gpui_kit::component::Root::new(root_view, window, cx)
+    });
+    (*handle.deref(), view)
+}
+
 impl AppView {
     /// The first keystroke bound to keymap command `id`, formatted for display (a toolbar
     /// tooltip), or `None` when the command is unbound.

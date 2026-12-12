@@ -844,7 +844,7 @@ impl TreePane {
         {
             let leaf = id.clone();
             cx.defer(move |cx| {
-                let _ = app.update(cx, |app, cx| {
+                app.update(cx, |app, cx| {
                     app.sync_list_selection_for_tree_leaf(&leaf, cx);
                 });
             });

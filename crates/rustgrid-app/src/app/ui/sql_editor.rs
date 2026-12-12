@@ -749,10 +749,7 @@ mod tests {
         assert_eq!(word_bounds(text, 6), Some((0, 6)));
     }
 
-    use gpui::{
-        Bounds, Modifiers, MouseButton, Point, TestAppContext, VisualTestContext, WindowBounds,
-        WindowOptions, point, size,
-    };
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, size};
     use gpui_kit::test::TestWindowExt as _;
 
     /// The query page's shape: a fixed toolbar strip, the editor filling the rest, and — once a
@@ -815,7 +812,7 @@ mod tests {
     fn readonly_preview_selects_and_copies(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let sql = "CREATE TABLE `db`.`t` (\n  id bigint NOT NULL\n);";
-        let (handle, harness) = cx.update(|cx| {
+        let harness = cx.update(|cx| {
             let harness = cx.new(|cx| PreviewHarness {
                 editor: cx.new(|cx| {
                     SqlEditor::new(cx).options(SqlEditorOptions {
@@ -832,20 +829,10 @@ mod tests {
                     .editor
                     .update(cx, |editor, cx| editor.set_text(sql, cx));
             });
-            let (handle, _) = gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Point::default(),
-                        size: size(px(800.0), px(600.0)),
-                    })),
-                    ..Default::default()
-                },
-                cx,
-                |_, _| harness.clone(),
-            )
-            .expect("open test window");
-            (handle, harness)
+            harness
         });
+        let (handle, harness) =
+            crate::app::open_test_window(cx, size(px(800.0), px(600.0)), harness);
 
         let mut cx = VisualTestContext::from_window(handle, cx);
         cx.update(|window, cx| {
@@ -887,25 +874,14 @@ mod tests {
     #[gpui_kit::test]
     fn editor_fills_its_slot_and_shrinks_when_the_result_panel_opens(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let (handle, harness) = cx.update(|cx| {
-            let harness = cx.new(|cx| QueryPageHarness {
+        let harness = cx.update(|cx| {
+            cx.new(|cx| QueryPageHarness {
                 editor: cx.new(SqlEditor::new),
                 result_panel: false,
-            });
-            let (handle, _) = gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Point::default(),
-                        size: size(px(800.0), px(600.0)),
-                    })),
-                    ..Default::default()
-                },
-                cx,
-                |_, _| harness.clone(),
-            )
-            .expect("open test window");
-            (handle, harness)
+            })
         });
+        let (handle, harness) =
+            crate::app::open_test_window(cx, size(px(800.0), px(600.0)), harness);
 
         // A long document, so a content-sized surface would overflow the slot many times over.
         let sql = "SELECT *\nFROM some_table\n".repeat(40);
@@ -985,7 +961,7 @@ mod tests {
             "UPDATE `t` SET `a` = 1;\n",
         )
         .repeat(30);
-        let handle = cx.update(|cx| {
+        let harness = cx.update(|cx| {
             let harness = cx.new(|cx| OverlayHarness {
                 editor: cx.new(|cx| {
                     SqlEditor::new(cx).options(SqlEditorOptions {
@@ -1002,20 +978,9 @@ mod tests {
                     .editor
                     .update(cx, |editor, cx| editor.set_text(sql.clone(), cx));
             });
-            let (handle, _) = gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Point::default(),
-                        size: size(px(954.0), px(724.0)),
-                    })),
-                    ..Default::default()
-                },
-                cx,
-                |_, _| harness.clone(),
-            )
-            .expect("open test window");
-            handle
+            harness
         });
+        let (handle, _) = crate::app::open_test_window(cx, size(px(954.0), px(724.0)), harness);
 
         // The script area must be a `flex_col` host: in a row it only grows horizontally, the
         // editor keeps its content height (~two lines) and the rest of the script is clipped.

@@ -1,20 +1,25 @@
 /*
  * fxc-shim: a minimal drop-in replacement for the Windows SDK `fxc.exe` that
- * gpui 0.2's release build script invokes to compile its HLSL shaders.
+ * gpui's build scripts invoke to compile their HLSL shaders.
  *
  * The machine this project is developed on has no Windows SDK, hence no
- * fxc.exe, so `cargo build --release` panics in gpui's build.rs. This shim
- * speaks the subset of the fxc CLI that build.rs uses
- * (`/T <target> /E <entry> /Fh <out.h> /Vn <var> /O3 <shader.hlsl>`) and
- * compiles the shader through the system `d3dcompiler_47.dll`
- * (`D3DCompileFromFile` with `D3D_COMPILE_STANDARD_FILE_INCLUDE`), writing a
- * `const BYTE <var>[] = { ... };` header in the same shape fxc produces.
+ * fxc.exe, so `cargo build` panics in gpui's build.rs. This shim speaks the
+ * subset of the fxc CLI those build scripts use:
+ *
+ *   /T <target> /E <entry> /Fh <out.h> /Vn <var> <shader.hlsl>   (gpui-pre-windows)
+ *   /T <target> /E <entry> /Fo <out.cso> <shader.hlsl>           (gpui-fast-d3d11)
+ *
+ * and compiles the shader through the system `d3dcompiler_47.dll`
+ * (`D3DCompileFromFile` with `D3D_COMPILE_STANDARD_FILE_INCLUDE`), writing
+ * either the raw bytecode (`/Fo`) or a `const BYTE <var>[] = { ... };` header
+ * (`/Fh`, the shape fxc produces). `/Od`, `/Zi` and `/O3` are accepted and
+ * ignored: the shim always compiles at the compiler's default optimization.
  *
  * Build (MinGW-w64 gcc, on PATH):
  *   gcc -O2 -o fxc.exe tools/fxc-shim/fxc.c -lkernel32
  *
- * Then point gpui at it before a release build:
- *   GPUI_FXC_PATH=<abs path to fxc.exe> cargo build --release -p rustgrid-app
+ * Then point gpui at it before a build:
+ *   GPUI_FXC_PATH=<abs path to fxc.exe> cargo build -p RustGrid
  */
 
 #include <windows.h>
@@ -41,19 +46,20 @@ static void to_wide(const char *src, wchar_t *dst, size_t n) {
 }
 
 int main(int argc, char **argv) {
-    const char *target = NULL, *entry = NULL, *outh = NULL;
+    const char *target = NULL, *entry = NULL, *outh = NULL, *outb = NULL;
     const char *varname = "ShaderBytes", *src = NULL;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "/T") == 0 && i + 1 < argc) target = argv[++i];
         else if (strcmp(argv[i], "/E") == 0 && i + 1 < argc) entry = argv[++i];
         else if (strcmp(argv[i], "/Fh") == 0 && i + 1 < argc) outh = argv[++i];
+        else if (strcmp(argv[i], "/Fo") == 0 && i + 1 < argc) outb = argv[++i];
         else if (strcmp(argv[i], "/Vn") == 0 && i + 1 < argc) varname = argv[++i];
-        else if (argv[i][0] == '/') { /* ignore /O3 and other flags */ }
+        else if (argv[i][0] == '/') { /* ignore /nologo, /O3, /Od, /Zi and other flags */ }
         else src = argv[i];
     }
 
-    if (!target || !entry || !outh || !src) {
+    if (!target || !entry || (!outh && !outb) || !src) {
         fprintf(stderr, "fxc-shim: missing arguments\n");
         return 2;
     }
@@ -87,22 +93,39 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    FILE *f = fopen(outh, "wb");
-    if (!f) {
-        fprintf(stderr, "fxc-shim: cannot open %s\n", outh);
-        return 5;
-    }
-
     const unsigned char *bytes =
         (const unsigned char *)code->lpVtbl->GetBufferPointer(code);
     SIZE_T size = code->lpVtbl->GetBufferSize(code);
 
-    fprintf(f, "const BYTE %s[] =\n{\n", varname);
-    for (SIZE_T i = 0; i < size; i++) {
-        fprintf(f, "0x%02x,", bytes[i]);
-        if ((i & 15) == 15) fputc('\n', f);
+    if (outb) {
+        FILE *f = fopen(outb, "wb");
+        if (!f) {
+            fprintf(stderr, "fxc-shim: cannot open %s\n", outb);
+            return 5;
+        }
+        if (fwrite(bytes, 1, size, f) != size) {
+            fprintf(stderr, "fxc-shim: cannot write %s\n", outb);
+            fclose(f);
+            return 6;
+        }
+        fclose(f);
     }
-    fprintf(f, "\n};\n");
-    fclose(f);
+
+    if (outh) {
+        FILE *f = fopen(outh, "wb");
+        if (!f) {
+            fprintf(stderr, "fxc-shim: cannot open %s\n", outh);
+            return 5;
+        }
+
+        fprintf(f, "const BYTE %s[] =\n{\n", varname);
+        for (SIZE_T i = 0; i < size; i++) {
+            fprintf(f, "0x%02x,", bytes[i]);
+            if ((i & 15) == 15) fputc('\n', f);
+        }
+        fprintf(f, "\n};\n");
+        fclose(f);
+    }
+
     return 0;
 }

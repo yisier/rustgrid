@@ -396,7 +396,7 @@ impl AppView {
             dialog.log_scroll.scroll_to_bottom();
             // Batch repaints on long scripts: one per statement would re-lay out the whole log
             // hundreds of times a second. A failure always repaints immediately.
-            repaint |= index % 16 == 0;
+            repaint |= index.is_multiple_of(16);
         }
         if repaint {
             cx.notify();

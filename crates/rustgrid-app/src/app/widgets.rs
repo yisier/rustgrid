@@ -2139,6 +2139,7 @@ impl AppView {
 
     /// The 转储 SQL 文件 submenu: the dump modes, each starting a `.sql` dump of the database,
     /// the schema, or the table/view the menu was opened on.
+    #[allow(clippy::too_many_arguments)]
     fn dump_sql_submenu_item(
         &self,
         connection_index: usize,
@@ -2223,7 +2224,7 @@ impl AppView {
                 .group(id)
                 .map(|group| group.name.clone())
                 .unwrap_or_default();
-            let label = format!("{}{name}", "  ".repeat(depth as usize));
+            let label = format!("{}{name}", "  ".repeat(depth));
             items.push(PopupMenuItem::new(label).on_click(cx.listener(
                 move |this, _event, _window, cx| {
                     this.move_connection_to_group(index, id, cx);

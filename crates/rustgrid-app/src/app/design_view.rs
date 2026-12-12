@@ -1266,6 +1266,7 @@ impl TableDesignView {
             }));
         deferred(popup.child(list))
             .with_priority(100)
+            .beyond_window()
             .into_any_element()
     }
 
@@ -1436,7 +1437,10 @@ impl TableDesignView {
             .child(header)
             .child(list);
 
-        deferred(popup).with_priority(100).into_any_element()
+        deferred(popup)
+            .with_priority(100)
+            .beyond_window()
+            .into_any_element()
     }
 
     fn render_indexes(&self, cx: &mut Context<'_, Self>) -> AnyElement {
@@ -3034,7 +3038,10 @@ impl TableDesignView {
                 this.finish_type_edit(cx);
             }))
             .child(options);
-        deferred(popup).with_priority(100).into_any_element()
+        deferred(popup)
+            .with_priority(100)
+            .beyond_window()
+            .into_any_element()
     }
 
     /// The dropdown popup for an index row's kind/method cells.
@@ -3114,6 +3121,7 @@ impl TableDesignView {
             }));
         deferred(popup.child(options))
             .with_priority(100)
+            .beyond_window()
             .into_any_element()
     }
 
@@ -3459,7 +3467,10 @@ impl TableDesignView {
             );
         panel = panel.child(footer);
 
-        deferred(panel).with_priority(100).into_any_element()
+        deferred(panel)
+            .with_priority(100)
+            .beyond_window()
+            .into_any_element()
     }
 
     /// The "choose fields" popup for one unique key.
@@ -3528,6 +3539,7 @@ impl TableDesignView {
             }));
         deferred(popup.child(list))
             .with_priority(100)
+            .beyond_window()
             .into_any_element()
     }
 
@@ -3584,6 +3596,7 @@ impl TableDesignView {
             }));
         deferred(popup.child(options))
             .with_priority(100)
+            .beyond_window()
             .into_any_element()
     }
 
@@ -3698,6 +3711,7 @@ impl TableDesignView {
             }));
         deferred(popup.child(list))
             .with_priority(100)
+            .beyond_window()
             .into_any_element()
     }
 

@@ -480,7 +480,7 @@ impl AppView {
         let focus = self.options_focus.clone();
         let title = t!("options.title").to_string();
         cx.defer(move |cx: &mut App| {
-            let Some(app) = weak.upgrade() else {
+            let Some(_app) = weak.upgrade() else {
                 return;
             };
             let bounds = Bounds::centered(None, size(px(860.0), px(620.0)), cx);
@@ -506,16 +506,9 @@ impl AppView {
                     root
                 },
             );
-            match opened {
-                Ok(handle) => app.update(cx, |app, cx| {
-                    app.options_window = Some(handle);
-                    cx.notify();
-                }),
-                Err(error) => app.update(cx, |app, cx| {
-                    app.error_dialog = Some(error.to_string());
-                    cx.notify();
-                }),
-            }
+            store_opened_window(weak.clone(), opened, cx, |app, handle| {
+                app.options_window = Some(handle);
+            });
         });
     }
 

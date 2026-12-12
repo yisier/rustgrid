@@ -1484,7 +1484,7 @@ impl AppView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Bounds, Point, TestAppContext, WindowBounds, WindowOptions, size};
+    use gpui::{TestAppContext, size};
     use gpui_kit::TestSupportExt as _;
     use gpui_kit::test::TestWindowExt as _;
 
@@ -1566,27 +1566,16 @@ mod tests {
     fn tabs_fill_the_strip_then_shrink_and_overflow(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let scroll = ScrollHandle::new();
-        let (handle, harness) = cx.update(|cx| {
-            let harness = cx.new(|_| StripHarness {
+        let harness = cx.update(|cx| {
+            cx.new(|_| StripHarness {
                 scroll: scroll.clone(),
                 count: 5,
                 width: 800.0,
                 title: LONG_TITLE,
-            });
-            let (handle, _) = gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Point::default(),
-                        size: size(px(1000.0), px(200.0)),
-                    })),
-                    ..Default::default()
-                },
-                cx,
-                |_, _| harness.clone(),
-            )
-            .expect("open test window");
-            (handle, harness)
+            })
         });
+        let (handle, harness) =
+            crate::app::open_test_window(cx, size(px(1000.0), px(200.0)), harness);
 
         // Five long-title tabs share an 800px strip: (800 - 4 gaps) / 5 = 156.8 each.
         let widths = tab_widths(handle, 5, cx);
