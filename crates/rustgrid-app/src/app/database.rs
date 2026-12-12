@@ -509,6 +509,29 @@ impl AppView {
                         if removed {
                             view.persist_profiles(cx);
                         }
+                        let remark_removed = view
+                            .connections
+                            .get(connection_index)
+                            .map(|node| node.profile.id.clone())
+                            .is_some_and(|connection_id| {
+                                let removed = view
+                                    .database_remarks
+                                    .get_mut(&connection_id)
+                                    .and_then(|remarks| remarks.remove(&close_database))
+                                    .is_some();
+                                if removed
+                                    && view
+                                        .database_remarks
+                                        .get(&connection_id)
+                                        .is_some_and(BTreeMap::is_empty)
+                                {
+                                    view.database_remarks.remove(&connection_id);
+                                }
+                                removed
+                            });
+                        if remark_removed {
+                            view.persist_settings();
+                        }
                         view.load_databases(connection_index, cx);
                     }
                     // The confirmation is already gone, so a failed drop reports through the
@@ -1210,6 +1233,91 @@ impl AppView {
         })
         .detach();
     }
+
+    /// Open the "Set Remark" dialog for a database in the connection tree.
+    pub(super) fn open_database_remark(
+        &mut self,
+        connection_index: usize,
+        database_index: usize,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(node) = self.connections.get(connection_index) else {
+            return;
+        };
+        let connection_id = node.profile.id.clone();
+        let Some(database_name) = self.database_name(connection_index, database_index) else {
+            return;
+        };
+        let initial = self
+            .database_remark(&connection_id, &database_name)
+            .unwrap_or_default()
+            .to_string();
+        let weak = cx.weak_entity();
+        self.db_remark_input = Some(make_db_remark_input(self.theme, initial.clone(), &weak, cx));
+        self.db_remark_dialog = Some(DatabaseRemarkDialog {
+            connection_id,
+            database_name,
+            remark: initial,
+        });
+        self.db_remark_focus_pending = true;
+        cx.notify();
+    }
+
+    pub(super) fn db_remark_changed(&mut self, value: &str, _cx: &mut Context<'_, Self>) {
+        if let Some(dialog) = self.db_remark_dialog.as_mut() {
+            dialog.remark = value.to_string();
+        }
+    }
+
+    pub(super) fn db_remark_cancel(&mut self, cx: &mut Context<'_, Self>) {
+        self.db_remark_dialog = None;
+        self.db_remark_input = None;
+        self.db_remark_focus_pending = false;
+        cx.notify();
+    }
+
+    pub(super) fn db_remark_submit(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(dialog) = self.db_remark_dialog.take() else {
+            return;
+        };
+        let raw = self
+            .db_remark_input
+            .as_ref()
+            .and_then(|input| input.read(cx).current_text(cx))
+            .unwrap_or(dialog.remark);
+        self.db_remark_input = None;
+        self.db_remark_focus_pending = false;
+        self.set_database_remark(&dialog.connection_id, &dialog.database_name, &raw, cx);
+        cx.notify();
+    }
+}
+
+fn make_db_remark_input(
+    theme: Theme,
+    initial: String,
+    app: &WeakEntity<AppView>,
+    cx: &mut Context<'_, AppView>,
+) -> Entity<TextInput> {
+    let change = app.clone();
+    let submit = app.clone();
+    let cancel = app.clone();
+    let options = TextInputOptions {
+        placeholder: t!("database.remark_placeholder").to_string().into(),
+        clearable: true,
+        ..Default::default()
+    };
+    cx.new(move |cx| {
+        TextInput::new(theme, initial, options, cx)
+            .on_change(Rc::new(move |text, _window, cx| {
+                let _ = change.update(cx, |app, cx| app.db_remark_changed(text, cx));
+            }))
+            .on_submit(Rc::new(move |_window, cx| {
+                let _ = submit.update(cx, |app, cx| app.db_remark_submit(cx));
+            }))
+            .on_cancel(Rc::new(move |_window, cx| {
+                let _ = cancel.update(cx, |app, cx| app.db_remark_cancel(cx));
+            }))
+    })
 }
 
 /// The i18n key for an engine-declared database-dialog tab.

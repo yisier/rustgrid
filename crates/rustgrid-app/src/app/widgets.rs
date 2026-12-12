@@ -89,7 +89,19 @@ impl AppView {
             None => div().into_any_element(),
         }
     }
+}
 
+/// The localized text of a driver error. Drivers return `Error::AuthenticationRequired` (and
+/// similar structured variants) instead of authoring a UI sentence; raw server messages pass
+/// through unchanged.
+pub(super) fn error_text(error: &Error) -> String {
+    match error {
+        Error::AuthenticationRequired => t!("error.authentication_required").to_string(),
+        _ => error.to_string(),
+    }
+}
+
+impl AppView {
     pub(super) fn dialog_button(
         &self,
         id: &'static str,
@@ -489,6 +501,14 @@ impl AppView {
                     ));
                 }
                 items = items
+                    .child(self.context_item(
+                        "db-remark",
+                        t!("database.set_remark").to_string(),
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.context_menu = None;
+                            this.open_database_remark(ci, di, cx);
+                        }),
+                    ))
                     .child(PopupMenuItem::separator())
                     .child(self.context_item(
                         "db-new-query",
@@ -2119,6 +2139,7 @@ impl AppView {
 
     /// The 转储 SQL 文件 submenu: the dump modes, each starting a `.sql` dump of the database,
     /// the schema, or the table/view the menu was opened on.
+    #[allow(clippy::too_many_arguments)]
     fn dump_sql_submenu_item(
         &self,
         connection_index: usize,
@@ -2203,7 +2224,7 @@ impl AppView {
                 .group(id)
                 .map(|group| group.name.clone())
                 .unwrap_or_default();
-            let label = format!("{}{name}", "  ".repeat(depth as usize));
+            let label = format!("{}{name}", "  ".repeat(depth));
             items.push(PopupMenuItem::new(label).on_click(cx.listener(
                 move |this, _event, _window, cx| {
                     this.move_connection_to_group(index, id, cx);

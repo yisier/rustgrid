@@ -316,7 +316,7 @@ impl AppView {
                     );
                 }
                 Err(error) => {
-                    view.error_dialog = Some(error.to_string());
+                    view.error_dialog = Some(super::widgets::error_text(&error));
                 }
             });
         })

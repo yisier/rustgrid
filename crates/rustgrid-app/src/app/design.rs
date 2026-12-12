@@ -394,6 +394,20 @@ pub(super) fn field_column_display(kind: DesignerFieldColumn, column: &ColumnDef
     }
 }
 
+/// Fill in the engine's default length when `data_type` needs one and the column's 长度 cell is
+/// empty (or `0`). MySQL/MariaDB reject a length-less `varchar`; the designer shows the 255 their
+/// drivers write, exactly as Navicat does, so the grid and the created table agree. A length the
+/// user already gave is never replaced, and a type that carries a member list has no length.
+pub(super) fn fill_default_length(designer: &TableDesignerSpec, column: &mut ColumnDef) {
+    let length = column.length.trim();
+    if !length.is_empty() && length != "0" {
+        return;
+    }
+    if let Some(default) = designer.default_length(&column.data_type) {
+        column.length = default.to_string();
+    }
+}
+
 /// ENUM/SET columns whose value list the server would reject: the list must hold at least one
 /// value, and a value cannot appear twice. Keyed by field row, like the field-name errors, so the
 /// save can stop on the first one.
@@ -3798,6 +3812,16 @@ impl TableDesignView {
             if column.auto_increment && !self.designer.auto_increment.allows(data_type) {
                 column.auto_increment = false;
             }
+            // The same goes for a server-maintained clause: MySQL's `ON UPDATE CURRENT_TIMESTAMP`
+            // only exists on `timestamp`/`datetime`, so changing the type away from them drops it
+            // instead of leaving DDL the server would reject.
+            if self
+                .designer
+                .on_update
+                .is_some_and(|rule| !rule.applies(data_type))
+            {
+                column.extra.clear();
+            }
             let is_member_list = is_member_list_type(data_type);
             if is_member_list {
                 column.decimals.clear();
@@ -3808,9 +3832,14 @@ impl TableDesignView {
                 if !was_member_list {
                     column.length.clear();
                 }
-            } else if was_member_list {
-                // Leaving ENUM/SET drops the quoted member list, which would read as a length.
-                column.length.clear();
+            } else {
+                if was_member_list {
+                    // Leaving ENUM/SET drops the quoted member list, which would read as a length.
+                    column.length.clear();
+                }
+                // MySQL's string types need a size: picking `varchar` with an empty (or `0`)
+                // 长度 cell shows the 255 the driver will write, exactly as Navicat does.
+                fill_default_length(&self.designer, column);
             }
         }
     }
@@ -3915,6 +3944,35 @@ impl TableDesignView {
             self.remember_undo();
             if let Some(column) = self.schema.columns.get_mut(index) {
                 column.zerofill = !column.zerofill;
+            }
+        }
+        self.mark_dirty(cx);
+    }
+
+    /// Toggle the selected column's server-maintained `ON UPDATE` clause (MySQL/MariaDB's
+    /// `ON UPDATE CURRENT_TIMESTAMP`). The clause is the engine's own, from the designer spec, and
+    /// it lives in `ColumnDef::extra`, which the driver reads back and writes verbatim.
+    pub(super) fn toggle_on_update(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(index) = self.selected_field else {
+            return;
+        };
+        let Some(rule) = self.designer.on_update else {
+            return;
+        };
+        let Some(column) = self.schema.columns.get(index) else {
+            return;
+        };
+        // Only a type the engine accepts may carry it, and a generated column's value is its
+        // expression — never refreshed by the server.
+        if !column.generated.trim().is_empty() || !rule.applies(&column.data_type) {
+            return;
+        }
+        self.remember_undo();
+        if let Some(column) = self.schema.columns.get_mut(index) {
+            if rule.is_set(&column.extra) {
+                column.extra.clear();
+            } else {
+                column.extra = rule.clause_for(column);
             }
         }
         self.mark_dirty(cx);
@@ -6275,7 +6333,7 @@ mod tests {
     #[gpui_kit::test]
     fn the_sub_tab_label_and_the_grid_labels_share_one_left_edge(cx: &mut gpui::TestAppContext) {
         use gpui::prelude::*;
-        use gpui::{Bounds, IntoElement, Point, Render, Window, WindowBounds, WindowOptions, size};
+        use gpui::{IntoElement, Render, Window, size};
         use gpui_kit::TestSupportExt as _;
         use gpui_kit::test::TestWindowExt as _;
 
@@ -6373,21 +6431,8 @@ mod tests {
         }
 
         cx.update(gpui_kit::init);
-        let (handle, _) = cx.update(|cx| {
-            let probe = cx.new(|_| Probe);
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Point::default(),
-                        size: size(px(800.0), px(600.0)),
-                    })),
-                    ..Default::default()
-                },
-                cx,
-                |_, _| probe.clone(),
-            )
-            .expect("open test window")
-        });
+        let probe = cx.update(|cx| cx.new(|_| Probe));
+        let (handle, _) = crate::app::open_test_window(cx, size(px(800.0), px(600.0)), probe);
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
         })
@@ -6743,6 +6788,42 @@ mod tests {
         let user_parsed = parse_member_list(user_raw);
         assert_eq!(user_parsed, vec!["first", "second", "third"]);
         assert_eq!(format_member_list(&user_parsed), "'first','second','third'");
+    }
+
+    #[test]
+    fn a_picked_string_type_takes_the_engines_default_length() {
+        let spec = TableDesignerSpec {
+            length_default: Some(rustgrid_core::ColumnLengthDefault {
+                types: &["char", "varchar"],
+                length: "255",
+            }),
+            ..TableDesignerSpec::default()
+        };
+        let mut column = ColumnDef {
+            data_type: "varchar".to_string(),
+            ..ColumnDef::default()
+        };
+        fill_default_length(&spec, &mut column);
+        assert_eq!(column.length, "255");
+        // `0` is "unset" for the designer too, while a length the user gave is never replaced.
+        column.length = "0".to_string();
+        fill_default_length(&spec, &mut column);
+        assert_eq!(column.length, "255");
+        column.length = "80".to_string();
+        fill_default_length(&spec, &mut column);
+        assert_eq!(column.length, "80");
+        // An engine that declares no default (or a type outside it) leaves the cell alone.
+        let mut numeric = ColumnDef {
+            data_type: "int".to_string(),
+            ..ColumnDef::default()
+        };
+        fill_default_length(&spec, &mut numeric);
+        assert!(numeric.length.is_empty());
+        let mut plain = column.clone();
+        plain.data_type = "varchar".to_string();
+        plain.length.clear();
+        fill_default_length(&TableDesignerSpec::default(), &mut plain);
+        assert!(plain.length.is_empty());
     }
 
     #[test]

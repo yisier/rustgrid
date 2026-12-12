@@ -1725,6 +1725,13 @@ struct SchemaDialog {
     error: Option<String>,
 }
 
+/// The "Set Remark" dialog for one database row in the connection tree.
+struct DatabaseRemarkDialog {
+    connection_id: String,
+    database_name: String,
+    remark: String,
+}
+
 /// The Tables/Views object browser for one database. Owns its own list state and renders the
 /// list body independently of `AppView`; the surrounding toolbar/search stays on `AppView`.
 struct ObjectPane {
@@ -2300,6 +2307,7 @@ enum TableOperation {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DialogKind {
     DbDialog,
+    DatabaseRemark,
     Schema,
     CreateTable,
     /// The 新建/设计集合 dialog (document-store engines).
@@ -2732,6 +2740,12 @@ pub struct AppView {
     schema_dialog: Option<SchemaDialog>,
     /// Focus the schema name field on the next frame, once its inner state exists.
     schema_focus_pending: bool,
+    /// The remark field inside the "Set Remark" dialog.
+    db_remark_input: Option<Entity<TextInput>>,
+    /// The pending "Set Remark" dialog; `None` when it is closed.
+    db_remark_dialog: Option<DatabaseRemarkDialog>,
+    /// Focus and select the remark field on the next frame, once its inner state exists.
+    db_remark_focus_pending: bool,
     db_sql_focus: FocusHandle,
     db_sql_layout: RefCell<TextLayout>,
     db_sql_text: RefCell<String>,
@@ -2880,6 +2894,10 @@ pub struct AppView {
     language: LanguageSetting,
     options_language: LanguageSetting,
     language_combo: Option<Entity<ComboBox>>,
+    /// The staged 常规 page theme, applied on 确定 like the titlebar's theme switch.
+    options_theme: ThemeSetting,
+    /// The 常规 page's theme dropdown, built on the first Options open.
+    theme_combo: Option<Entity<ComboBox>>,
     /// Where the updater checks for and downloads a new release (选项 → 关于).
     update_source: UpdateSource,
     /// The staged 关于 page 更新源, applied on 确定 like every other Options setting.
@@ -3014,6 +3032,9 @@ pub struct AppView {
     /// The per-connection environment colour, keyed by profile id (see [`ConnectionColor`]).
     /// Persisted in settings; an absent entry means no colour.
     connection_colors: BTreeMap<String, String>,
+    /// Per-database user remarks shown beside the database name in the connection tree, keyed by
+    /// profile id and then database name.
+    database_remarks: BTreeMap<String, BTreeMap<String, String>>,
     /// The group whose in-place rename editor is open, if any.
     group_rename: Option<GroupRenameEdit>,
     group_rename_focus_pending: bool,
@@ -3292,6 +3313,56 @@ use info_pane::{InfoPane, SidebarHost};
 fn shortcut_label(shortcut: &str, os: OperatingSystem) -> String {
     Keystroke::parse_with_os(shortcut, os)
         .map_or_else(|_| shortcut.to_string(), |key| Kbd::format(&key))
+}
+
+/// Await an asynchronous `open_window` request, then record the window handle or report the error.
+///
+/// `App::open_window` returns a `Task`: dropping it cancels the request, so every opener hands it
+/// here instead of dropping it. The store closure runs on the main thread once the window exists;
+/// the error path fills the shared error dialog, exactly as the synchronous `match` did.
+pub(super) fn store_opened_window<V: 'static>(
+    app: WeakEntity<AppView>,
+    opened: gpui::Task<anyhow::Result<WindowHandle<V>>>,
+    cx: &mut App,
+    store: impl FnOnce(&mut AppView, WindowHandle<V>) + 'static,
+) {
+    cx.spawn(async move |cx| {
+        let opened = opened.await;
+        let _ = cx.update(|cx| {
+            app.update(cx, |app, cx| match opened {
+                Ok(handle) => {
+                    store(app, handle);
+                    cx.notify();
+                }
+                Err(error) => {
+                    app.error_dialog = Some(error.to_string());
+                    cx.notify();
+                }
+            })
+        });
+    })
+    .detach();
+}
+
+/// Opens a test window synchronously with gpui-kit's `Root` as the window view.
+///
+/// `gpui_kit::open_window` now returns a task; driving it through the test scheduler's `block_on`
+/// parks while the window-open work still needs the dispatcher, which deadlocks. The test harness
+/// has a synchronous opener, and the kit `Root` (which carries dialogs and the text-selection
+/// layer) is what it is given.
+#[cfg(test)]
+pub(crate) fn open_test_window<V: Render>(
+    cx: &mut gpui::TestAppContext,
+    window_size: gpui::Size<gpui::Pixels>,
+    view: Entity<V>,
+) -> (gpui::AnyWindowHandle, Entity<V>) {
+    use std::ops::Deref as _;
+
+    let root_view = view.clone();
+    let handle = cx.open_window(window_size, move |window, cx| {
+        gpui_kit::component::Root::new(root_view, window, cx)
+    });
+    (*handle.deref(), view)
 }
 
 impl AppView {
@@ -3702,6 +3773,9 @@ impl AppView {
             schema_name_input: None,
             schema_dialog: None,
             schema_focus_pending: false,
+            db_remark_input: None,
+            db_remark_dialog: None,
+            db_remark_focus_pending: false,
             db_sql_focus: cx.focus_handle(),
             db_sql_layout: RefCell::new(TextLayout::default()),
             db_sql_text: RefCell::new(String::new()),
@@ -3856,6 +3930,8 @@ impl AppView {
             language,
             options_language: language,
             language_combo: None,
+            options_theme: theme_setting,
+            theme_combo: None,
             update_source_combo: None,
             editor_font_family: settings.editor_font_family.clone(),
             editor_font_size: settings.editor_font_size,
@@ -3926,6 +4002,7 @@ impl AppView {
             tab_revision: 0,
             tree_layout,
             connection_colors: settings.connection_colors.clone(),
+            database_remarks: settings.database_remarks.clone(),
             group_rename: None,
             group_rename_focus_pending: false,
             pending_group: None,
@@ -4092,6 +4169,11 @@ impl AppView {
             return;
         }
         self.theme_setting = setting;
+        // The 常规 page offers the same setting. If the titlebar menu changes it while the Options
+        // window is open, the staged value and its dropdown follow instead of keeping a stale
+        // draft that 应用 would write back.
+        self.options_theme = setting;
+        self.sync_theme_combo(cx);
         self.persist_settings();
         // The resolved palette needs the window's appearance, so it is computed at the next render;
         // that render pushes it into the cached children (see `sync_input_themes`). Notifying the
@@ -4257,6 +4339,56 @@ impl AppView {
         cx.notify();
     }
 
+    /// The user remark configured for `(connection_id, database)`, if any.
+    pub(super) fn database_remark(&self, connection_id: &str, database: &str) -> Option<&str> {
+        self.database_remarks
+            .get(connection_id)
+            .and_then(|remarks| remarks.get(database))
+            .map(String::as_str)
+    }
+
+    /// Save (or clear when blank) a remark for `(connection_id, database)` and persist settings.
+    pub(super) fn set_database_remark(
+        &mut self,
+        connection_id: &str,
+        database: &str,
+        remark: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let normalized = normalize_database_remark(remark);
+        let changed = if normalized.is_empty() {
+            let removed = self
+                .database_remarks
+                .get_mut(connection_id)
+                .and_then(|remarks| remarks.remove(database))
+                .is_some();
+            if removed
+                && self
+                    .database_remarks
+                    .get(connection_id)
+                    .is_some_and(BTreeMap::is_empty)
+            {
+                self.database_remarks.remove(connection_id);
+            }
+            removed
+        } else {
+            let entry = self
+                .database_remarks
+                .entry(connection_id.to_string())
+                .or_default();
+            if entry.get(database).map(String::as_str) == Some(normalized.as_str()) {
+                false
+            } else {
+                entry.insert(database.to_string(), normalized);
+                true
+            }
+        };
+        if changed {
+            self.persist_settings();
+            cx.notify();
+        }
+    }
+
     /// Write the current settings to disk. Every preference change funnels through here so new
     /// fields are persisted once.
     fn persist_settings(&self) {
@@ -4302,6 +4434,7 @@ impl AppView {
             expanded_databases,
             groups: self.tree_layout.clone(),
             connection_colors: self.connection_colors.clone(),
+            database_remarks: self.database_remarks.clone(),
             grid_field_layouts: self.grid_field_layouts.clone(),
             grid_show_comments: self.grid_show_comments,
             grid_show_types: self.grid_show_types,
@@ -4777,6 +4910,7 @@ impl AppView {
         // Environment colours change the tree node/subtree backgrounds, so a colour edit must
         // invalidate the cached tree even when nothing else about the connection changed.
         self.connection_colors.hash(&mut hasher);
+        self.database_remarks.hash(&mut hasher);
         self.group_rename
             .as_ref()
             .map(|edit| edit.id)
@@ -4996,6 +5130,9 @@ impl AppView {
         if let Some(input) = self.schema_name_input.as_ref() {
             input.update(cx, |input, cx| input.set_theme(theme, cx));
         }
+        if let Some(input) = self.db_remark_input.as_ref() {
+            input.update(cx, |input, cx| input.set_theme(theme, cx));
+        }
         if let Some(prompt) = self.password_prompt.as_ref() {
             prompt
                 .input
@@ -5051,6 +5188,16 @@ impl AppView {
             self.save_connection_combo.as_ref(),
             self.save_database_combo.as_ref(),
             self.language_combo.as_ref(),
+            self.theme_combo.as_ref(),
+            self.update_source_combo.as_ref(),
+            self.editor_font_combo.as_ref(),
+            self.editor_size_combo.as_ref(),
+            self.nav_font_combo.as_ref(),
+            self.nav_size_combo.as_ref(),
+            self.main_font_combo.as_ref(),
+            self.main_size_combo.as_ref(),
+            self.grid_font_combo.as_ref(),
+            self.grid_size_combo.as_ref(),
             self.sync.source_combo.as_ref(),
             self.sync.source_database_combo.as_ref(),
             self.sync.target_combo.as_ref(),
@@ -5423,6 +5570,7 @@ impl Render for AppView {
         self.sync_query_combos(cx);
         self.sync_save_dialog_combos(cx);
         self.sync_language_combo(cx);
+        self.sync_theme_combo(cx);
         self.sync_editor_combos(cx);
         self.ensure_sync_combos(cx);
         self.sync_sync_combos(cx);
@@ -5503,6 +5651,18 @@ impl Render for AppView {
             if let Some(input) = self.schema_name_input.clone() {
                 cx.on_next_frame(window, move |_this, window, cx| {
                     input.update(cx, |input, cx| input.focus_state(window, cx));
+                });
+            }
+        }
+
+        if self.db_remark_focus_pending {
+            self.db_remark_focus_pending = false;
+            if let Some(input) = self.db_remark_input.clone() {
+                cx.on_next_frame(window, move |_this, window, cx| {
+                    input.update(cx, |input, cx| {
+                        input.focus_state(window, cx);
+                        input.select_all(cx);
+                    });
                 });
             }
         }
@@ -5887,9 +6047,31 @@ fn tree_message(text: String, indent: f32, color: u32) -> impl IntoElement {
         .child(text)
 }
 
+/// The base name of a temporal column's engine type: the part before its precision/scale or its
+/// `WITH TIME ZONE` words. SQL Server reports `datetime2(0)`/`datetimeoffset(7)`, PostgreSQL
+/// `timestamp without time zone` and ClickHouse `DateTime64(3, 'UTC')`.
+fn temporal_base_type(data_type: &str) -> String {
+    data_type
+        .trim()
+        .split(['(', ' '])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+/// Whether a column holds a date/time value. This is the whole family the drivers report, not
+/// only MySQL's three exact names: `date32`, `datetime2(0)`, `smalldatetime`, `timestamp(6)` and
+/// `timestamp without time zone` are all temporal. A time-only type is not: the picker is a
+/// calendar plus an optional time row, so `time` has no useful date to offer.
 fn is_temporal_type(data_type: &str) -> bool {
-    let data_type = data_type.to_ascii_lowercase();
-    data_type == "date" || data_type == "datetime" || data_type == "timestamp"
+    let base = temporal_base_type(data_type);
+    base.starts_with("date") || base.starts_with("timestamp") || base == "smalldatetime"
+}
+
+/// Whether a temporal column carries a time of day, so its picker shows the time row too.
+fn temporal_has_time(data_type: &str) -> bool {
+    let base = temporal_base_type(data_type);
+    base.starts_with("datetime") || base.starts_with("timestamp") || base == "smalldatetime"
 }
 
 fn parse_datetime(value: &str) -> Option<NaiveDateTime> {
@@ -5898,6 +6080,8 @@ fn parse_datetime(value: &str) -> Option<NaiveDateTime> {
         return None;
     }
     for format in [
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S%.f",
         "%Y-%m-%d %H:%M:%S",
         "%Y-%m-%dT%H:%M:%S",
         "%Y-%m-%d %H:%M",
@@ -5913,6 +6097,11 @@ fn parse_datetime(value: &str) -> Option<NaiveDateTime> {
     None
 }
 
+/// Collapse runs of whitespace in a database remark into single spaces so tree labels stay single-line.
+fn normalize_database_remark(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5924,6 +6113,41 @@ mod tests {
         assert_eq!(next_ui_font_size(16.0, 1.0), None);
         assert_eq!(next_ui_font_size(10.0, -1.0), None);
         assert_eq!(next_ui_font_size(9.0, 1.0), Some(10.0));
+    }
+
+    #[test]
+    fn temporal_types_cover_every_engines_spelling() {
+        for name in [
+            "date",
+            "datetime",
+            "datetime2(0)",
+            "datetime2(7)",
+            "datetimeoffset(7)",
+            "smalldatetime",
+            "timestamp",
+            "timestamp(6)",
+            "timestamp without time zone",
+            "Date32",
+            "DateTime64(3, 'UTC')",
+        ] {
+            assert!(is_temporal_type(name), "{name} should be temporal");
+        }
+        for name in ["time", "time(7)", "int", "varchar(30)", "bigint"] {
+            assert!(!is_temporal_type(name), "{name} should not be temporal");
+        }
+        assert!(temporal_has_time("datetime2(0)"));
+        assert!(temporal_has_time("smalldatetime"));
+        assert!(!temporal_has_time("date"));
+        assert!(!temporal_has_time("Date32"));
+    }
+
+    #[test]
+    fn a_fractional_datetime_keeps_its_second() {
+        assert_eq!(
+            parse_datetime("2026-10-16 10:33:49.123"),
+            NaiveDate::from_ymd_opt(2026, 10, 16)
+                .and_then(|date| date.and_hms_milli_opt(10, 33, 49, 123))
+        );
     }
 
     #[test]
@@ -6058,5 +6282,14 @@ mod tests {
             assert!(missing.is_empty(), "{name} is missing keys: {missing:?}");
             assert!(extra.is_empty(), "{name} has keys not in en.yml: {extra:?}");
         }
+    }
+
+    #[test]
+    fn normalize_database_remark_collapses_whitespace_and_trims() {
+        assert_eq!(normalize_database_remark("   "), "");
+        assert_eq!(
+            normalize_database_remark("  国际版 \n  主库\t "),
+            "国际版 主库"
+        );
     }
 }

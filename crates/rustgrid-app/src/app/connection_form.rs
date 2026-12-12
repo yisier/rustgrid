@@ -161,7 +161,7 @@ impl AppView {
         let app_entity = cx.entity();
         let title = self.form_heading();
         cx.defer(move |cx: &mut App| {
-            let Some(app) = weak.upgrade() else {
+            let Some(_app) = weak.upgrade() else {
                 return;
             };
             let bounds = Bounds::centered(None, size(px(620.0), px(560.0)), cx);
@@ -186,16 +186,9 @@ impl AppView {
                     root
                 },
             );
-            match opened {
-                Ok(handle) => app.update(cx, |app, cx| {
-                    app.connection_window = Some(handle);
-                    cx.notify();
-                }),
-                Err(error) => app.update(cx, |app, cx| {
-                    app.error_dialog = Some(error.to_string());
-                    cx.notify();
-                }),
-            }
+            store_opened_window(weak.clone(), opened, cx, |app, handle| {
+                app.connection_window = Some(handle);
+            });
         });
     }
 
@@ -1302,7 +1295,7 @@ impl AppView {
                         }
                     }
                     Err(error) => {
-                        view.form_db_picker.error = Some(error.to_string());
+                        view.form_db_picker.error = Some(super::widgets::error_text(&error));
                     }
                 }
                 cx.notify();
@@ -3619,6 +3612,7 @@ fn make_tunnel_input(
             theme,
             value,
             TextInputOptions {
+                masked: field == TunnelField::Password,
                 placeholder: placeholder.into(),
                 size: Some(gpui_kit::component::Size::Medium),
                 text_size: Some(13.0),

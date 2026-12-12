@@ -742,6 +742,24 @@ mod tests {
         assert!(form.missing_required().is_empty());
     }
 
+    /// A MongoDB server without authentication accepts an anonymous connection, so its driver
+    /// declares the user name optional and the form must not block saving a blank one (issue #88).
+    #[test]
+    fn mongodb_without_authentication_needs_no_username() {
+        use rustgrid_core::Driver as _;
+        use rustgrid_mongodb::MongoDriver;
+
+        let mut form = ConnectionForm::for_driver(DriverId::new("mongodb"), 27017, "root");
+        form.name = "local".to_string();
+        form.username.clear();
+        // Without the driver's spec a blank user name is the only missing field.
+        assert_eq!(form.missing_required(), vec![FormField::Username]);
+
+        form.apply_spec(&MongoDriver::new().descriptor().connection_form);
+        assert!(!form.field_required(ConnectionStandardField::Username));
+        assert!(form.missing_required().is_empty());
+    }
+
     /// TLS / tunnel tabs only appear once their switch on 常规 is on.
     #[test]
     fn optional_transport_pages_are_hidden_until_enabled() {

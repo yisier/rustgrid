@@ -297,10 +297,9 @@ impl AppView {
         ) else {
             return;
         };
+        // `select_table` switches the active tab target (and clears the designer/query), so the
+        // view's data page becomes the shown tab.
         self.select_table(connection_index, database, name, true, cx);
-        self.active_query = None;
-        self.active_design = None;
-        cx.notify();
     }
 
     /// Switch the bottom explain panel's sub-tab.

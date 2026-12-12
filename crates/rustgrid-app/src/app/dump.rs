@@ -468,8 +468,8 @@ impl AppView {
             for &index in &order {
                 placed[index] = true;
             }
-            for index in 0..loaded.len() {
-                if !placed[index] {
+            for (index, &is_placed) in placed.iter().enumerate() {
+                if !is_placed {
                     order.push(index);
                 }
             }

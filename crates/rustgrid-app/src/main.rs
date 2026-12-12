@@ -22,7 +22,9 @@ mod win_resize;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui::{
+    AppContext, Bounds, TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions, px, size,
+};
 use gpui_kit::component::TitleBar;
 use rustgrid_core::{BuiltinDriverSource, DriverRegistry};
 
@@ -98,7 +100,8 @@ fn main() {
         let startup_paths = startup_paths.clone();
 
         // `open_window` wraps the content in gpui-kit's `Root`, which now hosts dialogs,
-        // sheets, notifications and tooltips automatically.
+        // sheets, notifications and tooltips automatically. It opens asynchronously; dropping
+        // the task would cancel the request, so detach it.
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -141,7 +144,7 @@ fn main() {
                 view
             },
         )
-        .expect("failed to open the main window");
+        .detach_and_log_err(cx);
     });
 }
 

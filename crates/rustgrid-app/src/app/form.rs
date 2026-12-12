@@ -229,7 +229,7 @@ impl AppView {
                     view.load_databases(index, cx);
                 }
                 Err(error) => {
-                    view.test_status = TestStatus::Failed(error.to_string());
+                    view.test_status = TestStatus::Failed(super::widgets::error_text(&error));
                 }
             });
         })
@@ -283,8 +283,8 @@ impl AppView {
                     let _ = runtime.spawn(async move { connection.close().await }).await;
                     TestStatus::Success
                 }
-                Ok(Err(error)) => TestStatus::Failed(error.to_string()),
-                Err(error) => TestStatus::Failed(Error::other(error).to_string()),
+                Ok(Err(error)) => TestStatus::Failed(super::widgets::error_text(&error)),
+                Err(error) => TestStatus::Failed(super::widgets::error_text(&Error::other(error))),
             };
 
             let _ = this.update(cx, |view, cx| {

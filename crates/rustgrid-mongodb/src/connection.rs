@@ -133,6 +133,22 @@ impl MongoConnection {
             .await
             .map_err(|error| connect_error(error, &target_host, target_port))?;
 
+        if uses_anonymous_auth(username, &settings) {
+            // `ping` is allowed without authentication, so it cannot tell an open server from one
+            // that only accepts the handshake. `listDatabases` is the catalog call the tree makes
+            // next; if the server refuses it, report the missing credentials here instead of
+            // showing "connection successful" and failing a second later.
+            client.list_database_names().await.map_err(|error| {
+                if is_auth_error(&error) || looks_like_auth(&error.to_string()) {
+                    // The app localizes this hint (`error.authentication_required`); a driver
+                    // never embeds a UI language string.
+                    Error::AuthenticationRequired
+                } else {
+                    connect_error(error, &target_host, target_port)
+                }
+            })?;
+        }
+
         Ok(Self {
             client,
             default_database: (!database.trim().is_empty()).then(|| database.trim().to_string()),
@@ -1266,6 +1282,12 @@ impl Connection for MongoConnection {
 // URI and TLS
 // ---------------------------------------------------------------------------
 
+/// Whether the connection carries no credentials: the mechanism is explicitly `none`, or there is
+/// no user name (a blank one is dropped from the URI anyway).
+fn uses_anonymous_auth(username: &str, settings: &MongoSettings) -> bool {
+    username.trim().is_empty() || settings.auth_mechanism.eq_ignore_ascii_case("none")
+}
+
 fn build_uri(
     host: &str,
     port: u16,
@@ -1275,9 +1297,9 @@ fn build_uri(
     settings: &MongoSettings,
 ) -> String {
     let mut uri = String::from("mongodb://");
-    let anonymous = settings.auth_mechanism.eq_ignore_ascii_case("none");
+    let anonymous = uses_anonymous_auth(username, settings);
     let username = username.trim();
-    if !username.is_empty() && !anonymous {
+    if !anonymous {
         uri.push_str(&percent_encode(username));
         if let Some(password) = password {
             uri.push(':');
@@ -1293,7 +1315,7 @@ fn build_uri(
         uri.push_str(&percent_encode(database.trim()));
     }
     let mut parameters: Vec<String> = Vec::new();
-    if !username.is_empty() && !anonymous {
+    if !anonymous {
         parameters.push(format!(
             "authSource={}",
             percent_encode(&settings.auth_source)
@@ -1369,9 +1391,20 @@ fn connect_error(error: MongoError, host: &str, port: u16) -> Error {
     let text = error.to_string();
     if is_auth_error(&error) || looks_like_auth(&text) {
         Error::Authentication(text)
+    } else if is_old_server_error(&text) {
+        // The patched driver accepts 4.2; name the requirement in the app's own words instead of
+        // surfacing the driver's internal "Kind: Server at ..." framing.
+        Error::Connection(format!(
+            "无法连接到 MongoDB {host}:{port}：服务端版本过低，RustGrid 需要 MongoDB 3.6 或更高版本。驱动信息：{text}"
+        ))
     } else {
         Error::Connection(format!("无法连接到 MongoDB {host}:{port}：{text}"))
     }
+}
+
+/// The driver's wire-version check for a server older than the minimum it supports.
+fn is_old_server_error(message: &str) -> bool {
+    message.contains("reports wire version") && message.contains("requires at least")
 }
 
 fn query_error(error: MongoError) -> Error {
@@ -1546,6 +1579,40 @@ mod tests {
             uri,
             "mongodb://db.local:27017/?retryWrites=true&appName=RustGrid"
         );
+    }
+
+    /// A server below the driver's minimum gets the app's "needs MongoDB 3.6" message; a server
+    /// newer than the driver supports must not be misread as one.
+    #[test]
+    fn the_wire_version_errors_are_classified() {
+        assert!(is_old_server_error(
+            "Kind: Server at 127.0.0.1:27017 reports wire version 5, but this version of the \
+             MongoDB Rust driver requires at least 6 (MongoDB 3.6)."
+        ));
+        assert!(!is_old_server_error(
+            "Server at 127.0.0.1:27017 requires wire version 30, but this version of the MongoDB \
+             Rust driver only supports up to 29"
+        ));
+        assert!(!is_old_server_error("AUTHENTICATION FAILED"));
+    }
+
+    /// A blank user name and the explicit `none` mechanism both mean "no credentials"; a
+    /// SCRAM connection with a user name does not.
+    #[test]
+    fn anonymous_auth_covers_a_blank_user_and_none() {
+        let scram = MongoSettings {
+            auth_mechanism: "scram".into(),
+            ..MongoSettings::default()
+        };
+        assert!(uses_anonymous_auth("", &scram));
+        assert!(uses_anonymous_auth("   ", &scram));
+        assert!(!uses_anonymous_auth("root", &scram));
+
+        let none = MongoSettings {
+            auth_mechanism: "None".into(),
+            ..MongoSettings::default()
+        };
+        assert!(uses_anonymous_auth("root", &none));
     }
 
     #[test]

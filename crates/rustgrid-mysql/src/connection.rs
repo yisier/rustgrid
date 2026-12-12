@@ -970,22 +970,26 @@ impl Connection for MysqlConnection {
             .ok()
         };
 
+        // A page with no sort of its own is ordered by the primary key: MySQL does not promise
+        // any order without `ORDER BY`, and a reload after a write (or a new row's insert) then
+        // shows the same rows in a different order — "the sorting got shuffled".
+        let order = if page.order_by.is_empty() {
+            default_order_clause(&columns)
+        } else {
+            order_clause(&page)
+        };
         // StarRocks rejects a bound parameter in LIMIT/OFFSET ("using parameter(?) as limit or
         // offset not supported"). The values are internal page numbers, never user SQL, so write
         // them into the statement for that engine; MySQL/MariaDB keep the prepared form.
         let starrocks = self.engine == Engine::StarRocks;
         let page_sql = if starrocks {
             format!(
-                "SELECT * FROM {qualified}{where_clause}{} LIMIT {} OFFSET {}",
-                order_clause(&page),
+                "SELECT * FROM {qualified}{where_clause}{order} LIMIT {} OFFSET {}",
                 page.page_size,
                 page.offset()
             )
         } else {
-            format!(
-                "SELECT * FROM {qualified}{where_clause}{} LIMIT ? OFFSET ?",
-                order_clause(&page)
-            )
+            format!("SELECT * FROM {qualified}{where_clause}{order} LIMIT ? OFFSET ?")
         };
         let rows = if self.text_protocol() {
             // The same proxy restriction: every bound statement becomes one text statement with
@@ -1861,6 +1865,13 @@ impl Connection for MysqlConnection {
                 parse_show_column_type(&column_type).1
             } else if type_ignores_length(&data_type) {
                 "0".to_string()
+            } else if is_fractional_type(&data_type) {
+                // `TIME`/`DATETIME`/`TIMESTAMP` keep a fractional-seconds precision, which this
+                // query does not select (`DATETIME_PRECISION`); `column_type` spells it
+                // (`datetime(6)`), exactly like `SHOW FULL COLUMNS` reports it. Without it a
+                // `datetime(6)` column would be read as a plain `datetime` and saved that way —
+                // and an `ON UPDATE CURRENT_TIMESTAMP(6)` clause would no longer match its type.
+                parse_show_column_type(&column_type).1
             } else if let Some(length) = char_length {
                 length.to_string()
             } else if numeric {
@@ -2689,6 +2700,34 @@ fn schema_sql(
     format!("ALTER TABLE {qualified}\n  {};", clauses.join(",\n  "))
 }
 
+/// The MySQL types whose declaration needs a length: the server rejects a bare `char`, `varchar`,
+/// `binary` or `varbinary` (`... near ')'`). The national aliases are written out because a type
+/// may be typed freely into the designer's 类型 cell.
+pub(crate) const MYSQL_LENGTH_TYPES: [&str; 8] = [
+    "char",
+    "varchar",
+    "binary",
+    "varbinary",
+    "nchar",
+    "nvarchar",
+    "national char",
+    "national varchar",
+];
+
+/// The length a MySQL string column gets when its 长度 cell is empty or `0`: Navicat writes
+/// `varchar(255)` for a blank length, and the server returns a syntax error without one.
+pub(crate) const MYSQL_DEFAULT_STRING_LENGTH: &str = "255";
+
+/// The length MySQL gets for a string type that left its length out, or `None` for a type that
+/// takes none (`text`, `int`, ...).
+pub(crate) fn default_column_length(data_type: &str) -> Option<&'static str> {
+    let base = data_type.trim().to_ascii_lowercase();
+    MYSQL_LENGTH_TYPES
+        .iter()
+        .any(|kind| *kind == base)
+        .then_some(MYSQL_DEFAULT_STRING_LENGTH)
+}
+
 /// The MySQL types offered by the table designer's type list.
 const MYSQL_COLUMN_TYPES: [&str; 37] = [
     "bigint",
@@ -2916,6 +2955,14 @@ fn type_ignores_length(data_type: &str) -> bool {
     )
 }
 
+/// Whether a type's `(p)` is a fractional-seconds precision rather than a definition length.
+fn is_fractional_type(data_type: &str) -> bool {
+    matches!(
+        data_type.trim().to_ascii_lowercase().as_str(),
+        "time" | "datetime" | "timestamp"
+    )
+}
+
 /// Render one column definition for `CREATE`/`ALTER TABLE`.
 fn column_sql(column: &ColumnDef) -> String {
     let mut sql = quote_identifier(&column.name);
@@ -2930,7 +2977,13 @@ fn column_sql(column: &ColumnDef) -> String {
         formatted_length = format_member_list(&parse_member_list(trimmed_length));
         formatted_length.as_str()
     } else {
-        trimmed_length
+        // `0` means "no length" for every type here (an `int(0)` is written as `int`), and a
+        // length-less `varchar` is not valid SQL. A string type therefore takes MySQL's own
+        // default, 255, which is what Navicat writes for an empty 长度 cell.
+        match default_column_length(&column.data_type) {
+            Some(default) if trimmed_length.is_empty() || trimmed_length == "0" => default,
+            _ => trimmed_length,
+        }
     };
     let decimals = column.decimals.trim();
     if !length.is_empty() && length != "0" && !type_ignores_length(&column.data_type) {
@@ -3590,6 +3643,22 @@ pub(crate) fn text_statement(sql: &str, binds: &[BoundValue<'_>]) -> String {
         }
     }
     out
+}
+
+/// Order an unsorted page by its primary key, so paging and the reload after a write are stable.
+/// MySQL does not guarantee row order without `ORDER BY`; a table with no primary key keeps the
+/// engine's natural order.
+fn default_order_clause(columns: &[ColumnInfo]) -> String {
+    let keys: Vec<String> = columns
+        .iter()
+        .filter(|column| column.primary_key)
+        .map(|column| quote_identifier(&column.name))
+        .collect();
+    if keys.is_empty() {
+        String::new()
+    } else {
+        format!(" ORDER BY {}", keys.join(", "))
+    }
 }
 
 /// Build the ` ORDER BY ...` fragment for a page request, or an empty string when unsorted.
@@ -4404,13 +4473,14 @@ mod foreign_key_rule_tests {
 #[cfg(test)]
 mod tests {
     use super::{
-        CellKind, Engine, column_sql, filter_clause, format_default, index_sql, order_clause,
-        returns_result_set, schema_sql, split_statements, table_options_sql, trigger_sql,
+        CellKind, Engine, column_sql, default_order_clause, filter_clause, format_default,
+        index_sql, is_fractional_type, order_clause, parse_show_column_type, returns_result_set,
+        schema_sql, split_statements, table_options_sql, trigger_sql,
     };
     use rustgrid_core::{
-        CheckDef, ColumnDef, FilterCondition, FilterConjunction, FilterGroup, FilterNode,
-        FilterOperator, IndexColumnDef, IndexDef, PageRequest, SortColumn, TableOptions,
-        TableSchema, TriggerDef,
+        CheckDef, ColumnDef, ColumnInfo, FilterCondition, FilterConjunction, FilterGroup,
+        FilterNode, FilterOperator, IndexColumnDef, IndexDef, PageRequest, SortColumn,
+        TableOptions, TableSchema, TriggerDef,
     };
 
     #[test]
@@ -4500,6 +4570,54 @@ mod tests {
             column_sql(&unsigned),
             "`qty` int(11) unsigned NULL AUTO_INCREMENT"
         );
+
+        // The designer's 根据当前时间戳更新 check box writes the engine's own clause, which the
+        // server reports back in `extra` — this is Navicat's `update_time` definition.
+        let on_update = ColumnDef {
+            name: "update_time".to_string(),
+            data_type: "timestamp".to_string(),
+            nullable: false,
+            default: "CURRENT_TIMESTAMP".to_string(),
+            extra: "on update CURRENT_TIMESTAMP".to_string(),
+            comment: "更新时间".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            column_sql(&on_update),
+            "`update_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP \
+             on update CURRENT_TIMESTAMP COMMENT '更新时间'"
+        );
+    }
+
+    #[test]
+    fn a_lengthless_string_column_takes_the_default_length() {
+        let column = |data_type: &str, length: &str| ColumnDef {
+            name: "name".to_string(),
+            data_type: data_type.to_string(),
+            length: length.to_string(),
+            ..Default::default()
+        };
+        // Navicat writes 255 for an empty (or `0`) 长度 cell; a bare `varchar` is a syntax error.
+        assert_eq!(
+            column_sql(&column("varchar", "")),
+            "`name` varchar(255) NOT NULL"
+        );
+        assert_eq!(
+            column_sql(&column("varchar", "0")),
+            "`name` varchar(255) NOT NULL"
+        );
+        assert_eq!(column_sql(&column("char", "")), "`name` char(255) NOT NULL");
+        assert_eq!(
+            column_sql(&column("varbinary", "")),
+            "`name` varbinary(255) NOT NULL"
+        );
+        // A length the user gave stays, and types that take none are untouched.
+        assert_eq!(
+            column_sql(&column("varchar", "50")),
+            "`name` varchar(50) NOT NULL"
+        );
+        assert_eq!(column_sql(&column("int", "0")), "`name` int NOT NULL");
+        assert_eq!(column_sql(&column("text", "")), "`name` text NOT NULL");
     }
 
     #[test]
@@ -4698,6 +4816,31 @@ mod tests {
         assert_eq!(
             column_sql(&column("varchar", "255")),
             "`c` varchar(255) NULL"
+        );
+    }
+
+    #[test]
+    fn a_temporal_column_keeps_its_fractional_seconds_precision() {
+        // `information_schema` reports the precision in `datetime_precision`, not in a length, so
+        // the designer reads it from `column_type` instead. Without it, saving a `datetime(6)`
+        // column drops the precision and its `ON UPDATE` clause would no longer match the type.
+        assert!(is_fractional_type("DATETIME"));
+        assert!(is_fractional_type("timestamp"));
+        assert!(is_fractional_type("time"));
+        assert!(!is_fractional_type("date"));
+        assert_eq!(parse_show_column_type("datetime(6)").1, "6");
+        assert_eq!(parse_show_column_type("timestamp").1, "");
+
+        let column = ColumnDef {
+            name: "updated_at".to_string(),
+            data_type: "datetime".to_string(),
+            length: "6".to_string(),
+            extra: "on update CURRENT_TIMESTAMP(6)".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            column_sql(&column),
+            "`updated_at` datetime(6) NOT NULL on update CURRENT_TIMESTAMP(6)"
         );
     }
 
@@ -4936,6 +5079,30 @@ mod tests {
     #[test]
     fn order_by_is_empty_when_unsorted() {
         assert_eq!(order_clause(&PageRequest::new(0, 10)), "");
+    }
+
+    #[test]
+    fn an_unsorted_page_orders_by_its_primary_key() {
+        let column = |name: &str, primary_key: bool| ColumnInfo {
+            name: name.to_string(),
+            data_type: "int".to_string(),
+            nullable: false,
+            primary_key,
+            auto_increment: false,
+            generated: false,
+            comment: String::new(),
+        };
+        assert_eq!(
+            default_order_clause(&[column("id", true), column("name", false)]),
+            " ORDER BY `id`"
+        );
+        // A composite key keeps every part, in column order.
+        assert_eq!(
+            default_order_clause(&[column("tenant", true), column("id", true)]),
+            " ORDER BY `tenant`, `id`"
+        );
+        // Without a primary key the engine's natural order is left alone.
+        assert_eq!(default_order_clause(&[column("name", false)]), "");
     }
 
     #[test]

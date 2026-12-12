@@ -16,6 +16,7 @@ impl TableDesignView {
             DesignerColumnOption::Unsigned => self.toggle_unsigned(cx),
             DesignerColumnOption::Zerofill => self.toggle_zerofill(cx),
             DesignerColumnOption::Sparse => self.toggle_sparse(cx),
+            DesignerColumnOption::OnUpdate => self.toggle_on_update(cx),
             // The editor rows are not toggles.
             DesignerColumnOption::Default
             | DesignerColumnOption::EnumValues
@@ -964,6 +965,19 @@ impl TableDesignView {
             {
                 continue;
             }
+            // The server-maintained `ON UPDATE` clause only exists on the engine's own types, and
+            // never on a generated column (the expression owns the value).
+            if option == DesignerColumnOption::OnUpdate
+                && !column.is_some_and(|column| {
+                    column.generated.trim().is_empty()
+                        && self
+                            .designer
+                            .on_update
+                            .is_some_and(|rule| rule.applies(&column.data_type))
+                })
+            {
+                continue;
+            }
             // An identity column cannot also have a `DEFAULT` (PostgreSQL rejects the pair).
             if option == DesignerColumnOption::Default
                 && identity_controls
@@ -1113,6 +1127,9 @@ impl TableDesignView {
                         DesignerColumnOption::Sparse => {
                             column.map(|column| column.sparse).unwrap_or(false)
                         }
+                        DesignerColumnOption::OnUpdate => column
+                            .zip(self.designer.on_update)
+                            .is_some_and(|(column, rule)| rule.is_set(&column.extra)),
                         _ => false,
                     };
                     detail_toggle_row(option, checked, enabled, theme, self.self_weak.clone())
@@ -1249,6 +1266,7 @@ impl TableDesignView {
             }));
         deferred(popup.child(list))
             .with_priority(100)
+            .beyond_window()
             .into_any_element()
     }
 
@@ -1419,7 +1437,10 @@ impl TableDesignView {
             .child(header)
             .child(list);
 
-        deferred(popup).with_priority(100).into_any_element()
+        deferred(popup)
+            .with_priority(100)
+            .beyond_window()
+            .into_any_element()
     }
 
     fn render_indexes(&self, cx: &mut Context<'_, Self>) -> AnyElement {
@@ -3017,7 +3038,10 @@ impl TableDesignView {
                 this.finish_type_edit(cx);
             }))
             .child(options);
-        deferred(popup).with_priority(100).into_any_element()
+        deferred(popup)
+            .with_priority(100)
+            .beyond_window()
+            .into_any_element()
     }
 
     /// The dropdown popup for an index row's kind/method cells.
@@ -3097,6 +3121,7 @@ impl TableDesignView {
             }));
         deferred(popup.child(options))
             .with_priority(100)
+            .beyond_window()
             .into_any_element()
     }
 
@@ -3442,7 +3467,10 @@ impl TableDesignView {
             );
         panel = panel.child(footer);
 
-        deferred(panel).with_priority(100).into_any_element()
+        deferred(panel)
+            .with_priority(100)
+            .beyond_window()
+            .into_any_element()
     }
 
     /// The "choose fields" popup for one unique key.
@@ -3511,6 +3539,7 @@ impl TableDesignView {
             }));
         deferred(popup.child(list))
             .with_priority(100)
+            .beyond_window()
             .into_any_element()
     }
 
@@ -3567,6 +3596,7 @@ impl TableDesignView {
             }));
         deferred(popup.child(options))
             .with_priority(100)
+            .beyond_window()
             .into_any_element()
     }
 
@@ -3681,6 +3711,7 @@ impl TableDesignView {
             }));
         deferred(popup.child(list))
             .with_priority(100)
+            .beyond_window()
             .into_any_element()
     }
 
@@ -4917,6 +4948,7 @@ fn detail_option_id(option: DesignerColumnOption) -> &'static str {
         DesignerColumnOption::Collation => "collation",
         DesignerColumnOption::Sparse => "sparse",
         DesignerColumnOption::EnumValues => "enum-values",
+        DesignerColumnOption::OnUpdate => "on-update",
     }
 }
 

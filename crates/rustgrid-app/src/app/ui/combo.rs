@@ -514,7 +514,7 @@ impl Render for ComboBox {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Bounds, Keystroke, Point, TestAppContext, WindowBounds, WindowOptions, size};
+    use gpui::{Keystroke, TestAppContext, size};
     use gpui_kit::TestSupportExt as _;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
@@ -558,7 +558,7 @@ mod tests {
         Rc<std::cell::RefCell<Option<String>>>,
     ) {
         cx.update(gpui_kit::init);
-        cx.update(|cx| {
+        let (harness, picked) = cx.update(|cx| {
             let picked = Rc::new(std::cell::RefCell::new(None::<String>));
             let sink = picked.clone();
             let combo = cx.new(|cx| {
@@ -569,20 +569,11 @@ mod tests {
                     }))
             });
             let harness = cx.new(|_| ComboHarness { combo, show: true });
-            let (handle, _) = gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Point::default(),
-                        size: size(px(800.0), px(600.0)),
-                    })),
-                    ..Default::default()
-                },
-                cx,
-                |_, _| harness.clone(),
-            )
-            .expect("open test window");
-            (handle, harness, picked)
-        })
+            (harness, picked)
+        });
+        let (handle, harness) =
+            crate::app::open_test_window(cx, size(px(800.0), px(600.0)), harness);
+        (handle, harness, picked)
     }
 
     /// Type `text` into the open popup's search field (when non-empty) and confirm the first

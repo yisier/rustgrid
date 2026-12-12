@@ -54,6 +54,14 @@ not a later refactor.
   statement never goes through the proxy's SQL parser, and keeps the greeting's full
   `server_version_string` so the driver can recognise UDAL before sending a prepare. See
   `vendor/sqlx-mysql/RUSTGRID_PATCHES.md`; remove it once upstream behaves the same.
+- `vendor/mongodb` — the published `mongodb` **3.10.2** (the newest 3.10, with its security
+  patches), patched through `[patch.crates-io]` to keep **MongoDB 3.6+** working: the minimum
+  wire version is 6 / `"3.6"` (3.4.1 raised it to 4.2 and 3.9.0's `RUST-2411` removed 4.2), and
+  SCRAM now sends the third, empty `saslContinue` that servers before 4.4 expect after ignoring
+  `skipEmptyExchange`. 4.4+ never reaches the extra round. 3.6 is the floor because it is the
+  first release with `OP_MSG` and sessions, which the 3.x driver uses. See
+  `vendor/mongodb/RUSTGRID_PATCHES.md`; remove it once upstream restores support (or RustGrid
+  drops the old servers).
 - `crates/rustgrid-sqlserver` — the **Microsoft SQL Server** driver, built on **tiberius** (pure-Rust
   async TDS) with a **bb8** connection pool (`pool.rs`). It is not sqlx-based (sqlx 0.9 has no MSSQL
   driver). `driver.rs` builds the tiberius `Config` (host/port, SQL authentication, TLS, timeouts) and
@@ -122,8 +130,10 @@ not a later refactor.
   PTTL around the write). The query editor runs one command per line through the shared editor, and
   refuses what would break a shared connection (`SELECT`/`AUTH`, `MULTI`, `CLIENT REPLY`, blocking
   commands, `SHUTDOWN`). See `docs/redis-driver.md`.
-- `crates/rustgrid-mongodb` — the **MongoDB** driver, built on the official **`mongodb` 3.10** Rust
-  driver (`bson-3`, rustls TLS; DNS/SRV, compression and the KMS integrations are off). A
+- `crates/rustgrid-mongodb` — the **MongoDB** driver, built on the official **`mongodb` 3.10**
+  Rust driver (patched in `vendor/mongodb` so **MongoDB 3.6+** remains supported; the official
+  floor moved to 4.2 in 3.4.1 and 3.9 dropped 4.2) with `bson-3` and rustls TLS (DNS/SRV,
+  compression and the KMS integrations are off). A
   connection is a **document store** (`DriverCapability::Documents`): databases hold collections, a
   collection is shown as a table whose columns are the union of the top-level fields of a 50-document
   sample, and one document is one grid row. `_id` is the primary key, so grid edits become `$set`,
@@ -224,16 +234,18 @@ not a later refactor.
 ## Tech stack (decided)
 
 - Rust **stable**, **edition 2024** (`rust-toolchain.toml` pins `stable`; workspace
-  `rust-version = "1.94"`).
-- UI: **`gpui-kit = "0.11"`** (crates.io). It is the facade over a published GPUI snapshot plus
+  `rust-version = "1.100"`).
+- UI: **`gpui-kit = "0.13"`** (crates.io). It is the facade over a published GPUI snapshot plus
   `gpui-base` and the shadcn-styled `gpui-component`, and it re-exports the engine itself. The
-  workspace enables its **`gpui-fast`** feature, so the engine is **`gpui-fast = "0.1.19"`** —
+  workspace enables its **`gpui-fast`** feature, so the engine is **`gpui-fast = "0.1.22"`** —
   Longbridge's rendering/layout-optimised fork of `gpui-pre` — and the alias the ~40 view files
-  import is `gpui = { package = "gpui-fast", version = "0.1.19" }`. **The two lines must move in
+  import is `gpui = { package = "gpui-fast", version = "0.1.22" }`. **The two lines must move in
   lockstep**: the kit re-exports whichever engine the feature selects, so a mismatch is two GPUI
-  cores with incompatible element types. `gpui-kit` still depends on `gpui-pre` unconditionally, so
-  that crate (and `gpui-pre-windows`' build script) is compiled too — see Gotchas. Do **not**
-  switch either line to a git dependency on the Zed monorepo.
+  cores with incompatible element types. Since 0.12 upstream GPUI (`gpui-pre`) is a default
+  feature, so the workspace turns the defaults off and names the features it uses
+  (`assets`, `component`, `gpui-fast`, `tree-sitter-sql`, `x11`); the `gpui-pre` engine is
+  therefore not compiled (its support crates are shared with gpui-fast). Do **not** switch either
+  line to a git dependency on the Zed monorepo.
 - MySQL: **sqlx 0.9**, `default-features = false`, only features
   `runtime-tokio`, `mysql`, `tls-rustls-ring`, `chrono`.
 - SQLite: the same **sqlx 0.9** with its `sqlite` feature added by `rustgrid-sqlite` (this
@@ -285,10 +297,11 @@ not a later refactor.
 - The generic ODBC driver is a **default feature** (see the `rustgrid-odbc` crate bullet); disable it with
   `--no-default-features`. Either way there is no build dependency: the ODBC driver manager is loaded
   at runtime and is only needed if a user actually connects through ODBC.
-- Release build (`cargo build --release -p rustgrid-app`) needs an HLSL compiler on Windows: on
-  this machine the Windows SDK `fxc.exe` is absent, so build the fallback shim once
+- Window builds (`cargo build` and `cargo build --release -p rustgrid-app`) need an HLSL compiler
+  on Windows: `gpui-fast-d3d11` compiles its shaders at build time in **both** profiles. On this
+  machine the Windows SDK `fxc.exe` is absent, so build the fallback shim once
   (`gcc -O2 -o fxc.exe tools/fxc-shim/fxc.c -lkernel32`). The gitignored `.cargo/config.toml`
-  then points `GPUI_FXC_PATH` at it via `[env]`, so a plain `cargo build --release` just works;
+  then points `GPUI_FXC_PATH` at it via `[env]`, so a plain `cargo build` just works;
   `GPUI_FXC_PATH=<abs path to fxc.exe>` on the command line is only needed on a machine whose
   `.cargo/config.toml` lacks that entry. See Gotchas.
   The shim binary is gitignored; only `tools/fxc-shim/fxc.c` is tracked.
@@ -319,6 +332,11 @@ not a later refactor.
   paging with a filter and a sort, `count()`, arbitrary and multi-statement SQL, DDL,
   rename/truncate/drop and the read-only refusals against a real server
   (e.g. Docker `clickhouse/clickhouse-server`).
+- Live MongoDB integration test (ignored by default): set `RUSTGRID_MONGODB_PASSWORD` (and optionally
+  `RUSTGRID_MONGODB_HOST`/`PORT`/`USER`/`DATABASE`), or `RUSTGRID_MONGODB_AUTH=none` for a server
+  without authentication, then `cargo test -p rustgrid-mongodb -- --ignored`. It exercises connect,
+  catalog listing, paging, CRUD, BSON types, collection validators and raw commands against a real
+  server (e.g. Docker `mongo:3.6`, `mongo:4.2` or `mongo:8`).
 - Live ODBC integration test (ignored by default): set `RUSTGRID_ODBC_CONNECTION_STRING` (e.g.
   `Driver={ODBC Driver 17 for SQL Server};Server=localhost,1433;UID=sa;PWD=...;TrustServerCertificate=yes;`),
   then `cargo test -p rustgrid-odbc -- --ignored`. It exercises driver enumeration, catalog listing,
@@ -422,10 +440,16 @@ touching UI code.
   the same cells under different names), `option_fields` the rows of the 选项 page
   (`DesignerOptionField`) and `default_suggestions` the common expressions offered by the chevron
   beside 默认, each narrowed to the column types it suits (`DefaultSuggestion::applies` filters them
-  against the selected column, so 长度/类型 changes change the list). The default is MySQL's shape,
-  so an engine opts in by declaring its own, and only a control the engine's designer SQL actually
-  honors is listed, so no driver shows a dead knob.
-  MySQL/MariaDB keep 自动递增/无符号/填充零 and every tab; an ENUM/SET column also shows 枚举值 —
+  against the selected column, so 长度/类型 changes change the list). `length_default` gives a
+  string type a size when its 长度 cell is empty or `0` — MySQL/MariaDB's and Oracle's 255,
+  matching Navicat, written into the field cell by the designer and into the driver's DDL alike.
+  The default is MySQL's shape, so an engine opts in by declaring its own, and only a control the
+  engine's designer SQL actually honors is listed, so no driver shows a dead knob.
+  MySQL/MariaDB keep 自动递增/无符号/填充零 and every tab; a `timestamp`/`datetime` column also
+  shows 根据当前时间戳更新 (`ON UPDATE CURRENT_TIMESTAMP`), which writes the engine's clause from
+  `TableDesignerSpec::on_update` into `ColumnDef::extra` — the driver reads that back from the
+  server on load and writes it verbatim, so an API-created clause survives a design round trip and
+  changing the type away from a temporal one drops it; an ENUM/SET column also shows 枚举值 —
   a popup whose per-value rows write the quoted member list into `ColumnDef::length` (the
   detail-panel text field edits the same list, while the field grid's 长度/小数 cells stay blank
   for these types), its 默认 suggestions offer the members, and 无符号/填充零 only appear on numeric
@@ -526,6 +550,12 @@ touching UI code.
 - **Internationalization.** Route every user-facing string through `t!`. Keys live in
   `crates/rustgrid-app/locales/{en,zh-CN,zh-TW,ja,ko,ru}.yml` and must be added to **all** locale
   files. `t!` returns `Cow<'_, str>`; call `.to_string()` before handing it to a gpui element.
+  **Driver crates never author UI text**: a driver returns the server's own message unchanged, or
+  a structured variant for guidance the app owns (the MongoDB anonymous-connection case returns
+  `Error::AuthenticationRequired`, and the app resolves it to `error.authentication_required`).
+  Never put a Chinese or English sentence meant for the user in a driver crate; add the key to all
+  six locale files and render it through the app's error-text helper instead. Server messages stay
+  raw because the server, not the app, chose their language.
 - **Shortcuts are commands.** A user-facing keystroke is a `keymap::Command` (`src/app/keymap.rs`):
   an id stored in `settings.json`, a label, a group for Options → Shortcuts, a key context and its
   defaults. Add a command there (and its action and label) instead of a hard-coded `KeyBinding`, so
@@ -636,9 +666,11 @@ touching UI code.
   (visibility, 重置, 全选, a drag) lands on a **draft** (`GridView::field_filter_draft`), not on the
   grid: 确定 (`field_filter_apply`) installs it, remembers it per table and closes, while 取消, Escape
   or a click outside just discards it, so the grid only ever shows an applied layout. The footer is
-  重置 (`field_filter_reset`: table order + every field shown), 全选 (`field_filter_show_all`: every
-  field shown) and 反选 (`field_filter_invert` → `GridFieldLayout::invert_visibility`, which never
-  hides the last visible field) on the left, 取消 / 确定 on the right. The footer wraps and the
+  重置 (`field_filter_reset`: table order + every field shown), 全选 (`field_filter_show_all`: shows
+  the fields the search lists) and 反选 (`field_filter_invert` →
+  `GridFieldLayout::invert_visibility_in`: flips only the fields the search lists, and never hides
+  the last visible field of the whole layout) on the left, 取消 / 确定 on the right. With no search
+  text they cover every field, exactly as before. The footer wraps and the
   right-hand group grows to fill the row (`flex_1` + `justify_end`), so a long locale (Russian's
   `Сбросить` / `Выбрать все` / `Инвертировать`) wraps the buttons instead of pushing 取消/确定
   outside the 252px panel and the window. `FIELD_FILTER_CHROME_HEIGHT` leaves room for a wrapped
@@ -679,7 +711,9 @@ touching UI code.
   `AppView` keeps the menu state (`context_menu` / `tab_menu`) and builds the `Entity<PopupMenu>`
   once per target (`sync_context_menu` / `sync_tab_menu`, called from `render`); the layer wraps it
   in `deferred(anchored().position(pointer).snap_to_window_with_margin(px(8.0)))` at
-  `POPUP_PRIORITY`. Never rebuild the menu per frame: hover, keyboard navigation, submenus and the
+  `POPUP_PRIORITY` and calls `Deferred::beyond_window()`, so a menu near the window edge opens past
+  it (where the platform can draw outside the window) and snaps to the screen instead of flipping
+  inside. Never rebuild the menu per frame: hover, keyboard navigation, submenus and the
   click-outside dismissal all live in the entity. The kit owns row styling, separators, checked
   rows, submenu placement, edge flipping and Escape/click-away; the old hand-drawn `popup_panel`
   menus are gone. Only the New Connection dropdown's 导入连接 flyout is still hand-drawn (it is a
@@ -761,9 +795,8 @@ the root `Cargo.toml`; a mismatch gives two GPUI copies and incompatible element
 `gpui-fast` feature is what makes the two agree — bump both, and re-check that the feature is still
 called that. Two kinds of upgrade:
 
-- **A patch bump (no code):** `cargo update -p gpui-fast -p gpui-kit -p gpui-pre`. The `"0.1.19"` /
-  `"0.11"` ranges in the root `Cargo.toml` keep this in-family (the `-p gpui-pre` is only there
-  because the kit pins it too).
+- **A patch bump (no code):** `cargo update -p gpui-fast -p gpui-kit`. The `"0.1.22"` /
+  `"0.13"` ranges in the root `Cargo.toml` keep this in-family.
 - **A breaking bump (e.g. `gpui-kit 0.9`, a new `gpui-fast` snapshot):** edit both lines in the root
   `Cargo.toml`, then fix the fallout. It is localized by design:
   - `ui/text_input.rs`, `ui/combo.rs` (the wrappers) and the dialog builders
@@ -796,6 +829,19 @@ called that. Two kinds of upgrade:
     gone; none of those were used here. 0.11 also makes **Linux X11 an opt-in default feature**
     (`gpui-kit/x11`, on by default — keep it unless a Wayland-only build is wanted) and replaces the
     kit's own `chrono` use with `jiff 1`.
+  - `0.11.0` → `0.13.0` (gpui-fast 0.1.19 → 0.1.22, gpui-pre 0.3.14 → 0.3.16, tree-sitter
+    0.26 → 0.27) is mostly mechanical. (1) The engine makes `App::open_window` asynchronous, so
+    every OS-window opener now hands its `Task` to `mod.rs::store_opened_window`, which awaits it
+    and records the handle (or fills the error dialog); tests block on it through
+    `foreground_executor().block_on`. The builder must be `'static`, and a task that is dropped
+    cancels the window, so never discard one. (2) `open_dialog`/`open_alert_dialog` return a
+    `DialogId` (statement-position calls need no change). (3) Upstream GPUI (`gpui-pre`) became a
+    default feature of the kit, so the workspace sets `default-features = false` and names the
+    features it uses; the `gpui-pre` engine is no longer compiled (its support crates remain
+    shared with gpui-fast). (4) Rust 1.100 is the minimum. tree-sitter
+    0.27 is only reachable through `tree-sitter-sql` here, so it needed no code change. The user
+    visible gain is `Deferred::beyond_window()`: menus and the app's own popup layers can be drawn
+    outside the window and snap to the screen instead of flipping inside it.
   - `Cargo.lock` is committed, so pin exactly what built.
 
 ## Dependency policy
@@ -878,7 +924,11 @@ shadcn chrome described above. Implemented today:
    the content pane's tab bar (the bar itself stays neutral so tabs never blend into it; the
    active tab is markedly stronger and bold so it stands out, and the pinned 对象 tab keeps the
    colour while it is the active tab, so the environment stays visible on 用户/查询/备份 too), so
-   production stands out. Tab titles ellipsize and show their full text on hover. A tab sizes to
+   production stands out. Every database row's right-click menu also offers 设置备注: a local
+   remark/alias stored in `settings.json` by profile id and database name (never on the server),
+   painted muted as `(remark)` after the database name in the tree, matched by the tree search,
+   and cleared by submitting an empty field; dropping the database or its connection removes the
+   entry. Tab titles ellipsize and show their full text on hover. A tab sizes to
    its title (up to 260px — the titles carry the object, database and connection), shrinking with
    the others down to 120px when more open; past that the strip scrolls with ◀ / ▶ arrows (or the
    wheel) instead of clipping and the active tab is scrolled into view. Tabs reorder by dragging
@@ -1059,7 +1109,9 @@ shadcn chrome described above. Implemented today:
     confused with the WHERE 筛选 button). It opens a popup panel under the button (not a child
     window) listing every field with a visibility check box, a search box, the field's comment
     beside its name, and 重置 / 全选 / 反选; the last visible field
-    cannot be hidden (the same rule 反选 honors) and a drag on a row's handle re-orders the fields.
+    cannot be hidden (the same rule 反选 honors), 全选 / 反选 act on the fields the search currently
+    lists (not on the whole table when a search narrows it) and a drag on a row's handle re-orders
+    the fields.
     The edits stay on a draft and only 确定 applies them (取消 / click-away discards); the applied
     layout (order + hidden set) is then remembered per connection/database/table in `settings.json`
     (`grid_field_layouts`), so the table reopens with the same field set (a field added to the table
@@ -1179,13 +1231,23 @@ shadcn chrome described above. Implemented today:
     form's `RowForm` context) saves too, and Escape restores the page's value for that field.
     A long text value (over 80 characters, containing a newline, or a `text`/`blob`-like column) and
     every multi-line JSON value use the multi-line `ui::TextArea` (`EditorState`; JSON points it at
-    the `json` grammar) with a three-row default height and a bottom drag handle that resizes it.
+    the `json` grammar) with a three-row default height and a bottom drag handle that resizes it;
+    a dragged height is remembered per grid and field name, so switching rows keeps it. The field
+    values/flags are cached in the form state and refreshed only when the grid notifies (an edit,
+    undo or reload), so repainting the pane for a scroll step renders without re-parsing every
+    JSON/long-text value. Switching rows reuses the editor widgets (only a field whose value
+    changed between single-line and multi-line/JSON is rebuilt), so walking the grid's selection
+    with the wheel does not recreate every input; each field's callbacks stage into the row the
+    form currently shows, and an un-flushed keystroke is staged on the row it was typed on before
+    the switch.
     A JSON value renders as a code block: a header strip carries the `json` label on the left and a
     `格式化` switch on the right (on = pretty-print, off = compact; both stage the rewritten text),
     and the editor underneath shows line numbers and syntax colours. JSON/JSONB columns holding a
-    scalar value (`123`, `"text"`, `true`, `null`) keep the ordinary single-line editor. The header (table name + ✓ / ✕) stays fixed above the field list, which is the only part that
+    scalar value (`123`, `"text"`, `true`, `null`) keep the ordinary single-line editor. The header (table name + ✓ / ↶ + the close ✕) stays fixed above the field list, which is the only part that
     scrolls; the buttons are muted grey while the grid has nothing staged and take their save /
-    rollback colours once it does. A `NULL` cell shows an empty field
+    rollback colours once it does, the ↶ discards the staged changes without closing the form (the
+    grid keeps the same row selected) and the ✕ at the far right closes the form exactly like the
+    grid footer's 表单 toggle. A `NULL` cell shows an empty field
     with a `NULL` placeholder. A temporal field (`date` / `datetime` / `timestamp`, the same types
     the grid's cell picker accepts) carries the grid picker's "…" button; it opens an inline
     `compact_calendar` + `TimeField` panel under the
@@ -1212,7 +1274,8 @@ shadcn chrome described above. Implemented today:
     and a table matches its bare name, its schema-qualified `schema.table` and its
     fully-qualified `database.schema.table` (`database.table` on engines whose tree has no schema
     level), so `ORDER.ORDER_INFO` (or `sales.ORDER.ORDER_INFO`) finds the table without expanding
-    the ORDER schema first. A schema matches its name or `database.schema`. The filter only sees
+    the ORDER schema first. A schema matches its name or `database.schema`; a database also matches
+    the local 设置备注 remark text beside its name. The filter only sees
     objects that are already loaded: opening a database loads all its schemas' tables, which is
     what makes the qualified search work, while a database that was never opened is matched by its
     name only and the search never issues a catalog query of its own. A bare name search stops at
@@ -1622,7 +1685,7 @@ make more engines cheap later — do not build those features early.
   display-cycle flush — no app frames on the stack, which is why 保存并连接 (saving closes the
   connection window) crashed the user in issue #4. Upstream knows (zed-industries/zed#64819,
   longbridge/gpui-kit#3192) and the fix — replacing the subclassing adapter,
-  zed-industries/zed#65186 — is **not merged yet**, so no released `gpui-fast` (0.1.19 is newest)
+  zed-industries/zed#65186 — is **not merged yet**, so no released `gpui-fast` (0.1.22 is newest)
   carries it. Skipping `a11y_init` is the only in-process way to avoid it; the cost is that
   VoiceOver cannot read the app on macOS. **Remove the macOS arm of `application()` as soon as
   `gpui-fast` ships the fix.**
@@ -1651,25 +1714,39 @@ make more engines cheap later — do not build those features early.
   "unidentified developer" prompt, and a quarantined app runs translocated — from a read-only
   randomized mount, where `self_update` fails with `Error::AppTranslocated` naming the fix (move the
   app out of quarantine) rather than corrupting the install.
-- **Windows release builds need `fxc.exe` for *both* GPUI copies.** `gpui-pre-windows` (pulled in by
-  `gpui-kit`) and `gpui-fast-windows` (the engine the app actually renders with) each have a build
-  script that compiles HLSL whenever `debug_assertions` is **off** (release); it is **not** gated by
-  a feature, so `runtime_shaders` does not avoid it. On this machine the Windows SDK `fxc.exe` is
-  absent, so a plain `cargo build --release` panics with `Failed to find fxc.exe`. The fallback is
-  `tools/fxc-shim` (speaks the fxc subset gpui invokes; drives the system `d3dcompiler_47.dll`) built
-  once with `gcc -O2 -o fxc.exe tools/fxc-shim/fxc.c -lkernel32`. The shim binary is gitignored, and
-  the gitignored `.cargo/config.toml` wires it up automatically (`GPUI_FXC_PATH`, which both build
-  scripts read):
+- **Windows builds need `fxc.exe` in every profile.** `gpui-fast-windows` compiles its HLSL only
+  when `debug_assertions` is off (release), but the current engine splits the D3D11 renderer into
+  `gpui-fast-d3d11`, whose build script compiles the shaders **always** — so `cargo build` (debug)
+  needs a compiler too, and it invokes it with `/T /E /Fo <out.cso>` (a raw bytecode file) rather
+  than `/Fh <out.h>`. On this machine the Windows SDK `fxc.exe` is absent, so a plain build panics
+  with `Failed to find the Windows SDK`. The fallback is `tools/fxc-shim` (speaks both fxc subsets
+  the build scripts use; drives the system `d3dcompiler_47.dll`) built once with
+  `gcc -O2 -o fxc.exe tools/fxc-shim/fxc.c -lkernel32`. The shim binary is gitignored, and the
+  gitignored `.cargo/config.toml` wires it up automatically (`GPUI_FXC_PATH`):
   ```toml
   [env]
   GPUI_FXC_PATH = { value = "fxc.exe", relative = true }
   ```
   `relative = true` resolves against the **parent of `.cargo/`** (the repo root), *not* the
   `.cargo/` directory itself — `"../fxc.exe"` would therefore point one level too high and the
-  build script silently falls through to the `Failed to find fxc.exe` panic. Debug builds are
-  unaffected. The build script reads `GPUI_FXC_PATH` only at compile time and declares no
-  `cargo:rerun-if-env-changed`, so after editing the entry run `cargo clean -p gpui-pre-windows
-  --release` to force it to be re-read.
+  build script silently falls through to the SDK lookup. When the entry is missing or the path does
+  not exist, the failure reads `Failed to find the Windows SDK` (or `fxc.exe`), not "missing
+  argument". The build script reads `GPUI_FXC_PATH` only at compile time but does declare
+  `cargo:rerun-if-env-changed`, so after editing the entry run
+  `cargo clean -p gpui-fast-d3d11` to force it to be re-read.
+- **The host embeds the Windows application manifest.** gpui-kit enables gpui-fast's
+  `windows-manifest-provided-by-host`, so the engine no longer embeds its own
+  `resources/windows/gpui.manifest.xml`: the app must. `crates/rustgrid-app/assets/RustGrid.manifest`
+  is linked as `RT_MANIFEST` id 1 by `build.rs` (alongside the icon and `VERSIONINFO`). Without it
+  Windows resolves common controls v5, whose `comctl32.dll` does not export `TaskDialogIndirect`;
+  any binary that imports it — the test harness does, through `rfd` — then dies before `main` with
+  `STATUS_ENTRYPOINT_NOT_FOUND` (`0xc0000139`), which `cargo test` reports as an abnormal
+  termination with no test output. The manifest mirrors gpui's (common controls v6, per-monitor v2
+  DPI, segment heap, Windows 10/11 compatibility); keep it in sync with the engine's. Current
+  MinGW binutils (the WinLibs 16.2 toolchain) also injects its own default manifest and then warns
+  `.rsrc merge failure: multiple non-default manifests` on every link (binutils bug ld/34362).
+  The warning is harmless here: the effective manifest is ours (the test harness only starts
+  because common controls v6 is requested), it is just a linker bug.
 - **`target/debug` stays small because dev builds carry no full DWARF.** The root `Cargo.toml` sets
   `[profile.dev] debug = "line-tables-only"`: with the default `debug = 2` the directory passed
   43 GB, almost all of it debug sections (the 1.7 GB `RustGrid.exe` was 1.38 GB DWARF, 899 MB in

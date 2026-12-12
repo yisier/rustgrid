@@ -16,6 +16,7 @@
 //! layouts — see [`configure_macos_layout`].
 
 use super::options::{section_label, setting_row, settings_card};
+use super::toolbar::{GITHUB_URL, open_in_browser};
 use super::*;
 use gpui_kit::base::SelectableText;
 use std::io::Read as _;
@@ -828,62 +829,64 @@ impl AppView {
             // Identity: the logo beside the name, version and one-line description, so the page does
             // not open with a tall centred column and two empty halves.
             .child(
-                settings_card(theme).child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_4()
-                        .w_full()
-                        .px(px(20.0))
-                        .py(px(18.0))
-                        .child(
-                            img(ImageSource::Resource(Resource::Embedded("logo.png".into())))
-                                .w(px(48.0))
-                                .h(px(48.0))
-                                .rounded(px(12.0))
-                                .flex_none(),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(5.0))
-                                .min_w(px(0.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .text_size(px(17.0))
-                                                .font_weight(FontWeight::BOLD)
-                                                .child(t!("app.title").to_string()),
-                                        )
-                                        .child(
-                                            div()
-                                                .px(px(7.0))
-                                                .py(px(1.0))
-                                                .rounded_full()
-                                                .bg(rgb(theme.header_bg))
-                                                .text_size(px(11.0))
-                                                .text_color(rgb(theme.text_muted))
-                                                .child(
-                                                    t!("about.version", version = APP_VERSION)
-                                                        .to_string(),
-                                                ),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .text_color(rgb(theme.text_muted))
-                                        .child(t!("about.description").to_string()),
-                                ),
-                        ),
-                ),
+                settings_card(theme)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_4()
+                            .w_full()
+                            .px(px(20.0))
+                            .py(px(18.0))
+                            .child(
+                                img(ImageSource::Resource(Resource::Embedded("logo.png".into())))
+                                    .w(px(48.0))
+                                    .h(px(48.0))
+                                    .rounded(px(12.0))
+                                    .flex_none(),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(5.0))
+                                    .min_w(px(0.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_size(px(17.0))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .child(t!("app.title").to_string()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .px(px(7.0))
+                                                    .py(px(1.0))
+                                                    .rounded_full()
+                                                    .bg(rgb(theme.header_bg))
+                                                    .text_size(px(11.0))
+                                                    .text_color(rgb(theme.text_muted))
+                                                    .child(
+                                                        t!("about.version", version = APP_VERSION)
+                                                            .to_string(),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(rgb(theme.text_muted))
+                                            .child(t!("about.description").to_string()),
+                                    ),
+                            ),
+                    )
+                    .child(self.about_github_link(theme)),
             )
             .child(section_label(theme, t!("about.update").to_string()))
             .child(
@@ -914,6 +917,56 @@ impl AppView {
             .when_some(self.changelog_panel(theme), |element, panel| {
                 element.child(panel)
             })
+    }
+
+    /// The GitHub link row at the bottom of 关于's identity card: icon, label, repository address
+    /// and a chevron, so it reads as an openable link instead of an unlabelled icon. Clicking it
+    /// opens the project's repository in the browser.
+    fn about_github_link(&self, theme: Theme) -> impl IntoElement {
+        div()
+            .id("about-github")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .w_full()
+            .px(px(20.0))
+            .py(px(10.0))
+            .border_t_1()
+            .border_color(rgb(theme.border))
+            .cursor_pointer()
+            .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
+            .on_click(|_event, _window, _cx| open_in_browser(GITHUB_URL))
+            .child(
+                svg()
+                    .path("icons/github.svg")
+                    .w(px(16.0))
+                    .h(px(16.0))
+                    .flex_none()
+                    .text_color(rgb(theme.text_muted)),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme.text))
+                    .child(t!("about.github").to_string()),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme.text_muted))
+                    .child("github.com/yisier/rustgrid"),
+            )
+            .child(div().flex_1())
+            .child(
+                svg()
+                    .path("icons/chevron-right.svg")
+                    .w(px(14.0))
+                    .h(px(14.0))
+                    .flex_none()
+                    .text_color(rgb(theme.text_muted)),
+            )
     }
 
     /// The changelog at the foot of 关于: what installing the newer release would bring, in the UI's

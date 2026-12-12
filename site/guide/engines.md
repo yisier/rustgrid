@@ -6,17 +6,29 @@ RustGrid ships native drivers plus one generic ODBC driver, all behind the same 
 
 ## Engines and capabilities
 
-| Connection | What you get |
-| --- | --- |
-| **MySQL / MariaDB** | Tables, views, stored functions and procedures, accounts and privileges, table designer and `.rgbak` backup. |
-| **PostgreSQL** | Schemas, tables, views, functions / procedures, roles and ACLs, table designer and backup. Object names are schema-qualified. |
-| **SQL Server** | Schemas, tables, views, procedures / functions, logins and roles, table designer and backup. Windows authentication is available in Windows builds. |
-| **Oracle** | Schemas, tables, views, functions / procedures / packages / triggers, users and roles, designer and backup. Connect with a service name, SID or TNS alias. |
-| **SQLite** | A single database file, including SQLCipher 4 and SQLCipher 3 encryption. No server accounts, routines or events. |
-| **ClickHouse** | Databases, tables and views over the HTTP interface. The grid is read-only; the designer edits fields, defaults and comments. |
-| **Redis** | Numbered databases, key namespaces, strings, hashes, lists, sets, sorted sets and streams. Every key opens its own page with TTL and memory. |
-| **MongoDB** | Databases, collections and documents. One document is one grid row, `_id` is the key, and the row form has a JSON view. |
-| **ODBC** | Any installed ODBC driver; the table designer is disabled because a generic driver cannot reproduce indexes and options faithfully. |
+| Connection | Server versions | What you get |
+| --- | --- | --- |
+| **MySQL / MariaDB** | MySQL 5.1+ / MariaDB 10.0+ | Tables, views, stored functions and procedures, accounts and privileges, table designer and `.rgbak` backup. |
+| **PostgreSQL** | 9.3+ | Schemas, tables, views, functions / procedures, roles and ACLs, table designer and backup. Object names are schema-qualified. |
+| **SQL Server** | 2016+ | Schemas, tables, views, procedures / functions, logins and roles, table designer and backup. Windows authentication is available in Windows builds. |
+| **Oracle** | 19c+ (19c / 21c / 26ai tested) | Schemas, tables, views, functions / procedures / packages / triggers, users and roles, designer and backup. Connect with a service name, SID or TNS alias. |
+| **SQLite** | SQLite 3.x; SQLCipher 3–4 | A single database file, including SQLCipher 4 and SQLCipher 3 encryption. No server accounts, routines or events. |
+| **ClickHouse** | 23.9+ | Databases, tables and views over the HTTP interface. The grid is read-only; the designer edits fields, defaults and comments. |
+| **Redis** | 2.8+ (streams 5.0+, ACL 6.0+) | Numbered databases, key namespaces, strings, hashes, lists, sets, sorted sets and streams. Every key opens its own page with TTL and memory. |
+| **MongoDB** | 3.6+ | Databases, collections and documents. One document is one grid row, `_id` is the key, and the row form has a JSON view. |
+| **ODBC** | Depends on the installed driver | Any installed ODBC driver; the table designer is disabled because a generic driver cannot reproduce indexes and options faithfully. |
+
+Version notes:
+
+- **SQL Server** 2012/2014 can connect (Tiberius speaks their TDS versions), but object drops and
+  backup/restore use `DROP … IF EXISTS`, which SQL Server 2016 introduced. 2016+ is the supported
+  minimum; 2012/2014 can browse, query and edit.
+- **ClickHouse** 23.9 is the minimum for the designer's table-comment edit
+  (`ALTER TABLE … MODIFY COMMENT`). Older servers can still be browsed, queried and exported.
+- **Redis** works over RESP2 from 2.8, so that is the floor; streams need 5.0 and ACLs need 6.0.
+- **MongoDB** 3.6 is the first release with `OP_MSG` and sessions, which the driver uses.
+- **MySQL** 5.1 / **MariaDB** 10.0 are the oldest protocol versions the driver handles; newer
+  MySQL 8.x/9.x and MariaDB 11.x are supported.
 
 The generic ODBC driver is a fallback for engines without a native Rust driver — DB2, Dameng (达梦) and others. It reads the engine from the connection's `odbc.engine` setting and then uses that engine's quoting, paging and literal rules.
 

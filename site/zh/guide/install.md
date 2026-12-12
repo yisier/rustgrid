@@ -14,6 +14,8 @@ RustGrid 是单个原生可执行文件：不需要安装器，也不需要额�
 
 下载包约 10 MB。主题、连接、保存的查询和备份都放在系统配置目录，而不是可执行文件旁边。
 
+各数据库支持的服务端版本见[支持的引擎](./engines.html)：MySQL 5.1+、MariaDB 10.0+、PostgreSQL 9.3+、SQL Server 2016+、Oracle 19c+、SQLite 3.x、ClickHouse 23.9+、Redis 2.8+、MongoDB 3.6+。
+
 ## 建立第一个连接
 
 1. 点击工具栏 **新建连接**，选择数据库类型，第一次使用建议选 MySQL。

@@ -13,6 +13,7 @@ Configures the interface language, typography and query execution behaviour.
 ### Appearance & Fonts
 
 - **Interface language** changes the display language of menus and messages immediately. English, Simplified Chinese and Russian are available.
+- **Theme** switches between light, dark and the system appearance. It is the same setting as the title bar's theme menu, kept here as a second entry point; the pick takes effect with **Apply** or **OK**.
 - **Navigation panel** sets the font family and size of the connection tree and the object lists.
 - **Main panel** sets the default font for tab bars, status bars and dialogs.
 

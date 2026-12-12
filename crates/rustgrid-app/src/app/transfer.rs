@@ -292,17 +292,24 @@ impl AppView {
                     root
                 },
             );
-            match opened {
-                Ok(handle) => app.update(cx, |app, cx| {
-                    app.export_connections_window = Some(handle);
-                    cx.notify();
-                }),
-                Err(error) => app.update(cx, |app, cx| {
-                    app.export_connections_dialog = None;
-                    app.error_dialog = Some(error.to_string());
-                    cx.notify();
-                }),
-            }
+            cx.spawn(async move |cx| {
+                let opened = opened.await;
+                cx.update(|cx| {
+                    app.update(cx, |app, cx| {
+                        match opened {
+                            Ok(handle) => {
+                                app.export_connections_window = Some(handle);
+                            }
+                            Err(error) => {
+                                app.export_connections_dialog = None;
+                                app.error_dialog = Some(error.to_string());
+                            }
+                        }
+                        cx.notify();
+                    })
+                });
+            })
+            .detach();
         });
     }
 

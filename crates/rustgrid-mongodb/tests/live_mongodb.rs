@@ -6,6 +6,9 @@
 //! cargo test -p rustgrid-mongodb -- --ignored
 //! ```
 //!
+//! Set `RUSTGRID_MONGODB_AUTH=none` for a server without authentication (the user name and
+//! password are then left empty).
+//!
 //! The round-trip test always uses and drops its own `rustgrid_live` database; the read-only type
 //! test reads `RUSTGRID_MONGODB_DATABASE` (default `test`).
 
@@ -23,17 +26,28 @@ fn env(key: &str, fallback: &str) -> String {
 }
 
 async fn connect() -> Box<dyn Connection> {
+    let anonymous = env("RUSTGRID_MONGODB_AUTH", "scram").eq_ignore_ascii_case("none");
     let mut options = BTreeMap::new();
     options.insert(
         rustgrid_mongodb::OPT_AUTH_SOURCE.to_string(),
         "admin".to_string(),
     );
+    if anonymous {
+        options.insert(
+            rustgrid_mongodb::OPT_AUTH_MECHANISM.to_string(),
+            "none".to_string(),
+        );
+    }
     let config = ConnectionConfig {
         driver: "mongodb".into(),
         host: env("RUSTGRID_MONGODB_HOST", "127.0.0.1"),
         port: env("RUSTGRID_MONGODB_PORT", "27017").parse().unwrap(),
-        username: env("RUSTGRID_MONGODB_USER", "root"),
-        password: Some(env("RUSTGRID_MONGODB_PASSWORD", "Root123!")),
+        username: if anonymous {
+            String::new()
+        } else {
+            env("RUSTGRID_MONGODB_USER", "root")
+        },
+        password: (!anonymous).then(|| env("RUSTGRID_MONGODB_PASSWORD", "Root123!")),
         database: Some("admin".to_string()),
         options,
         settings: ConnectionOptions::default(),

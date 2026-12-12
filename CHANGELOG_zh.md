@@ -6,6 +6,38 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.23] - 2026-12-11
+
+### 新增
+
+- 连接树：右键数据库可设置本地备注，在库名后淡色显示并支持搜索
+  （[#79](https://github.com/yisier/rustgrid/issues/79)）。
+- 表设计器：timestamp、datetime 列支持「根据当前时间戳更新」
+  （[#89](https://github.com/yisier/rustgrid/issues/89)），MySQL 和 Oracle 的字符串字段会填入默认
+  长度（[#84](https://github.com/yisier/rustgrid/issues/84)）。
+- MongoDB：支持 3.6 及以上服务端（含 4.2）
+  （[#87](https://github.com/yisier/rustgrid/issues/87)），无认证连接时用户名可选
+  （[#88](https://github.com/yisier/rustgrid/issues/88)）。
+- 编辑表单：新增关闭按钮和密码显示切换，多行编辑框高度按字段记住。
+- 选项：「常规」页新增主题选择（[#82](https://github.com/yisier/rustgrid/issues/82)）。
+- 关于：新增 GitHub 仓库链接。
+
+### 变更
+
+- 编辑表单：切换行和滚动时复用字段编辑器，不再逐行重建，输入更流畅。
+
+### 修复
+
+- 表格：日期选择器识别 datetime2、datetimeoffset、smalldatetime 和 timestamp 列。
+- 表格：MySQL 未排序的分页按主键排序，保存记录后行不再错位。
+- 表格：字段筛选的「全选 / 反选」只作用于搜索结果。
+- 查询：语句中含逗号时单表结果仍可编辑。
+- 标签页：设计表打开时双击表格能正常切换
+  （[#83](https://github.com/yisier/rustgrid/issues/83)）。
+- 文件对话框：无标准扩展名的文件可通过「所有文件」选择
+  （[#86](https://github.com/yisier/rustgrid/issues/86)）。
+- MongoDB：匿名连接需要认证的服务器时，连接阶段即给出提示并已本地化。
+
 ## [0.1.22] - 2026-12-09
 
 ### 新增

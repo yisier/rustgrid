@@ -109,6 +109,13 @@ impl TextArea {
         self
     }
 
+    /// Take an edit the editor reported but this wrapper has not flushed to its host yet. The
+    /// row form uses it to stage the last keystroke on the row it was typed on before the form
+    /// starts showing another row.
+    pub(crate) fn take_pending_change(&mut self) -> Option<String> {
+        self.pending_change.take()
+    }
+
     /// The editor's text: the pending programmatic value before the first render, the live state
     /// afterwards.
     pub(crate) fn current_text(&self, cx: &App) -> Option<String> {
@@ -124,6 +131,10 @@ impl TextArea {
     /// Replace the whole document. Applied on the next render, where the state can take a window.
     pub(crate) fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.pending_text = Some(text.into());
+        // A programmatic rewrite supersedes an edit the host has not been told about yet (the
+        // row form's row switch sets the next row's values); dispatching that stale change
+        // afterwards would re-stage the previous row's text.
+        self.pending_change = None;
         cx.notify();
     }
 

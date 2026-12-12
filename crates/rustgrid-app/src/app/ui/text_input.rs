@@ -45,6 +45,8 @@ pub(crate) type TextArrowCallback = Rc<dyn Fn(bool, &mut Window, &mut App) + 'st
 /// Construction options for [`TextInput`].
 #[derive(Default)]
 pub(crate) struct TextInputOptions {
+    /// Renders the value as a password, with a trailing eye button that toggles the plaintext so a
+    /// typed secret can be checked (or copied) without retyping it.
     pub masked: bool,
     pub placeholder: SharedString,
     /// Rejects characters the input should not accept (e.g. digits-only fields). `None` accepts
@@ -168,6 +170,13 @@ impl TextInput {
         // run); dispatching that stale change afterwards would re-stage the value we just dropped.
         self.pending_change = None;
         cx.notify();
+    }
+
+    /// Take an edit the inner input accepted but this wrapper has not flushed to its host yet.
+    /// The row form uses it to stage the last keystroke on the row it was typed on before the
+    /// form starts showing another row.
+    pub(crate) fn take_pending_change(&mut self) -> Option<String> {
+        self.pending_change.take()
     }
 
     /// The text currently shown in the field, including an edit the wrapper has not flushed back
@@ -454,6 +463,11 @@ impl Render for TextInput {
             .cleanable(self.clearable)
             .readonly(self.readonly)
             .text_size(px(self.text_size.unwrap_or(DEFAULT_TEXT_SIZE)));
+        if self.masked {
+            // The kit's own eye button flips the input state's masked presentation, so the value is
+            // hidden again as soon as the user toggles it back or the field is reopened.
+            input = input.mask_toggle();
+        }
         if self.bare {
             // Blend into the cell: no inset, so the caret and text line up with the cell text.
             input = input.px(px(0.0)).py(px(0.0));
@@ -476,9 +490,7 @@ impl Render for TextInput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{
-        Bounds, Point, TestAppContext, VisualTestContext, WindowBounds, WindowOptions, size,
-    };
+    use gpui::{TestAppContext, VisualTestContext, size};
     use std::cell::Cell;
 
     /// A field whose Up/Down presses are recorded, standing in for a list popup's search box.
@@ -501,26 +513,14 @@ mod tests {
     #[gpui_kit::test]
     fn ctrl_z_undoes_typing(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let (handle, view) = cx.update(|cx| {
+        let view = cx.update(|cx| {
             let field = cx
                 .new(|cx| TextInput::new(Theme::light(), "hello", TextInputOptions::default(), cx));
-            let view = cx.new(|_cx| ArrowHarness {
+            cx.new(|_cx| ArrowHarness {
                 field: field.clone(),
-            });
-            let (handle, _window) = gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Point::default(),
-                        size: size(px(400.), px(200.)),
-                    })),
-                    ..Default::default()
-                },
-                cx,
-                |_, _| view.clone(),
-            )
-            .expect("open test window");
-            (handle, view)
+            })
         });
+        let (handle, view) = crate::app::open_test_window(cx, size(px(400.), px(200.)), view);
         let mut cx = VisualTestContext::from_window(handle, cx);
         cx.update(|window, cx| {
             let _ = window.draw(cx);
@@ -555,26 +555,14 @@ mod tests {
     #[gpui_kit::test]
     fn select_all_makes_the_next_keystroke_replace_the_value(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let (handle, view) = cx.update(|cx| {
+        let view = cx.update(|cx| {
             let field = cx
                 .new(|cx| TextInput::new(Theme::light(), "hello", TextInputOptions::default(), cx));
-            let view = cx.new(|_cx| ArrowHarness {
+            cx.new(|_cx| ArrowHarness {
                 field: field.clone(),
-            });
-            let (handle, _window) = gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Point::default(),
-                        size: size(px(400.), px(200.)),
-                    })),
-                    ..Default::default()
-                },
-                cx,
-                |_, _| view.clone(),
-            )
-            .expect("open test window");
-            (handle, view)
+            })
         });
+        let (handle, view) = crate::app::open_test_window(cx, size(px(400.), px(200.)), view);
         let mut cx = VisualTestContext::from_window(handle, cx);
         cx.update(|window, cx| {
             let _ = window.draw(cx);
@@ -603,29 +591,17 @@ mod tests {
     #[gpui_kit::test]
     fn a_readonly_field_keeps_its_text(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let (handle, view) = cx.update(|cx| {
+        let view = cx.update(|cx| {
             let options = TextInputOptions {
                 readonly: true,
                 ..Default::default()
             };
             let field = cx.new(|cx| TextInput::new(Theme::light(), "TPCC261022402", options, cx));
-            let view = cx.new(|_cx| ArrowHarness {
+            cx.new(|_cx| ArrowHarness {
                 field: field.clone(),
-            });
-            let (handle, _window) = gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Point::default(),
-                        size: size(px(400.), px(200.)),
-                    })),
-                    ..Default::default()
-                },
-                cx,
-                |_, _| view.clone(),
-            )
-            .expect("open test window");
-            (handle, view)
+            })
         });
+        let (handle, view) = crate::app::open_test_window(cx, size(px(400.), px(200.)), view);
         let mut cx = VisualTestContext::from_window(handle, cx);
         cx.update(|window, cx| {
             let _ = window.draw(cx);
@@ -660,7 +636,7 @@ mod tests {
         let sink = recorded.clone();
         let slot: Rc<RefCell<Option<Entity<TextInput>>>> = Rc::new(RefCell::new(None));
         let slot_for_callback = slot.clone();
-        let (handle, view) = cx.update(|cx| {
+        let view = cx.update(|cx| {
             let field = cx.new(|cx| {
                 TextInput::new(Theme::light(), "abc", TextInputOptions::default(), cx).on_submit(
                     Rc::new(move |_window, cx| {
@@ -670,23 +646,11 @@ mod tests {
                 )
             });
             *slot.borrow_mut() = Some(field.clone());
-            let view = cx.new(|_cx| ArrowHarness {
+            cx.new(|_cx| ArrowHarness {
                 field: field.clone(),
-            });
-            let (handle, _window) = gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Point::default(),
-                        size: size(px(400.), px(200.)),
-                    })),
-                    ..Default::default()
-                },
-                cx,
-                |_, _| view.clone(),
-            )
-            .expect("open test window");
-            (handle, view)
+            })
         });
+        let (handle, view) = crate::app::open_test_window(cx, size(px(400.), px(200.)), view);
         let mut cx = VisualTestContext::from_window(handle, cx);
         cx.update(|window, cx| {
             let _ = window.draw(cx);
@@ -718,7 +682,7 @@ mod tests {
         cx.update(gpui_kit::init);
         let slot: Rc<RefCell<Option<Entity<TextInput>>>> = Rc::new(RefCell::new(None));
         let slot_for_callback = slot.clone();
-        let (handle, view) = cx.update(|cx| {
+        let view = cx.update(|cx| {
             let field = cx.new(|cx| {
                 TextInput::new(Theme::light(), "typed", TextInputOptions::default(), cx).on_cancel(
                     Rc::new(move |_window, cx| {
@@ -728,23 +692,11 @@ mod tests {
                 )
             });
             *slot.borrow_mut() = Some(field.clone());
-            let view = cx.new(|_cx| ArrowHarness {
+            cx.new(|_cx| ArrowHarness {
                 field: field.clone(),
-            });
-            let (handle, _window) = gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Point::default(),
-                        size: size(px(400.), px(200.)),
-                    })),
-                    ..Default::default()
-                },
-                cx,
-                |_, _| view.clone(),
-            )
-            .expect("open test window");
-            (handle, view)
+            })
         });
+        let (handle, view) = crate::app::open_test_window(cx, size(px(400.), px(200.)), view);
         let mut cx = VisualTestContext::from_window(handle, cx);
         cx.update(|window, cx| {
             let _ = window.draw(cx);
@@ -778,7 +730,7 @@ mod tests {
         cx.update(gpui_kit::init);
         let pressed: Rc<Cell<Vec<bool>>> = Rc::new(Cell::new(Vec::new()));
         let sink = pressed.clone();
-        let (handle, view) = cx.update(|cx| {
+        let view = cx.update(|cx| {
             let field = cx.new(|cx| {
                 TextInput::new(Theme::light(), "sql", TextInputOptions::default(), cx).on_arrow(
                     Rc::new(move |down, _window, _cx| {
@@ -788,23 +740,11 @@ mod tests {
                     }),
                 )
             });
-            let view = cx.new(|_cx| ArrowHarness {
+            cx.new(|_cx| ArrowHarness {
                 field: field.clone(),
-            });
-            let (handle, _window) = gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Point::default(),
-                        size: size(px(400.), px(200.)),
-                    })),
-                    ..Default::default()
-                },
-                cx,
-                |_, _| view.clone(),
-            )
-            .expect("open test window");
-            (handle, view)
+            })
         });
+        let (handle, view) = crate::app::open_test_window(cx, size(px(400.), px(200.)), view);
         let mut cx = VisualTestContext::from_window(handle, cx);
         // The inner gpui-kit state only exists after the first draw, and focus must go to it (the
         // wrapper forwards focus), which is what `focus_state` does.

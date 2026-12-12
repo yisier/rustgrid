@@ -54,18 +54,19 @@ MongoDB 数据库管理工具。它的界面布局和交互习惯对齐 Navicat�
 
 ## 支持的数据库
 
-| 引擎                       | 状态                              |
-| -------------------------- | --------------------------------- |
-| MySQL / MariaDB            | 已支持                            |
-| SQLite / SQLCipher         | 已支持（SQLCipher 3/4 加密）      |
-| SQL Server                 | 已支持                            |
-| PostgreSQL                 | 已支持                            |
-| Oracle                     | 已支持                            |
-| Redis                      | 已支持（单机 / Sentinel / 集群）  |
-| MongoDB                    | 已支持（集合 / 文档 / JSON 命令） |
-| ClickHouse                 | 支持（HTTP；网格只读）          |
-| StarRocks                  | 通过 MySQL 兼容模式               |
-| DB2、达梦 等               | 通过通用 ODBC                     |
+| 引擎                       | 服务端版本                        | 状态                              |
+| -------------------------- | --------------------------------- | --------------------------------- |
+| MySQL                      | 5.1+                              | 已支持                            |
+| MariaDB                    | 10.0+                             | 已支持                            |
+| SQLite / SQLCipher         | SQLite 3.x；SQLCipher 3/4         | 已支持（SQLCipher 3/4 加密）      |
+| SQL Server                 | 2016+                             | 已支持                            |
+| PostgreSQL                 | 9.3+                              | 已支持                            |
+| Oracle                     | 19c+                              | 已支持（已测试 19c / 21c / 26ai） |
+| Redis                      | 2.8+                              | 已支持（单机 / Sentinel / 集群）  |
+| MongoDB                    | 3.6+                              | 已支持（集合 / 文档 / JSON 命令） |
+| ClickHouse                 | 23.9+                             | 支持（HTTP；网格只读）          |
+| StarRocks                  | 2.x+                              | 通过 MySQL 兼容模式               |
+| DB2、达梦 等               | 取决于已安装的 ODBC 驱动          | 通过通用 ODBC                     |
 
 ## 功能
 

@@ -1017,6 +1017,30 @@ impl GridFieldLayout {
         }
         self.hidden = inverted;
     }
+
+    /// Flip the visibility of `names` only: 反选 while the popup's search shows a filtered list, so
+    /// only the visible rows are inverted. The rest of the layout is untouched, and the whole grid
+    /// still keeps one visible field — a flip that would hide every field leaves the first matching
+    /// one shown (the same rule as [`Self::invert_visibility`]).
+    pub fn invert_visibility_in(&mut self, names: &BTreeSet<String>) {
+        if names.is_empty() || self.order.len() <= 1 {
+            return;
+        }
+        let mut next = self.hidden.clone();
+        for name in names {
+            if !next.remove(name) {
+                next.insert(name.clone());
+            }
+        }
+        // If the flip hid every field, the first matching one stays shown — the same safety rule
+        // as the unfiltered inversion.
+        if self.order.iter().all(|name| next.contains(name))
+            && let Some(first) = self.order.iter().find(|name| names.contains(*name))
+        {
+            next.remove(first);
+        }
+        self.hidden = next;
+    }
 }
 
 /// Apply `order` (the display position each element's *source* index belongs at) to `values` in
@@ -1328,16 +1352,17 @@ pub(crate) fn page_display_sql(
             )
         })
         .collect::<Vec<_>>();
-    // `OFFSET … FETCH NEXT` is only legal after an `ORDER BY`. With no sort of the user's, the
-    // engine orders by the primary key (both drivers do), and without one SQL Server accepts a
-    // constant ordering while Oracle takes a positional one.
-    if order.is_empty() && dialect.paging_needs_order() {
+    // With no sort of the user's, the driver pages by the primary key: MySQL has no guaranteed
+    // row order without `ORDER BY`, and `OFFSET … FETCH NEXT` is not even legal before one. SQLite
+    // and ClickHouse keep their natural order. A paged engine without a primary key gets a
+    // constant/positional order that its syntax accepts.
+    if order.is_empty() && (dialect.paging_needs_order() || dialect == DriverDialect::Mysql) {
         order = columns
             .iter()
             .filter(|column| column.primary_key)
             .map(|column| dialect.quote_identifier(&column.name))
             .collect();
-        if order.is_empty() {
+        if order.is_empty() && dialect.paging_needs_order() {
             order.push(match dialect {
                 DriverDialect::Oracle => "1".to_string(),
                 _ => "(SELECT NULL)".to_string(),
@@ -1899,6 +1924,34 @@ mod tests {
         assert!(only.hidden.is_empty());
     }
 
+    #[test]
+    fn inverting_a_filtered_field_list_only_flips_the_matches() {
+        let table = columns(&["a", "b", "c", "d"]);
+        let set = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+        let mut layout = GridFieldLayout::default();
+        layout.order = layout.resolved_order(&table);
+        // b and c are the search result: they flip, a and d keep their visibility.
+        layout.invert_visibility_in(&set(&["b", "c"]));
+        assert_eq!(layout.hidden, hidden(&["b", "c"]));
+        // A hidden match comes back while a shown one goes away.
+        let mut partial = GridFieldLayout {
+            hidden: hidden(&["b"]),
+            ..Default::default()
+        };
+        partial.order = partial.resolved_order(&table);
+        partial.invert_visibility_in(&set(&["b", "c"]));
+        assert_eq!(partial.hidden, hidden(&["c"]));
+        // When the only visible field is in the search result, it stays: the grid never ends up
+        // with no columns.
+        let mut last = GridFieldLayout {
+            hidden: hidden(&["a", "c", "d"]),
+            ..Default::default()
+        };
+        last.order = last.resolved_order(&table);
+        last.invert_visibility_in(&set(&["b"]));
+        assert_eq!(last.hidden, hidden(&["a", "c", "d"]));
+    }
+
     /// Each engine's paging statement is shown with its own quoting and paging syntax, so a
     /// PostgreSQL page no longer reads as MySQL's `LIMIT 0,1000`.
     #[test]
@@ -1914,6 +1967,35 @@ mod tests {
             1000,
         );
         assert_eq!(mysql, "SELECT * FROM `test`.`gen_table` LIMIT 0,1000");
+        // MySQL now pages by the primary key, so the statement on the status line says so too;
+        // SQLite and ClickHouse keep their natural order.
+        let mut keyed = columns(&["id", "name"]);
+        keyed[0].primary_key = true;
+        let keyed_mysql = page_display_sql(
+            DriverDialect::Mysql,
+            "test",
+            "gen_table",
+            &[],
+            &[],
+            &keyed,
+            0,
+            1000,
+        );
+        assert_eq!(
+            keyed_mysql,
+            "SELECT * FROM `test`.`gen_table` ORDER BY `id` LIMIT 0,1000"
+        );
+        let keyed_sqlite = page_display_sql(
+            DriverDialect::Sqlite,
+            "",
+            "gen_table",
+            &[],
+            &[],
+            &keyed,
+            0,
+            1000,
+        );
+        assert!(!keyed_sqlite.contains("ORDER BY"));
 
         let postgres = page_display_sql(
             DriverDialect::Postgres,

@@ -1875,7 +1875,7 @@ impl AppView {
         let app_entity = cx.entity();
         let focus = self.sync_window_focus.clone();
         cx.defer(move |cx: &mut App| {
-            let Some(app) = weak.upgrade() else {
+            let Some(_app) = weak.upgrade() else {
                 return;
             };
             let bounds = Bounds::centered(None, size(px(1120.0), px(720.0)), cx);
@@ -1909,20 +1909,9 @@ impl AppView {
                     root
                 },
             );
-            match opened {
-                Ok(handle) => {
-                    app.update(cx, |app, cx| {
-                        app.sync_window = Some(handle);
-                        cx.notify();
-                    });
-                }
-                Err(error) => {
-                    app.update(cx, |app, cx| {
-                        app.error_dialog = Some(error.to_string());
-                        cx.notify();
-                    });
-                }
-            }
+            store_opened_window(weak.clone(), opened, cx, |app, handle| {
+                app.sync_window = Some(handle);
+            });
         });
     }
 
@@ -5443,7 +5432,9 @@ impl AppView {
                 .text_color(rgb(theme.text_muted))
                 .child(t!("sync.options.limit", rows = SYNC_MAX_ROWS).to_string()),
         );
-        let popup = deferred(panel).with_priority(SYNC_POPUP_PRIORITY);
+        let popup = deferred(panel)
+            .with_priority(SYNC_POPUP_PRIORITY)
+            .beyond_window();
         div()
             .absolute()
             .inset_0()

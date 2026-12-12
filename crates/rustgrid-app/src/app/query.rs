@@ -1378,7 +1378,7 @@ impl AppView {
                             continue;
                         }
                         Ok(Err(error)) => {
-                            let message = error.to_string();
+                            let message = super::widgets::error_text(&error);
                             let _ = this.update(cx, |view, cx| {
                                 view.batch_set_target_state(
                                     index,
@@ -1392,7 +1392,7 @@ impl AppView {
                             continue;
                         }
                         Err(error) => {
-                            let message = Error::other(error).to_string();
+                            let message = super::widgets::error_text(&Error::other(error));
                             let _ = this.update(cx, |view, cx| {
                                 view.batch_set_target_state(
                                     index,

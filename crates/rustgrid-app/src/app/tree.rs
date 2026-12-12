@@ -320,6 +320,7 @@ impl AppView {
         self.connections.remove(index);
         if let Some(id) = removed_id {
             groups::remove_connection_entry(&mut self.tree_layout, &id);
+            self.database_remarks.remove(&id);
         }
 
         let active_query_id = self
@@ -468,7 +469,7 @@ impl AppView {
                         }
 
                         let authentication = matches!(&error, Error::Authentication(_));
-                        let message = error.to_string();
+                        let message = super::widgets::error_text(&error);
 
                         // A failed attempt leaves nothing to keep open: drop back to the normal
                         // closed state (grey icon) instead of a red failed one.
@@ -2110,10 +2111,12 @@ impl AppView {
         let clipboard = self.grid_clipboard.clone();
         let entity = cx.new(|cx| GridView::new(state, app, runtime, theme, clipboard, cx));
         self.grids.push(entity.clone());
-        self.active_grid = Some(self.grids.len() - 1);
-        // The grid takes the keyboard focus when its tab opens, so Insert / F5 / the spreadsheet
-        // keys work without clicking into the grid first.
-        self.grid_focus_pending = true;
+        // Switch to the new grid through the same path a tab click takes: it clears the other
+        // active tab targets (a designer or query left active would keep the content pane while
+        // the new tab is also painted active), syncs the toolbar section and moves the tree
+        // cursor. The tree updates inside it are deferred, so this is safe from a tree row's own
+        // listener.
+        self.activate_grid(Some(self.grids.len() - 1), cx);
         entity.update(cx, |grid, cx| grid.load_page(cx));
 
         if let Some(connection) = status_connection {
@@ -2178,36 +2181,35 @@ impl AppView {
             // several databases, the selection must follow the tab on screen rather than stay
             // where the last tree click left it. Nothing is expanded — a list/tab selection never
             // opens the tree (the query and backup lists follow the same rule).
-            if let Some(connection_index) = self.connection_index_of(&connection) {
-                if let Some(database_index) =
+            if let Some(connection_index) = self.connection_index_of(&connection)
+                && let Some(database_index) =
                     self.database_index_by_name(connection_index, &database)
-                {
-                    self.tree_selection.clear();
-                    // A table/view tab highlights its own leaf; a key grid (Redis) has no leaf in
-                    // the tree, so it falls back to the database row. A tab opened from the
-                    // connection tree runs inside that pane's own update, so the tree cursor
-                    // update is deferred by `reveal_object_in_tree`.
-                    let kind = if is_view {
-                        objects::ObjectLeafKind::View
-                    } else {
-                        objects::ObjectLeafKind::Table
-                    };
-                    let revealed = !is_key
-                        && self.reveal_object_in_tree(
-                            connection_index,
-                            database_index,
-                            &table,
-                            kind,
-                            cx,
-                        );
-                    if !revealed {
-                        let pane = self.tree_pane.clone();
-                        cx.defer(move |cx| {
-                            pane.update(cx, |pane, cx| {
-                                pane.select_database(connection_index, database_index, cx);
-                            });
+            {
+                self.tree_selection.clear();
+                // A table/view tab highlights its own leaf; a key grid (Redis) has no leaf in
+                // the tree, so it falls back to the database row. A tab opened from the
+                // connection tree runs inside that pane's own update, so the tree cursor
+                // update is deferred by `reveal_object_in_tree`.
+                let kind = if is_view {
+                    objects::ObjectLeafKind::View
+                } else {
+                    objects::ObjectLeafKind::Table
+                };
+                let revealed = !is_key
+                    && self.reveal_object_in_tree(
+                        connection_index,
+                        database_index,
+                        &table,
+                        kind,
+                        cx,
+                    );
+                if !revealed {
+                    let pane = self.tree_pane.clone();
+                    cx.defer(move |cx| {
+                        pane.update(cx, |pane, cx| {
+                            pane.select_database(connection_index, database_index, cx);
                         });
-                    }
+                    });
                 }
             }
         }

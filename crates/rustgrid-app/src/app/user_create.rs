@@ -1851,7 +1851,7 @@ impl AppView {
             None => t!("user.create.title").to_string(),
         };
         cx.defer(move |cx: &mut App| {
-            let Some(app) = weak.upgrade() else {
+            let Some(_app) = weak.upgrade() else {
                 return;
             };
             let bounds = Bounds::centered(None, size(px(900.0), px(720.0)), cx);
@@ -1874,16 +1874,9 @@ impl AppView {
                     root
                 },
             );
-            match opened {
-                Ok(handle) => app.update(cx, |app, cx| {
-                    app.create_user_window = Some(handle);
-                    cx.notify();
-                }),
-                Err(error) => app.update(cx, |app, cx| {
-                    app.error_dialog = Some(error.to_string());
-                    cx.notify();
-                }),
-            }
+            store_opened_window(weak.clone(), opened, cx, |app, handle| {
+                app.create_user_window = Some(handle);
+            });
         });
     }
 

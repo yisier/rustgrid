@@ -55,18 +55,19 @@ Click a screenshot to view it full size.
 
 ## Supported databases
 
-| Engine                 | Status                                      |
-| ---------------------- | ------------------------------------------- |
-| MySQL / MariaDB        | Supported                                   |
-| SQLite / SQLCipher     | Supported (SQLCipher 3/4 encryption)        |
-| SQL Server             | Supported                                   |
-| PostgreSQL             | Supported                                   |
-| Oracle                 | Supported                                   |
-| ClickHouse             | Supported (HTTP; read-only grid)            |
-| Redis                  | Supported (standalone / Sentinel / Cluster) |
-| MongoDB                | Supported (collections, documents, JSON commands) |
-| StarRocks              | via MySQL compatibility mode                |
-| DB2, Dameng, ...       | via generic ODBC                            |
+| Engine                 | Server versions                  | Status                                      |
+| ---------------------- | -------------------------------- | ------------------------------------------- |
+| MySQL                  | 5.1+                             | Supported                                   |
+| MariaDB                | 10.0+                            | Supported                                   |
+| SQLite / SQLCipher     | SQLite 3.x; SQLCipher 3/4        | Supported (SQLCipher 3/4 encryption)        |
+| SQL Server             | 2016+                            | Supported                                   |
+| PostgreSQL             | 9.3+                             | Supported                                   |
+| Oracle                 | 19c+                             | Supported (19c / 21c / 26ai tested)         |
+| ClickHouse             | 23.9+                            | Supported (HTTP; read-only grid)            |
+| Redis                  | 2.8+                             | Supported (standalone / Sentinel / Cluster) |
+| MongoDB                | 3.6+                             | Supported (collections, documents, JSON commands) |
+| StarRocks              | 2.x+                             | via MySQL compatibility mode                |
+| DB2, Dameng, ...       | depends on the ODBC driver       | via generic ODBC                            |
 
 ## Features
 

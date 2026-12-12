@@ -14,6 +14,8 @@ RustGrid is a single native executable: there is no installer and no runtime to 
 
 The download is around 10 MB. Themes, connections, saved queries and backups live in the OS configuration directory, not beside the executable.
 
+Server version ranges are listed on [Supported engines](./engines.html): MySQL 5.1+, MariaDB 10.0+, PostgreSQL 9.3+, SQL Server 2016+, Oracle 19c+, SQLite 3.x, ClickHouse 23.9+, Redis 2.8+ and MongoDB 3.6+.
+
 ## Make the first connection
 
 1. Click **New Connection** in the toolbar and pick an engine. MySQL is a good first choice.
