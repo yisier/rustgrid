@@ -28,7 +28,7 @@ use super::{
     NewQueryTab, NextTab, OBJECT_LIST_CONTEXT, ObjectDown, ObjectEnd, ObjectFocusSearch,
     ObjectHome, ObjectLeft, ObjectOpen, ObjectPageDown, ObjectPageUp, ObjectRename, ObjectRight,
     ObjectSelectAll, ObjectUp, OpenTransferConfig, PAGE_CONTEXT, PasteBackupFile, PasteQueryFile,
-    PrevTab, QUERY_EDITOR_CONTEXT, QUERY_LIST_CONTEXT, QueryFocusSearch, ROW_FORM_CONTEXT,
+    PrevTab, QUERY_EDITOR_CONTEXT, QUERY_LIST_CONTEXT, QueryFocusSearch, QuitApp, ROW_FORM_CONTEXT,
     RefreshPage, RenameBackupFile, RenameQueryFile, RunQuery, RunSelectedQuery, SaveDesign,
     SaveQuery, SaveRowForm, SelectAllBackups, SelectAllOccurrences, SelectAllQueries,
     SelectAllStatusSql, SelectAllTransfers, SwapLineUp, TRANSFER_LIST_CONTEXT, TREE_CONTEXT,
@@ -291,6 +291,18 @@ pub(super) const COMMANDS: &[Command] = &[
         // ⌘Q quits on macOS.
         mac_defaults: Some(&["cmd-shift-n"]),
         bind: bind!(NewQueryTab),
+    },
+    Command {
+        id: "general.quit",
+        label_key: "keymap.general.quit",
+        group: CommandGroup::General,
+        context: WORKSPACE_CONTEXT,
+        // No universal default: Ctrl+Q is already `general.new_query` off macOS, and closing
+        // through the window chrome (Alt+F4, the window manager's own binding) already works
+        // there without a binding of its own.
+        defaults: &[],
+        mac_defaults: Some(&["cmd-q"]),
+        bind: bind!(QuitApp),
     },
     nav_command!(
         CommandGroup::General,

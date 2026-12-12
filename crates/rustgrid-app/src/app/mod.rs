@@ -10,12 +10,12 @@ use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Corners,
     CursorStyle, DismissEvent, DispatchPhase, Div, DragMoveEvent, Entity, ExternalPaths,
     FocusHandle, FontWeight, HighlightStyle, ImageSource, KeyBinding, KeyDownEvent, Keystroke,
-    ListHorizontalSizingBehavior, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, OperatingSystem, Pixels, Point, Render, Resource, ScrollDelta, ScrollEvent,
-    ScrollHandle, ScrollStrategy, SharedString, Stateful, StyledText, Subscription, Svg,
-    TextLayout, UniformListScrollHandle, WeakEntity, Window, WindowBounds, WindowHandle, WindowId,
-    WindowOptions, canvas, deferred, div, img, prelude::*, px, relative, rgb, rgba, size, svg,
-    uniform_list,
+    ListHorizontalSizingBehavior, Menu, MenuItem, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, Point, Render, Resource, ScrollDelta,
+    ScrollEvent, ScrollHandle, ScrollStrategy, SharedString, Stateful, StyledText, Subscription,
+    Svg, TextLayout, UniformListScrollHandle, WeakEntity, Window, WindowBounds, WindowHandle,
+    WindowId, WindowOptions, canvas, deferred, div, img, prelude::*, px, relative, rgb, rgba, size,
+    svg, uniform_list,
 };
 use rustgrid_config::{
     AppSettings, ConfigStore, ConnectionGroup, DEFAULT_EDITOR_FONT_SIZE, FieldLayout, GroupEntry,
@@ -166,6 +166,28 @@ gpui::actions!(
 /// The keymap's marker for a workspace-wide command: bound with no key context, so it fires
 /// whatever has focus (or nothing), and handled at app level (`AppView::new`).
 const WORKSPACE_CONTEXT: &str = "Workspace";
+
+// The native OS application menu's own actions (see `build_app_menus`). `OpenAboutMenu` and
+// `OpenSettingsMenu` have no keystroke of their own — the menu is their only way to fire — while
+// `QuitApp` is also a keymap command (`general.quit`) so ⌘Q keeps working on macOS.
+gpui::actions!(appmenu, [OpenAboutMenu, OpenSettingsMenu, QuitApp]);
+
+/// The native OS application menu: without it macOS shows a bare "RustGrid" menu with nothing in
+/// it (no About, no ⌘Q), since gpui never populates one on its own. One menu, named after the
+/// app, holds the three items every desktop app is expected to offer.
+fn build_app_menus() -> Vec<Menu> {
+    let app_name = t!("app.title").to_string();
+    vec![Menu::new(app_name.clone()).items(vec![
+        MenuItem::action(
+            t!("menu.about", app = app_name.clone()).to_string(),
+            OpenAboutMenu,
+        ),
+        MenuItem::separator(),
+        MenuItem::action(t!("menu.options").to_string(), OpenSettingsMenu),
+        MenuItem::separator(),
+        MenuItem::action(t!("menu.quit", app = app_name).to_string(), QuitApp),
+    ])]
+}
 
 /// The main content pane's key context (below the workspace commands and above a page's own list
 /// or grid contexts). F5 refreshes the current page from here; a focused grid's deeper
@@ -3491,6 +3513,23 @@ impl AppView {
                 let _ = weak.update(cx, |view, cx| view.cycle_tab(-1, cx));
             });
         }
+        // The native OS application menu (see `build_app_menus`): About / Settings / Quit, since
+        // nothing else populates it and macOS otherwise shows a bare "RustGrid" entry with no ⌘Q.
+        {
+            let weak = cx.weak_entity();
+            (**cx).on_action(move |_: &OpenAboutMenu, cx: &mut App| {
+                let _ = weak.update(cx, |view, cx| view.open_about(cx));
+            });
+            let weak = cx.weak_entity();
+            (**cx).on_action(move |_: &OpenSettingsMenu, cx: &mut App| {
+                let _ = weak.update(cx, |view, cx| view.open_options(cx));
+            });
+            let weak = cx.weak_entity();
+            (**cx).on_action(move |_: &QuitApp, cx: &mut App| {
+                let _ = weak.update(cx, |view, cx| view.request_quit_from_menu(cx));
+            });
+        }
+        cx.set_menus(build_app_menus());
         let app = cx.weak_entity();
         let app_entity = cx.entity();
         let tree_pane = cx.new(|cx| TreePane::new(app.clone(), cx));
@@ -4066,6 +4105,9 @@ impl AppView {
         }
         self.language = language;
         rust_i18n::set_locale(language.locale());
+        // The native menu's labels are plain strings baked in at `set_menus` time, so a language
+        // change has to rebuild and re-apply them.
+        cx.set_menus(build_app_menus());
         // The newer release's notes are fetched in the UI language (see `changelog`), so an
         // available release's notes have to be re-read in the new one.
         self.refresh_update_notes(cx);

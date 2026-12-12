@@ -542,6 +542,27 @@ impl AppView {
         }
     }
 
+    /// The native menu's "Quit" item (and ⌘Q on macOS): the same guarded close as the main
+    /// window's own close button, reached without a `Window` in hand — the global action handler
+    /// that calls this only gets `&mut App`, so the main window is found by id and closed through
+    /// its own handle instead.
+    pub(super) fn request_quit_from_menu(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.should_close_main_window(cx) {
+            return;
+        }
+        let closed = self.main_window_id.and_then(|id| {
+            cx.windows()
+                .into_iter()
+                .find(|handle| handle.window_id() == id)
+        });
+        match closed {
+            Some(handle) => {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            }
+            None => cx.quit(),
+        }
+    }
+
     /// Run the action a pending confirmation was guarding.
     fn run_pending_action(
         &mut self,

@@ -1305,6 +1305,13 @@ impl AppView {
         )
     }
 
+    /// Open the Options window straight to 关于 (the native menu's "About" item).
+    pub(super) fn open_about(&mut self, cx: &mut Context<'_, Self>) {
+        self.open_options(cx);
+        self.options_section = OptionsSection::About;
+        cx.notify();
+    }
+
     /// Open the Options window on `section` and point out the setting `highlight` (an element id)
     /// for a few seconds.
     pub(super) fn open_options_at(
