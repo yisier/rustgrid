@@ -1,10 +1,8 @@
 _version: 1
 app.title: "RustGrid"
-menu.file: "ファイル"
-menu.tools: "ツール"
-menu.view: "表示"
-menu.help: "ヘルプ"
+menu.about: "%{app} について"
 menu.options: "オプション..."
+menu.quit: "%{app} を終了"
 options.title: "オプション"
 options.general: "一般"
 options.general.description: "インターフェースの言語、タイポグラフィ、クエリ実行の挙動を設定します。"

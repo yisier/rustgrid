@@ -1,10 +1,8 @@
 _version: 1
 app.title: "RustGrid"
-menu.file: "File"
-menu.tools: "Tools"
-menu.view: "View"
-menu.help: "Help"
+menu.about: "About %{app}"
 menu.options: "Options..."
+menu.quit: "Quit %{app}"
 options.title: "Options"
 options.general: "General"
 options.general.description: "Configure the interface language, typography and query execution behaviour."

@@ -1,10 +1,8 @@
 _version: 1
 app.title: "RustGrid"
-menu.file: "파일"
-menu.tools: "도구"
-menu.view: "보기"
-menu.help: "도움말"
+menu.about: "%{app} 정보"
 menu.options: "옵션..."
+menu.quit: "%{app} 종료"
 options.title: "옵션"
 options.general: "일반"
 options.general.description: "인터페이스 언어, 타이포그래피 및 쿼리 실행 동작을 구성합니다."

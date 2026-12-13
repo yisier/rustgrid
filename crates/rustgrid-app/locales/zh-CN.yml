@@ -1,10 +1,8 @@
 _version: 1
 app.title: "RustGrid"
-menu.file: "文件"
-menu.tools: "工具"
-menu.view: "查看"
-menu.help: "帮助"
+menu.about: "关于 %{app}"
 menu.options: "选项..."
+menu.quit: "退出 %{app}"
 options.title: "选项"
 options.general: "常规"
 options.general.description: "配置界面语言、字体排印与查询执行行为。"
