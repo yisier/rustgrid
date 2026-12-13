@@ -10,6 +10,31 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [0.1.24] - 2026-12-13
+
+### Added
+
+- Grid: find and replace on the current page, with match case, whole word and Replace All
+  ([#92](https://github.com/yisier/rustgrid/issues/92)).
+- Completion: a table's comment is shown instead of its database name
+  ([#95](https://github.com/yisier/rustgrid/issues/95)).
+- macOS: a native application menu with About, Options and Quit
+  ([#99](https://github.com/yisier/rustgrid/issues/99)).
+- macOS: ⌘Q quits the app and ⌘W closes the tab or the front window
+  ([#98](https://github.com/yisier/rustgrid/issues/98)).
+
+### Changed
+
+- Sync: Start Comparing runs on demand, compares four tables at a time without reading their DDL,
+  and shows progress in the list and the inspector
+  ([#96](https://github.com/yisier/rustgrid/issues/96)).
+- Menus and popups near a window edge can extend past it.
+
+### Fixed
+
+- Theme: dark theme text is dimmer and no longer glares
+  ([#97](https://github.com/yisier/rustgrid/issues/97)).
+
 ## [0.1.23] - 2026-12-11
 
 ### Added

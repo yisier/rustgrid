@@ -6,6 +6,30 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.24] - 2026-12-13
+
+### 新增
+
+- 表格：在当前页查找与替换，支持区分大小写、全字匹配和全部替换
+  （[#92](https://github.com/yisier/rustgrid/issues/92)）。
+- 补全：表名后显示表的注释，不再显示库名
+  （[#95](https://github.com/yisier/rustgrid/issues/95)）。
+- macOS：新增原生应用菜单（关于、选项、退出）
+  （[#99](https://github.com/yisier/rustgrid/issues/99)）。
+- macOS：⌘Q 退出应用，⌘W 关闭标签页或前台窗口
+  （[#98](https://github.com/yisier/rustgrid/issues/98)）。
+
+### 变更
+
+- 同步：改为「开始比较」按需比较，四张表并行进行、结构比对不再读取 DDL，列表和检查器显示进度
+  （[#96](https://github.com/yisier/rustgrid/issues/96)）。
+- 菜单与下拉框在窗口边缘可以超出窗口显示。
+
+### 修复
+
+- 主题：深色模式正文颜色调淡，不再刺眼
+  （[#97](https://github.com/yisier/rustgrid/issues/97)）。
+
 ## [0.1.23] - 2026-12-11
 
 ### 新增
