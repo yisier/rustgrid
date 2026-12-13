@@ -1332,6 +1332,23 @@ pub(crate) fn tag_chip(label: String, _theme: Theme) -> impl IntoElement {
         .child(label)
 }
 
+/// A slim determinate progress bar: the muted track plus an accent fill. `progress` is clamped to
+/// `0.0..=1.0`, so a caller can pass a raw ratio without guarding the ends.
+pub(crate) fn progress_bar(theme: &Theme, progress: f32, height: f32) -> Div {
+    div()
+        .h(px(height))
+        .w_full()
+        .rounded(px(9999.0))
+        .bg(rgb(theme.scroll_track))
+        .child(
+            div()
+                .h_full()
+                .w(gpui::relative(progress.clamp(0.0, 1.0)))
+                .rounded(px(9999.0))
+                .bg(rgb(theme.brand)),
+        )
+}
+
 /// The translucent rubber-band rectangle drawn while a list marquee-selects. `origin` and `current`
 /// are window-space points; the rectangle is clamped to `bounds` so it never spills over the pane.
 pub(crate) fn marquee_rect(

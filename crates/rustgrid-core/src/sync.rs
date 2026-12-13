@@ -587,8 +587,15 @@ pub fn update_row_change(
         let Some(target_position) = find_column(target_columns, &column.name) else {
             continue;
         };
-        let before = display_value(target_row.get(target_position));
-        let after = display_value(source_row.get(source_position));
+        // Identical cells are the common case of a large table: comparing the values first skips
+        // the display formatting (and its allocation) for every unchanged cell.
+        let before_value = target_row.get(target_position);
+        let after_value = source_row.get(source_position);
+        if before_value == after_value {
+            continue;
+        }
+        let before = display_value(before_value);
+        let after = display_value(after_value);
         if before == after {
             continue;
         }

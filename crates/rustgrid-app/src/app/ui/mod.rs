@@ -41,8 +41,8 @@ pub(super) use views::{
     ColumnGrid, DETAIL_BADGE_SIZE, DetailColumns, DetailList, DetailScroll, DetailSort, SortKey,
     ViewMode, approx_text_width, detail_cell_text, detail_column_width, detail_content_width,
     detail_header_cell, detail_header_column, detail_header_row, detail_row, grid_column,
-    grid_columns, grid_item_sized, grid_item_width, leading_icon_badge, marquee_rect, rename_field,
-    reveal_vertically, tag_chip, view_mode_toggle,
+    grid_columns, grid_item_sized, grid_item_width, leading_icon_badge, marquee_rect, progress_bar,
+    rename_field, reveal_vertically, tag_chip, view_mode_toggle,
 };
 
 /// The variant of a push button. See `win_button` / `dialog_button`.

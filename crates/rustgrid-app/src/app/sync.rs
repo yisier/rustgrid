@@ -27,15 +27,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use rustgrid_core::{
-    CellValue, ColumnInfo, DataDiff, ObjectKind, PageRequest, RowChange, RowChangeKind,
-    SchemaChange, SortColumn, TableSchema, TransferMode, delete_row_change, diff_rows, diff_schema,
-    insert_row_change, map_schema, map_table_name, render_change_sql, update_row_change,
-    usable_key_columns,
+    CellValue, ColumnInfo, DataDiff, FilterCondition, FilterNode, FilterOperator, ObjectKind,
+    PageRequest, RowChange, RowChangeKind, SchemaChange, SortColumn, TableSchema, TransferMode,
+    delete_row_change, diff_rows, diff_schema, insert_row_change, map_schema, map_table_name,
+    render_change_sql, update_row_change, usable_key_columns,
 };
 
 use futures_util::StreamExt;
 
-use super::backup::{format_hms, now_timestamp};
+use super::backup::{format_count, format_hms, now_timestamp};
 use super::*;
 use gpui_kit::base::SelectableText;
 
@@ -47,7 +47,7 @@ const SYNC_ROW_HEIGHT: f32 = 26.0;
 const SYNC_PAGE_SIZE: u64 = 500;
 /// Rows fetched per page by the streaming merge comparator. Larger pages keep the number of
 /// `COUNT`-free round trips down without holding a whole table in memory.
-const SYNC_STREAM_PAGE: u64 = 2_000;
+const SYNC_STREAM_PAGE: u64 = 5_000;
 /// The most rows compared per side per table. A larger table reports a truncated (partial) diff
 /// rather than loading everything into memory.
 const SYNC_MAX_ROWS: u64 = 5_000;
@@ -230,6 +230,10 @@ pub(super) struct SyncTable {
     /// from a structure-only mode to one that reads rows clears it, so the page asks for a new
     /// 开始比对 instead of showing a diff it no longer has.
     pub compared: bool,
+    /// Rows the streaming comparison has read for this table, and its row count once the engine
+    /// answered the COUNT. The list row and the inspector show them as a progress bar.
+    pub progress_rows: u64,
+    pub progress_total: Option<u64>,
     /// The comparison was stopped before it finished.
     pub stopped: bool,
     /// The table was written by this session, so its diff is empty.
@@ -255,6 +259,8 @@ impl SyncTable {
             data: DataDiff::default(),
             comparing: false,
             compared: false,
+            progress_rows: 0,
+            progress_total: None,
             stopped: false,
             synced: false,
             force_transfer: false,
@@ -326,6 +332,15 @@ impl SyncTable {
             return (t!("sync.status.error").to_string(), PillTone::Bad);
         }
         if self.comparing {
+            // A row-streaming comparison reports how far it got, so the list row shows a percentage
+            // instead of a static "Comparing" while a large table is read.
+            if let Some(total) = self.progress_total.filter(|total| *total > 0) {
+                let percent = self.progress_rows.saturating_mul(100) / total;
+                return (
+                    t!("sync.status.comparing_percent", percent = percent.min(100)).to_string(),
+                    PillTone::Neutral,
+                );
+            }
             return (t!("sync.status.comparing").to_string(), PillTone::Neutral);
         }
         if self.stopped {
@@ -701,6 +716,40 @@ impl SyncState {
     fn log_line(&mut self, line: String) {
         self.log.push(line);
         self.log_scroll.scroll_to_bottom();
+    }
+}
+
+/// One table's comparison progress and its final result, sent from the Tokio worker over one
+/// channel so the page hears about a large table's row stream while it runs.
+enum CompareEvent {
+    /// Rows read so far for a table, and its row count once the engine answered the COUNT.
+    Progress {
+        index: usize,
+        rows: u64,
+        total: Option<u64>,
+    },
+    /// The table's comparison finished.
+    Done {
+        index: usize,
+        compared: Box<ComparedTable>,
+    },
+}
+
+/// The channel half of [`CompareEvent`], handed to the row stream so a `compare_table` call can
+/// report progress without knowing about the page.
+#[derive(Clone)]
+struct ProgressSink {
+    index: usize,
+    sender: tokio::sync::mpsc::UnboundedSender<CompareEvent>,
+}
+
+impl ProgressSink {
+    fn send(&self, rows: u64, total: Option<u64>) {
+        let _ = self.sender.send(CompareEvent::Progress {
+            index: self.index,
+            rows,
+            total,
+        });
     }
 }
 
@@ -2398,6 +2447,10 @@ impl AppView {
                         let target_database = target_database.clone();
                         let sender = sender.clone();
                         async move {
+                            let progress = ProgressSink {
+                                index: entry.index,
+                                sender: sender.clone(),
+                            };
                             let compared = compare_table(
                                 runtime,
                                 source,
@@ -2410,9 +2463,13 @@ impl AppView {
                                 same_engine,
                                 mode,
                                 source_dialect,
+                                Some(progress),
                             )
                             .await;
-                            let _ = sender.send((entry.index, compared));
+                            let _ = sender.send(CompareEvent::Done {
+                                index: entry.index,
+                                compared: Box::new(compared),
+                            });
                         }
                     })
                     .buffer_unordered(SYNC_COMPARE_CONCURRENCY)
@@ -2421,27 +2478,56 @@ impl AppView {
             });
             let mut applied = 0usize;
             let mut cancelled = false;
-            while let Some((index, compared)) = receiver.recv().await {
+            // Progress events arrive per page; repainting for each would flood the (unvirtualized)
+            // row list, so they are applied silently and only repaint a few times per second.
+            let mut last_progress: Option<Instant> = None;
+            while let Some(event) = receiver.recv().await {
                 // Repaint on the last result of a burst, and every so often inside a long one: a
                 // result that trickles in on a slow link appears at once, while a fast local server
                 // no longer repaints the whole row list once per table.
                 let burst = !receiver.is_empty();
-                let current = this
-                    .update(cx, |app, cx| {
-                        if generation != app.sync.generation {
-                            return false;
+                let current = match event {
+                    CompareEvent::Progress { index, rows, total } => {
+                        let notify = last_progress
+                            .is_none_or(|last| last.elapsed() >= Duration::from_millis(200));
+                        if notify {
+                            last_progress = Some(Instant::now());
                         }
-                        app.apply_sync_comparison(index, compared);
-                        if report_remaining {
-                            app.sync_report_remaining(index, mode, same_engine, cx);
-                        }
-                        applied += 1;
-                        if !burst || applied.is_multiple_of(SYNC_NOTIFY_EVERY) || applied == total {
-                            cx.notify();
-                        }
-                        true
-                    })
-                    .unwrap_or(false);
+                        this.update(cx, |app, cx| {
+                            if generation != app.sync.generation {
+                                return false;
+                            }
+                            if let Some(table) = app.sync.tables.get_mut(index) {
+                                table.progress_rows = rows;
+                                table.progress_total = total;
+                            }
+                            if notify {
+                                cx.notify();
+                            }
+                            true
+                        })
+                        .unwrap_or(false)
+                    }
+                    CompareEvent::Done { index, compared } => this
+                        .update(cx, |app, cx| {
+                            if generation != app.sync.generation {
+                                return false;
+                            }
+                            app.apply_sync_comparison(index, *compared);
+                            if report_remaining {
+                                app.sync_report_remaining(index, mode, same_engine, cx);
+                            }
+                            applied += 1;
+                            if !burst
+                                || applied.is_multiple_of(SYNC_NOTIFY_EVERY)
+                                || applied == total
+                            {
+                                cx.notify();
+                            }
+                            true
+                        })
+                        .unwrap_or(false),
+                };
                 if !current {
                     cancelled = true;
                     break;
@@ -2499,6 +2585,8 @@ impl AppView {
         };
         table.comparing = false;
         table.compared = true;
+        table.progress_rows = 0;
+        table.progress_total = None;
         // A fresh comparison supersedes the "written by this session" marker: the target may still
         // differ (an ALTER the engine normalized differently), and the status must say so.
         table.synced = false;
@@ -2631,6 +2719,7 @@ impl AppView {
                     same_engine,
                     mode,
                     source_dialect,
+                    None,
                 ))
                 .await
             {
@@ -4779,19 +4868,26 @@ impl AppView {
                     )
                     .child(self.render_hide_same_toggle(cx))
                     .when(self.sync.comparing, |column| {
-                        column.child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(rgb(theme.text_muted))
-                                .child(
-                                    t!(
-                                        "sync.comparing",
-                                        done = self.sync.compared,
-                                        total = self.sync.compare_total
-                                    )
-                                    .to_string(),
-                                ),
-                        )
+                        let progress = if self.sync.compare_total > 0 {
+                            self.sync.compared as f32 / self.sync.compare_total as f32
+                        } else {
+                            0.0
+                        };
+                        column
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(theme.text_muted))
+                                    .child(
+                                        t!(
+                                            "sync.comparing",
+                                            done = self.sync.compared,
+                                            total = self.sync.compare_total
+                                        )
+                                        .to_string(),
+                                    ),
+                            )
+                            .child(ui::progress_bar(&theme, progress, 4.0))
                     })
                     .when(
                         !self.sync.comparing
@@ -5074,6 +5170,58 @@ impl AppView {
             .into_any_element()
     }
 
+    /// The inspector's placeholder while one table is compared: a real progress bar once the
+    /// comparison is streaming rows, the plain loading text while its catalog is still read.
+    fn render_sync_compare_progress(&self, table: &SyncTable, theme: Theme) -> AnyElement {
+        let done = table.progress_rows;
+        let Some(total) = table.progress_total.filter(|total| *total > 0) else {
+            let message = if done == 0 {
+                t!("common.loading").to_string()
+            } else {
+                t!("sync.compare_progress", rows = format_count(done as usize)).to_string()
+            };
+            return sync_placeholder(message, theme);
+        };
+        let percent = (done.saturating_mul(100) / total).min(100);
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(
+                div()
+                    .max_w(px(480.0))
+                    .truncate()
+                    .font_family("Consolas")
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme.text))
+                    .child(table.name.clone()),
+            )
+            .child(div().w(px(360.0)).child(ui::progress_bar(
+                &theme,
+                done as f32 / total as f32,
+                6.0,
+            )))
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme.text_muted))
+                    .child(
+                        t!(
+                            "sync.compare_progress_total",
+                            done = format_count(done as usize),
+                            total = format_count(total as usize),
+                            percent = percent
+                        )
+                        .to_string(),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// The 结构比对 tab: source and target DDL side by side, changed lines marked.
     ///
     /// Each side is a read-only `ui::SqlEditor` (the same surface as the SQL 预览 panes): long
@@ -5085,7 +5233,7 @@ impl AppView {
             return div().into_any_element();
         };
         if table.comparing {
-            return sync_placeholder(t!("common.loading").to_string(), theme);
+            return self.render_sync_compare_progress(table, theme);
         }
         if table.stopped {
             return sync_placeholder(t!("sync.compare_stopped").to_string(), theme);
@@ -5237,7 +5385,7 @@ impl AppView {
             return div().into_any_element();
         };
         if table.comparing {
-            return sync_placeholder(t!("common.loading").to_string(), theme);
+            return self.render_sync_compare_progress(table, theme);
         }
         if table.stopped {
             return sync_placeholder(t!("sync.compare_stopped").to_string(), theme);
@@ -5928,6 +6076,7 @@ async fn compare_table(
     same_engine: bool,
     mode: SyncMode,
     source_dialect: rustgrid_core::DriverDialect,
+    progress: Option<ProgressSink>,
 ) -> ComparedTable {
     let mut compared = ComparedTable {
         source_schema: None,
@@ -6042,6 +6191,7 @@ async fn compare_table(
                 &compare_target_columns,
                 &keys,
                 in_target,
+                progress.clone(),
             )
             .await
             {
@@ -6244,12 +6394,28 @@ fn streamable_keys(columns: &[ColumnInfo], keys: &[String]) -> bool {
 }
 
 /// A forward-only page reader used by [`compare_rows_streaming`].
+///
+/// A one-column numeric key pages by **keyset** (`WHERE key > last ORDER BY key LIMIT n`) instead
+/// of by `OFFSET`: an offset page makes the engine re-read every row before it, so a 500k-row table
+/// paid hundreds of millions of row reads across its page boundaries. The keyset page is a plain
+/// index range scan starting at the last key. Composite keys keep the offset walk, where an
+/// OR-expanded cursor would no longer use the composite index.
 struct RowStream {
     runtime: Arc<Runtime>,
     connection: Arc<dyn Connection>,
     database: String,
     table: String,
     order_by: Vec<SortColumn>,
+    /// The key a keyset page seeks on: its column name and its position in a fetched row.
+    key: Option<(String, usize)>,
+    /// The last key value returned, in the filter's text form.
+    last_key: Option<String>,
+    /// The table's row count, asked once a full first page proves the table is large.
+    total: Option<u64>,
+    rows_read: u64,
+    count_asked: bool,
+    /// Where to report the rows read so far, when the page is showing this comparison.
+    progress: Option<ProgressSink>,
     page: u64,
     rows: std::vec::IntoIter<Vec<CellValue>>,
     done: bool,
@@ -6262,6 +6428,8 @@ impl RowStream {
         database: String,
         table: String,
         order_by: Vec<SortColumn>,
+        key: Option<(String, usize)>,
+        progress: Option<ProgressSink>,
     ) -> Self {
         Self {
             runtime,
@@ -6269,6 +6437,12 @@ impl RowStream {
             database,
             table,
             order_by,
+            key,
+            last_key: None,
+            total: None,
+            rows_read: 0,
+            count_asked: false,
+            progress,
             page: 0,
             rows: Vec::new().into_iter(),
             done: false,
@@ -6283,9 +6457,19 @@ impl RowStream {
             if self.done {
                 return Ok(None);
             }
-            let request = PageRequest::new(self.page, SYNC_STREAM_PAGE)
+            let mut request = PageRequest::new(self.page, SYNC_STREAM_PAGE)
                 .with_order_by(self.order_by.clone())
                 .with_skip_total(true);
+            if let Some((column, _)) = &self.key {
+                // A keyset page is always page 0: the cursor is the WHERE clause, not an offset.
+                request.page = 0;
+                if let Some(last) = &self.last_key {
+                    let mut condition = FilterCondition::new(column.clone());
+                    condition.operator = FilterOperator::GreaterThan;
+                    condition.value = last.clone();
+                    request.filter = vec![FilterNode::Condition(condition)];
+                }
+            }
             let connection = self.connection.clone();
             let database = self.database.clone();
             let table = self.table.clone();
@@ -6301,6 +6485,41 @@ impl RowStream {
             self.page += 1;
             if fetched.rows.len() < SYNC_STREAM_PAGE as usize {
                 self.done = true;
+            }
+            if let Some((_, index)) = &self.key
+                && let Some(last) = fetched.rows.last()
+            {
+                match last.get(*index).and_then(CellValue::as_edit_value) {
+                    Some(value) => self.last_key = Some(value),
+                    None => {
+                        // The key value cannot seek (an unexpected NULL): continue with the offset
+                        // walk from the pages already read rather than re-fetching the first page
+                        // forever.
+                        self.key = None;
+                        self.page = self.rows_read / SYNC_STREAM_PAGE;
+                    }
+                }
+            }
+            if !fetched.rows.is_empty() {
+                self.rows_read += fetched.rows.len() as u64;
+                if !self.count_asked && self.rows_read >= SYNC_STREAM_PAGE {
+                    // A full first page means a large table: ask for its row count once so the
+                    // page can show a percentage. Small tables finish first and never pay it.
+                    self.count_asked = true;
+                    let connection = self.connection.clone();
+                    let database = self.database.clone();
+                    let table = self.table.clone();
+                    self.total = self
+                        .runtime
+                        .spawn(async move { connection.count_rows(&database, &table, &[]).await })
+                        .await
+                        .ok()
+                        .and_then(|result| result.ok())
+                        .flatten();
+                }
+                if let Some(progress) = &self.progress {
+                    progress.send(self.rows_read, self.total);
+                }
             }
             if fetched.rows.is_empty() {
                 return Ok(None);
@@ -6328,6 +6547,7 @@ async fn compare_rows_streaming(
     target_columns: &[ColumnInfo],
     keys: &[String],
     in_target: bool,
+    progress: Option<ProgressSink>,
 ) -> Result<DataDiff, String> {
     let Some(source_indexes) = key_positions(source_columns, keys) else {
         return Ok(DataDiff {
@@ -6349,12 +6569,18 @@ async fn compare_rows_streaming(
             descending: false,
         })
         .collect();
+    // A one-column key can page by keyset; the positions are per side, so each stream seeks on its
+    // own key column.
+    let source_key = (keys.len() == 1).then(|| (keys[0].clone(), source_indexes[0]));
+    let target_key = (keys.len() == 1).then(|| (keys[0].clone(), target_indexes[0]));
     let mut source_stream = RowStream::new(
         runtime.clone(),
         source,
         source_database,
         source_table,
         order_by.clone(),
+        source_key,
+        progress,
     );
     let mut target_stream = if in_target {
         Some(RowStream::new(
@@ -6363,6 +6589,8 @@ async fn compare_rows_streaming(
             target_database,
             target_table,
             order_by,
+            target_key,
+            None,
         ))
     } else {
         None
