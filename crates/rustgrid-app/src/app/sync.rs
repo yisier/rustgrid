@@ -12,8 +12,12 @@
 //! (`save_table_schema`, `insert_rows`, `update_rows`, `delete_rows`), never raw SQL written here,
 //! so this module stays engine-independent.
 //!
-//! Every database call is awaited through [`Runtime::spawn`]: gpui's executor is not Tokio, so
-//! awaiting a driver future directly panics with "there is no reactor running".
+//! Every database call runs on the Tokio runtime: gpui's executor is not Tokio, so a driver future
+//! awaited directly on it panics with "there is no reactor running". Two shapes are used — a query
+//! goes through [`Runtime::spawn`] and the caller awaits the join handle, while the comparison pass
+//! (`AppView::sync_compare_entries`) runs whole `compare_table` futures inside one Tokio task and
+//! hands their results back over a channel, so several tables are compared at once and the page is
+//! only touched on gpui's own executor.
 
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::HashSet;
@@ -28,6 +32,8 @@ use rustgrid_core::{
     insert_row_change, map_schema, map_table_name, render_change_sql, update_row_change,
     usable_key_columns,
 };
+
+use futures_util::StreamExt;
 
 use super::backup::{format_hms, now_timestamp};
 use super::*;
@@ -60,6 +66,15 @@ const SYNC_POPUP_PRIORITY: usize = 97;
 const SYNC_POPUP_WIDTH: f32 = 264.0;
 /// Height of the run log panel.
 const SYNC_LOG_HEIGHT: f32 = 196.0;
+/// How many tables the comparison keeps in flight at once. Every driver pool opens five
+/// connections (MySQL, SQLite, Oracle and PostgreSQL; a PostgreSQL secondary database only two), and
+/// one table's source and target halves draw on two different pools, so four tables at a time keep
+/// both sides busy without queueing queries inside a pool.
+const SYNC_COMPARE_CONCURRENCY: usize = 4;
+/// How many compared tables one repaint covers when results arrive in a burst. The table list is not
+/// virtualized, so a repaint rebuilds every row; a result that arrives alone (a slow link) still
+/// repaints at once, so progress never lags behind the comparison.
+const SYNC_NOTIFY_EVERY: usize = 16;
 
 /// What a sync run does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,6 +196,17 @@ impl PillTone {
     }
 }
 
+/// Whether a table's two DDL panes hold the server's current definition. The DDL takes no part in
+/// the comparison (`TableSchema` is what `diff_schema` reads), so it is loaded on demand for the
+/// table the inspector shows instead of for every table a comparison touches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum DdlState {
+    #[default]
+    NotLoaded,
+    Loading,
+    Loaded,
+}
+
 /// One source table and what a sync would change on the target.
 pub(super) struct SyncTable {
     pub name: String,
@@ -195,9 +221,15 @@ pub(super) struct SyncTable {
     pub schema_changes: Vec<SchemaChange>,
     pub source_ddl: Option<String>,
     pub target_ddl: Option<String>,
+    /// Whether [`Self::source_ddl`]/[`Self::target_ddl`] were loaded for the inspector.
+    pub ddl: DdlState,
     pub data: DataDiff,
     /// The comparison is still running.
     pub comparing: bool,
+    /// A comparison has produced a result for this table. Changing the source/target or switching
+    /// from a structure-only mode to one that reads rows clears it, so the page asks for a new
+    /// 开始比对 instead of showing a diff it no longer has.
+    pub compared: bool,
     /// The comparison was stopped before it finished.
     pub stopped: bool,
     /// The table was written by this session, so its diff is empty.
@@ -219,8 +251,10 @@ impl SyncTable {
             schema_changes: Vec::new(),
             source_ddl: None,
             target_ddl: None,
+            ddl: DdlState::NotLoaded,
             data: DataDiff::default(),
-            comparing: true,
+            comparing: false,
+            compared: false,
             stopped: false,
             synced: false,
             force_transfer: false,
@@ -235,7 +269,9 @@ impl SyncTable {
 
     /// Whether the selected mode would change anything on the target.
     fn has_changes(&self, mode: SyncMode, same_engine: bool) -> bool {
-        if self.error.is_some() || self.comparing || self.stopped {
+        // Nothing may be written for a table the page has not compared under the current
+        // source/target/mode: its diff is not known yet.
+        if self.error.is_some() || self.comparing || self.stopped || !self.compared {
             return false;
         }
         let schema = !self.in_target || !self.schema_changes.is_empty();
@@ -265,7 +301,9 @@ impl SyncTable {
     /// A table without a primary key is never "identical" for a data mode: its rows were not
     /// compared at all.
     fn is_identical(&self, mode: SyncMode, same_engine: bool) -> bool {
-        if self.comparing || self.stopped || self.error.is_some() {
+        // A table that was not compared (or was compared before the topology changed) has no
+        // result, so 隐藏一致 must keep it rather than hide it as "same".
+        if self.comparing || self.stopped || self.error.is_some() || !self.compared {
             return false;
         }
         // A definition that could not be read is not proof of equality.
@@ -292,6 +330,12 @@ impl SyncTable {
         }
         if self.stopped {
             return (t!("sync.status.stopped").to_string(), PillTone::Neutral);
+        }
+        if !self.compared {
+            return (
+                t!("sync.status.not_compared").to_string(),
+                PillTone::Neutral,
+            );
         }
         if self.synced {
             return (t!("sync.status.synced").to_string(), PillTone::Neutral);
@@ -416,6 +460,8 @@ pub(super) struct SyncState {
     pub options_open: bool,
     pub options_anchor: Rc<RefCell<Point<Pixels>>>,
     pub comparing: bool,
+    /// The source/target table lists are being read (a topology change, not a comparison).
+    pub loading_tables: bool,
     pub compared: usize,
     pub compare_total: usize,
     pub error: Option<String>,
@@ -456,7 +502,7 @@ pub(super) struct SyncState {
     pub config_saved: bool,
     /// Why the last 保存配置 was rejected (shown in the window footer).
     pub config_error: Option<String>,
-    /// A scope was chosen while a side was still connecting: compare once both are ready.
+    /// A scope was chosen while a side was still connecting: load the table list once both are ready.
     pub needs_refresh: bool,
     /// Hide the table rows whose comparison found nothing to sync (persisted in `settings.json`).
     pub hide_same: bool,
@@ -552,6 +598,7 @@ impl SyncState {
             options_open: false,
             options_anchor: Rc::new(RefCell::new(Point::default())),
             comparing: false,
+            loading_tables: false,
             compared: 0,
             compare_total: 0,
             error: None,
@@ -662,10 +709,30 @@ struct ComparedTable {
     source_schema: Option<TableSchema>,
     target_schema: Option<TableSchema>,
     schema_changes: Vec<SchemaChange>,
-    source_ddl: Option<String>,
-    target_ddl: Option<String>,
     data: DataDiff,
     error: Option<String>,
+}
+
+/// One table queued for comparison: where its result lands on the page, and the names to read.
+struct SyncCompareEntry {
+    index: usize,
+    name: String,
+    target_name: String,
+    in_target: bool,
+}
+
+/// Everything one comparison pass needs, captured on the UI thread so the pass itself never touches
+/// [`AppView`] state.
+struct SyncCompareJob {
+    source: Arc<dyn Connection>,
+    source_database: String,
+    target: Arc<dyn Connection>,
+    target_database: String,
+    same_engine: bool,
+    mode: SyncMode,
+    source_dialect: rustgrid_core::DriverDialect,
+    /// The pass follows a run: a table the engine still reports as different is logged.
+    report_remaining: bool,
 }
 
 /// One checked table's plan, captured before the run starts.
@@ -865,7 +932,7 @@ impl AppView {
         }
         if picked && self.sync.source_connection.is_some() && self.sync.target_connection.is_some()
         {
-            self.sync_refresh(cx);
+            self.sync_load_tables(false, cx);
         }
         let source_connection = self
             .sync
@@ -940,7 +1007,7 @@ impl AppView {
             && !self.sync.source_database.is_empty()
             && !self.sync.target_database.is_empty()
         {
-            self.sync_refresh(cx);
+            self.sync_load_tables(false, cx);
         }
     }
 
@@ -1305,7 +1372,7 @@ impl AppView {
         {
             self.connect(index, cx);
         }
-        self.sync_refresh(cx);
+        self.sync_load_tables(false, cx);
         cx.notify();
     }
 
@@ -1327,7 +1394,7 @@ impl AppView {
         {
             self.connect(index, cx);
         }
-        self.sync_refresh(cx);
+        self.sync_load_tables(false, cx);
         cx.notify();
     }
 
@@ -1341,7 +1408,7 @@ impl AppView {
         self.sync.source_schemas.clear();
         self.sync.source_schema_load.invalidate();
         self.sync.config_saved = false;
-        self.sync_refresh(cx);
+        self.sync_load_tables(false, cx);
         cx.notify();
     }
 
@@ -1355,7 +1422,7 @@ impl AppView {
         self.sync.target_schemas.clear();
         self.sync.target_schema_load.invalidate();
         self.sync.config_saved = false;
-        self.sync_refresh(cx);
+        self.sync_load_tables(false, cx);
         cx.notify();
     }
 
@@ -1365,7 +1432,7 @@ impl AppView {
         }
         self.sync.source_schema = value.to_string();
         self.sync.config_saved = false;
-        self.sync_refresh(cx);
+        self.sync_load_tables(false, cx);
         cx.notify();
     }
 
@@ -1375,7 +1442,7 @@ impl AppView {
         }
         self.sync.target_schema = value.to_string();
         self.sync.config_saved = false;
-        self.sync_refresh(cx);
+        self.sync_load_tables(false, cx);
         cx.notify();
     }
 
@@ -1647,7 +1714,7 @@ impl AppView {
             cx,
         ));
         self.sync.needs_refresh = false;
-        self.sync_refresh(cx);
+        self.sync_load_tables(false, cx);
         self.open_sync_window(t!("sync.window.new").to_string(), cx);
         cx.notify();
     }
@@ -1709,7 +1776,7 @@ impl AppView {
         ));
         self.sync.needs_refresh = false;
         if self.sync_connections_ready() {
-            self.sync_refresh(cx);
+            self.sync_load_tables(false, cx);
         } else if self.sync.source_connection.is_some() && self.sync.target_connection.is_some() {
             self.sync.needs_refresh = true;
         }
@@ -1744,6 +1811,8 @@ impl AppView {
         search_input.update(cx, |input, cx| input.set_text(String::new(), cx));
         self.sync.compared = 0;
         self.sync.compare_total = 0;
+        self.sync.loading_tables = false;
+        self.sync.comparing = false;
         self.sync.options_open = false;
         self.sync.close_confirm = false;
         self.sync.close_allowed = false;
@@ -1980,6 +2049,7 @@ impl AppView {
         // background after the window is gone.
         self.sync.generation = self.sync.generation.wrapping_add(1);
         self.sync.comparing = false;
+        self.sync.loading_tables = false;
         self.sync.options_open = false;
         self.sync.close_confirm = false;
         self.sync.close_allowed = false;
@@ -1997,6 +2067,7 @@ impl AppView {
         }
         self.sync.generation = self.sync.generation.wrapping_add(1);
         self.sync.comparing = false;
+        self.sync.loading_tables = false;
         self.sync.pending_tables = None;
         self.sync.pending_selected = None;
         for table in &mut self.sync.tables {
@@ -2006,6 +2077,35 @@ impl AppView {
             }
         }
         cx.notify();
+    }
+
+    /// Drop the generated migration script: the comparison or the mode it was built from changed.
+    fn sync_close_migration(&mut self) {
+        self.sync.migration_open = false;
+        self.sync.migration_script = None;
+        self.sync.migration_note = None;
+        self.sync.migration_loading = false;
+        self.sync.migration_token = self.sync.migration_token.wrapping_add(1);
+    }
+
+    /// Drop every table's comparison result because the current source/target/mode has not been
+    /// compared yet. The rows stay listed, so 开始比对 runs over them without reloading.
+    fn sync_invalidate_comparison(&mut self) {
+        self.sync.compared = 0;
+        for table in &mut self.sync.tables {
+            table.comparing = false;
+            table.compared = false;
+            table.stopped = false;
+            table.synced = false;
+            table.source_schema = None;
+            table.target_schema = None;
+            table.schema_changes.clear();
+            table.data = DataDiff::default();
+            table.error = None;
+            table.ddl = DdlState::NotLoaded;
+            table.source_ddl = None;
+            table.target_ddl = None;
+        }
     }
 
     /// Drop the cached DDL/SQL preview editors the transfer workbench created. They are keyed per
@@ -2020,20 +2120,22 @@ impl AppView {
 
     // ----- Comparison ----------------------------------------------------------------------------
 
-    /// Reload the source's tables and compare every one against the target.
-    pub(super) fn sync_refresh(&mut self, cx: &mut Context<'_, Self>) {
+    /// Load both sides' table lists and install the page's rows.
+    ///
+    /// A topology change (a connection, database or schema pick, opening a configuration) only
+    /// loads the list: the comparison is a separate, explicit action (`sync_recompare_all`, the
+    /// toolbar's 开始比对), because it is the expensive half and a picker change must not launch
+    /// hundreds of catalog queries on its own.
+    pub(super) fn sync_load_tables(&mut self, compare: bool, cx: &mut Context<'_, Self>) {
         // The comparison a generated script was built from is about to be replaced.
-        self.sync.migration_open = false;
-        self.sync.migration_script = None;
-        self.sync.migration_note = None;
-        self.sync.migration_loading = false;
-        self.sync.migration_token = self.sync.migration_token.wrapping_add(1);
+        self.sync_close_migration();
         let (Some(source_index), Some(target_index)) =
             (self.sync.source_connection, self.sync.target_connection)
         else {
             self.sync.tables.clear();
             self.sync.selected = None;
             self.sync.comparing = false;
+            self.sync.loading_tables = false;
             cx.notify();
             return;
         };
@@ -2041,6 +2143,7 @@ impl AppView {
             self.sync.tables.clear();
             self.sync.selected = None;
             self.sync.comparing = false;
+            self.sync.loading_tables = false;
             cx.notify();
             return;
         }
@@ -2050,6 +2153,7 @@ impl AppView {
             self.sync.tables.clear();
             self.sync.selected = None;
             self.sync.comparing = false;
+            self.sync.loading_tables = false;
             self.sync.needs_refresh = true;
             cx.notify();
             return;
@@ -2061,6 +2165,7 @@ impl AppView {
         ) else {
             self.sync.error = Some(t!("sync.error.not_connected").to_string());
             self.sync.comparing = false;
+            self.sync.loading_tables = false;
             cx.notify();
             return;
         };
@@ -2070,7 +2175,10 @@ impl AppView {
         self.sync.tables.clear();
         self.sync.selected = None;
         self.sync.error = None;
-        self.sync.comparing = true;
+        // The list is being read; the comparison (if this call starts one) begins once it lands, so
+        // 停止 has nothing to cancel during the load and the page cannot get stuck "comparing".
+        self.sync.comparing = false;
+        self.sync.loading_tables = true;
         self.sync.compared = 0;
         self.sync.compare_total = 0;
         let source_database = self.sync.source_database.clone();
@@ -2101,6 +2209,7 @@ impl AppView {
                             if generation == app.sync.generation {
                                 app.sync.error = Some(error);
                                 app.sync.comparing = false;
+                                app.sync.loading_tables = false;
                             }
                             cx.notify();
                         });
@@ -2158,7 +2267,41 @@ impl AppView {
                 .filter(|table| in_schema(&table.name, &source_schema))
                 .map(|table| table.name)
                 .collect();
-            let total = names.len();
+            // The target name of every source table is a pure function of the two name lists, so
+            // resolve it once and let the list and the comparison share it instead of recomputing
+            // it per table.
+            let entries: Vec<SyncCompareEntry> = names
+                .iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    let (target_name, in_target) = target_table_name(
+                        name,
+                        &target_names,
+                        target_dialect,
+                        &target_schema,
+                        supports_target_schemas,
+                    );
+                    SyncCompareEntry {
+                        index,
+                        name: name.clone(),
+                        target_name,
+                        in_target,
+                    }
+                })
+                .collect();
+            let total = entries.len();
+            // Only a start/recompare builds the comparison job; a topology change stops after the
+            // table list so the picker never launches the comparison by itself.
+            let job = compare.then(|| SyncCompareJob {
+                source,
+                source_database,
+                target,
+                target_database,
+                same_engine,
+                mode,
+                source_dialect,
+                report_remaining: false,
+            });
             let _ = this.update(cx, |app, cx| {
                 if generation != app.sync.generation {
                     return;
@@ -2167,24 +2310,24 @@ impl AppView {
                 app.sync.target_schemas = target_schemas;
                 app.sync.source_schema = source_schema.clone();
                 app.sync.target_schema = target_schema.clone();
-                app.sync.tables = names
+                app.sync.tables = entries
                     .iter()
-                    .map(|name| {
-                        let (target_name, in_target) = target_table_name(
-                            name,
-                            &target_names,
-                            target_dialect,
-                            &target_schema,
-                            supports_target_schemas,
+                    .map(|entry| {
+                        let mut table = SyncTable::new(
+                            entry.name.clone(),
+                            entry.target_name.clone(),
+                            entry.in_target,
                         );
-                        let mut table = SyncTable::new(name.clone(), target_name, in_target);
+                        table.comparing = compare;
                         if let Some(saved) = pending_tables.as_ref() {
-                            table.checked = saved.contains(name);
+                            table.checked = saved.contains(&entry.name);
                         }
                         table
                     })
                     .collect();
                 app.sync.compare_total = total;
+                app.sync.loading_tables = false;
+                app.sync.comparing = compare;
                 app.sync.selected = pending_selected
                     .as_ref()
                     .and_then(|name| names.iter().position(|candidate| candidate == name))
@@ -2192,54 +2335,159 @@ impl AppView {
                 // Push the schema list into the combos now: the transfer window may repaint
                 // without the main window (which normally syncs them) rendering first.
                 app.sync_sync_combos(cx);
-                cx.notify();
-            });
-
-            for (index, name) in names.iter().enumerate() {
-                let still_current = this
-                    .update(cx, |app, _cx| generation == app.sync.generation)
-                    .unwrap_or(false);
-                if !still_current {
-                    return;
-                }
-                let (target_name, in_target) = target_table_name(
-                    name,
-                    &target_names,
-                    target_dialect,
-                    &target_schema,
-                    supports_target_schemas,
-                );
-                let compared = compare_table(
-                    runtime.clone(),
-                    source.clone(),
-                    source_database.clone(),
-                    target.clone(),
-                    target_database.clone(),
-                    name.clone(),
-                    target_name,
-                    in_target,
-                    same_engine,
-                    mode,
-                    source_dialect,
-                )
-                .await;
-                let _ = this.update(cx, |app, cx| {
-                    if generation != app.sync.generation {
-                        return;
-                    }
-                    app.apply_sync_comparison(index, compared);
-                    cx.notify();
-                });
-            }
-
-            let _ = this.update(cx, |app, cx| {
-                if generation == app.sync.generation {
-                    app.sync.comparing = false;
+                if let Some(job) = job {
+                    app.sync_compare_entries(entries, job, true, cx);
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Compare every entry with bounded concurrency, applying each result as it lands.
+    ///
+    /// The pass used to run one table at a time, each with several serial catalog queries per side,
+    /// so a thousand-table schema cost thousands of network round trips back to back — minutes on a
+    /// link with any latency. A table's source and target halves draw on two different pools, so
+    /// keeping [`SYNC_COMPARE_CONCURRENCY`] tables in flight overlaps them.
+    ///
+    /// Results are applied in batches rather than notifying per table: the table list is not
+    /// virtualized, so a repaint rebuilt every row once per compared table.
+    fn sync_compare_entries(
+        &mut self,
+        entries: Vec<SyncCompareEntry>,
+        job: SyncCompareJob,
+        finish: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if entries.is_empty() {
+            // Nothing to compare: the list load already flipped `comparing` on for a start, so an
+            // empty source database still has to finish instead of comparing forever.
+            if finish && self.sync.comparing {
+                self.sync.comparing = false;
+                cx.notify();
+            }
+            return;
+        }
+        let generation = self.sync.generation;
+        let runtime = self.runtime.clone();
+        let SyncCompareJob {
+            source,
+            source_database,
+            target,
+            target_database,
+            same_engine,
+            mode,
+            source_dialect,
+            report_remaining,
+        } = job;
+        let total = entries.len();
+        cx.spawn(async move |this, cx| {
+            // The comparisons run on the Tokio runtime and hand their results back over a channel;
+            // the page is updated here, on gpui's executor, which is not Tokio.
+            let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+            let worker_runtime = runtime.clone();
+            let worker = runtime.spawn(async move {
+                let runtime = worker_runtime;
+                futures_util::stream::iter(entries)
+                    .map(|entry| {
+                        let runtime = runtime.clone();
+                        let source = source.clone();
+                        let target = target.clone();
+                        let source_database = source_database.clone();
+                        let target_database = target_database.clone();
+                        let sender = sender.clone();
+                        async move {
+                            let compared = compare_table(
+                                runtime,
+                                source,
+                                source_database,
+                                target,
+                                target_database,
+                                entry.name,
+                                entry.target_name,
+                                entry.in_target,
+                                same_engine,
+                                mode,
+                                source_dialect,
+                            )
+                            .await;
+                            let _ = sender.send((entry.index, compared));
+                        }
+                    })
+                    .buffer_unordered(SYNC_COMPARE_CONCURRENCY)
+                    .for_each(|()| async {})
+                    .await;
+            });
+            let mut applied = 0usize;
+            let mut cancelled = false;
+            while let Some((index, compared)) = receiver.recv().await {
+                // Repaint on the last result of a burst, and every so often inside a long one: a
+                // result that trickles in on a slow link appears at once, while a fast local server
+                // no longer repaints the whole row list once per table.
+                let burst = !receiver.is_empty();
+                let current = this
+                    .update(cx, |app, cx| {
+                        if generation != app.sync.generation {
+                            return false;
+                        }
+                        app.apply_sync_comparison(index, compared);
+                        if report_remaining {
+                            app.sync_report_remaining(index, mode, same_engine, cx);
+                        }
+                        applied += 1;
+                        if !burst || applied.is_multiple_of(SYNC_NOTIFY_EVERY) || applied == total {
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !current {
+                    cancelled = true;
+                    break;
+                }
+            }
+            if cancelled {
+                // 停止比对 / closing the window bumped the generation: the queries already in
+                // flight finish, and the ones not started yet are dropped with the worker.
+                worker.abort();
+            }
+            if finish {
+                let _ = this.update(cx, |app, cx| {
+                    if generation == app.sync.generation {
+                        app.sync.comparing = false;
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// After a run, a table the engine still reports as different did not land as intended, so the
+    /// log says so instead of reading as an unqualified success.
+    fn sync_report_remaining(
+        &mut self,
+        index: usize,
+        mode: SyncMode,
+        same_engine: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let remaining = self.sync.tables.get(index).and_then(|table| {
+            // 全量传输 always "has changes" (it overwrites again by design).
+            (mode != SyncMode::Transfer && table.has_changes(mode, same_engine)).then(|| {
+                let count = match mode {
+                    SyncMode::Schema => table.schema_changes.len(),
+                    SyncMode::Data => table.data.total(),
+                    _ => table.schema_changes.len() + table.data.total(),
+                };
+                (table.name.clone(), count)
+            })
+        });
+        if let Some((name, count)) = remaining {
+            let message = t!("sync.log.still_differs", name = name, count = count).to_string();
+            self.sync_log(message, cx);
+        }
     }
 
     /// Install one table's comparison result.
@@ -2250,6 +2498,7 @@ impl AppView {
             return;
         };
         table.comparing = false;
+        table.compared = true;
         // A fresh comparison supersedes the "written by this session" marker: the target may still
         // differ (an ALTER the engine normalized differently), and the status must say so.
         table.synced = false;
@@ -2257,17 +2506,21 @@ impl AppView {
         table.source_schema = compared.source_schema;
         table.target_schema = compared.target_schema;
         table.schema_changes = compared.schema_changes;
-        table.source_ddl = compared.source_ddl;
-        table.target_ddl = compared.target_ddl;
+        // The DDL panes are loaded on demand (see `sync_request_ddl`): a fresh comparison
+        // invalidates whatever they held, because a run may have replaced the target definition.
+        table.ddl = DdlState::NotLoaded;
+        table.source_ddl = None;
+        table.target_ddl = None;
         table.data = compared.data;
         table.error = compared.error;
         self.sync.keep_selection_visible(same_engine);
     }
 
-    /// Re-compare every table (the toolbar's refresh action), keeping the checked set and the
-    /// inspected table so a refresh does not undo the user's selection.
+    /// Re-compare every table (the toolbar's 开始比对 / 重新比对). This is the only action that
+    /// launches the comparison: a topology pick, opening a configuration or switching a mode only
+    /// loads the table list.
     pub(super) fn sync_recompare_all(&mut self, cx: &mut Context<'_, Self>) {
-        if self.sync.comparing || self.sync.running {
+        if self.sync.comparing || self.sync.running || self.sync.loading_tables {
             return;
         }
         let checked: HashSet<String> = self
@@ -2278,7 +2531,7 @@ impl AppView {
             .collect();
         self.sync.pending_selected = self.sync.selected_table().map(|table| table.name.clone());
         self.sync.pending_tables = (!self.sync.tables.is_empty()).then_some(checked);
-        self.sync_refresh(cx);
+        self.sync_load_tables(true, cx);
     }
 
     /// Re-read the given tables' comparison after a run, so the page reports what the target really
@@ -2298,73 +2551,39 @@ impl AppView {
         ) else {
             return;
         };
-        let generation = self.sync.generation;
-        let source_database = self.sync.source_database.clone();
-        let target_database = self.sync.target_database.clone();
-        let mode = self.sync.mode;
-        let same_engine = self.sync_same_engine();
-        let source_dialect = self.driver_dialect(source_index);
-        let runtime = self.runtime.clone();
-        let mut entries: Vec<(usize, String, String)> = Vec::new();
+        let mut entries: Vec<SyncCompareEntry> = Vec::new();
         for name in names {
             if let Some(index) = self.sync.tables.iter().position(|table| table.name == name) {
-                let target_name = self.sync.tables[index].target_name.clone();
-                if let Some(table) = self.sync.tables.get_mut(index) {
-                    table.comparing = true;
-                }
-                entries.push((index, name, target_name));
+                let table = &self.sync.tables[index];
+                entries.push(SyncCompareEntry {
+                    index,
+                    name: table.name.clone(),
+                    target_name: table.target_name.clone(),
+                    // Every table in this list either already existed or was just created.
+                    in_target: true,
+                });
             }
         }
         if entries.is_empty() {
             return;
         }
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            for (index, name, target_name) in entries {
-                let compared = compare_table(
-                    runtime.clone(),
-                    source.clone(),
-                    source_database.clone(),
-                    target.clone(),
-                    target_database.clone(),
-                    name,
-                    target_name,
-                    // Every table in this list either already existed or was just created.
-                    true,
-                    same_engine,
-                    mode,
-                    source_dialect,
-                )
-                .await;
-                let _ = this.update(cx, |app, cx| {
-                    if generation == app.sync.generation {
-                        app.apply_sync_comparison(index, compared);
-                        // The run counted these as written; if the engine still reports a
-                        // difference the change did not land as intended, so say so instead of
-                        // leaving the log reading as an unqualified success.
-                        let remaining = app.sync.tables.get(index).and_then(|table| {
-                            // 全量传输 always "has changes" (it overwrites again by design).
-                            (mode != SyncMode::Transfer && table.has_changes(mode, same_engine))
-                                .then(|| {
-                                    let count = match mode {
-                                        SyncMode::Schema => table.schema_changes.len(),
-                                        SyncMode::Data => table.data.total(),
-                                        _ => table.schema_changes.len() + table.data.total(),
-                                    };
-                                    (table.name.clone(), count)
-                                })
-                        });
-                        if let Some((name, count)) = remaining {
-                            let message = t!("sync.log.still_differs", name = name, count = count)
-                                .to_string();
-                            app.sync_log(message, cx);
-                        }
-                    }
-                    cx.notify();
-                });
+        for entry in &entries {
+            if let Some(table) = self.sync.tables.get_mut(entry.index) {
+                table.comparing = true;
             }
-        })
-        .detach();
+        }
+        let job = SyncCompareJob {
+            source,
+            source_database: self.sync.source_database.clone(),
+            target,
+            target_database: self.sync.target_database.clone(),
+            same_engine: self.sync_same_engine(),
+            mode: self.sync.mode,
+            source_dialect: self.driver_dialect(source_index),
+            report_remaining: true,
+        };
+        cx.notify();
+        self.sync_compare_entries(entries, job, false, cx);
     }
 
     /// Re-compare one table (the inspector's refresh action).
@@ -2397,23 +2616,115 @@ impl AppView {
         let runtime = self.runtime.clone();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let compared = compare_table(
-                runtime,
-                source,
-                source_database,
-                target,
-                target_database,
-                name,
-                target_name,
-                in_target,
-                same_engine,
-                mode,
-                source_dialect,
-            )
-            .await;
+            // The comparison awaits driver futures directly, so it has to run on the Tokio runtime
+            // (gpui's executor has no reactor); only the result hops back to the page.
+            let compared = match runtime
+                .spawn(compare_table(
+                    runtime.clone(),
+                    source,
+                    source_database,
+                    target,
+                    target_database,
+                    name,
+                    target_name,
+                    in_target,
+                    same_engine,
+                    mode,
+                    source_dialect,
+                ))
+                .await
+            {
+                Ok(compared) => compared,
+                Err(_) => {
+                    let _ = this.update(cx, |app, cx| {
+                        if let Some(table) = app.sync.tables.get_mut(index) {
+                            table.comparing = false;
+                        }
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
             let _ = this.update(cx, |app, cx| {
                 if generation == app.sync.generation {
                     app.apply_sync_comparison(index, compared);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Load the selected table's two DDL panes. The DDL is display-only — the structure diff reads
+    /// `TableSchema` — so it is fetched here, for the table the inspector shows, instead of for
+    /// every table a comparison touches.
+    fn sync_request_ddl(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(index) = self.sync.selected else {
+            return;
+        };
+        let Some(table) = self.sync.tables.get(index) else {
+            return;
+        };
+        if table.ddl != DdlState::NotLoaded {
+            return;
+        }
+        let name = table.name.clone();
+        let target_name = table.target_name.clone();
+        let in_target = table.in_target;
+        let (Some(source_index), Some(target_index)) =
+            (self.sync.source_connection, self.sync.target_connection)
+        else {
+            return;
+        };
+        let (Some(source), Some(target)) = (
+            self.connection_arc(source_index),
+            self.connection_arc(target_index),
+        ) else {
+            return;
+        };
+        let source_database = self.sync.source_database.clone();
+        let target_database = self.sync.target_database.clone();
+        let runtime = self.runtime.clone();
+        if let Some(table) = self.sync.tables.get_mut(index) {
+            table.ddl = DdlState::Loading;
+        }
+        // The listener keys the result by name rather than by the generation: a comparison or a
+        // cancel must not leave the panes stuck on 加载中, and a rebuilt table list simply finds no
+        // match (its rows start 未加载 and load again).
+        let checked_name = name.clone();
+        cx.spawn(async move |this, cx| {
+            // Both sides are independent, so issue them together: one `SHOW CREATE` on a slow link
+            // would otherwise be paid twice.
+            let source_task = runtime.spawn(async move {
+                source
+                    .object_ddl(&source_database, &name, false)
+                    .await
+                    .ok()
+                    .flatten()
+            });
+            let target_task = runtime.spawn(async move {
+                if in_target {
+                    target
+                        .object_ddl(&target_database, &target_name, false)
+                        .await
+                        .ok()
+                        .flatten()
+                } else {
+                    None
+                }
+            });
+            let source_ddl = source_task.await.unwrap_or_default();
+            let target_ddl = target_task.await.unwrap_or_default();
+            let _ = this.update(cx, |app, cx| {
+                if let Some(table) = app.sync.tables.get_mut(index) {
+                    // A comparison that landed in the meantime reset the panes to 未加载: its DDL
+                    // is fresher than what this load read, so drop this result and let the next
+                    // render fetch again. `Loading` is the only state this result may fill.
+                    if table.name == checked_name && table.ddl == DdlState::Loading {
+                        table.source_ddl = source_ddl;
+                        table.target_ddl = target_ddl;
+                        table.ddl = DdlState::Loaded;
+                    }
                 }
                 cx.notify();
             });
@@ -3973,21 +4284,23 @@ impl AppView {
                             let _ = weak.update(cx, |app, cx| {
                                 if app.sync.mode != mode {
                                     app.sync.config_saved = false;
+                                    let read_rows = app.sync.mode.uses_data();
                                     app.sync.mode = mode;
                                     app.sync.sub_tab = mode.default_sub_tab();
+                                    // The script preview belongs to the old mode.
+                                    app.sync_close_migration();
                                     let same_engine = app.sync_same_engine();
                                     app.sync.keep_selection_visible(same_engine);
-                                    // Structure-only comparison deliberately does not read rows
-                                    // (a target key column may be missing until the structure is
-                                    // applied). Re-run the comparison on a mode switch so a table
-                                    // that only failed while reading data does not keep a stale
-                                    // error, and so switching back to a data mode fills its diff.
-                                    // An in-flight comparison was started with the old mode, so
-                                    // stop it before starting the new one.
+                                    // Switching modes never starts a comparison by itself: the
+                                    // toolbar's 开始比对 is the only trigger. A structure-only pass
+                                    // did not read rows, so a data mode invalidates what it found
+                                    // instead of showing a data diff that was never read.
                                     if app.sync.comparing {
                                         app.cancel_sync_compare(cx);
                                     }
-                                    app.sync_recompare_all(cx);
+                                    if mode.uses_data() && !read_rows {
+                                        app.sync_invalidate_comparison();
+                                    }
                                 }
                                 cx.notify();
                             });
@@ -4014,12 +4327,26 @@ impl AppView {
                     cx.notify();
                 }),
             ));
-        // Re-run the comparison for every table, not just the inspected one.
-        let recompare = ui::toolbar_item(
-            "sync-recompare-all",
-            "icons/refresh.svg",
-            t!("common.refresh").to_string(),
-            !running && !self.sync.comparing && ready,
+        // 开始比对 is the only action that starts a comparison for the whole list: a topology pick,
+        // opening a configuration and a mode switch only load the table list. It is the primary
+        // button until a pass ran (同步 has nothing to plan yet), then reads 全部重新比对 and yields
+        // the primary style back to 同步.
+        let compared_any = self.sync.tables.iter().any(|table| table.compared);
+        let can_start = !running && !self.sync.comparing && !self.sync.loading_tables && ready;
+        let start_compare = ui::button(
+            "sync-start-compare",
+            if compared_any {
+                t!("sync.recompare_all").to_string()
+            } else {
+                t!("sync.start_compare").to_string()
+            },
+            if !can_start {
+                ButtonKind::Disabled
+            } else if compared_any {
+                ButtonKind::Normal
+            } else {
+                ButtonKind::Default
+            },
             theme,
             cx.listener(|this, _event, _window, cx| this.sync_recompare_all(cx)),
         );
@@ -4127,7 +4454,7 @@ impl AppView {
                             .items_center()
                             .gap_2()
                             .flex_none()
-                            .child(recompare)
+                            .child(start_compare)
                             .children(stop_compare)
                             .child(options_button)
                             .child(migration)
@@ -4293,7 +4620,7 @@ impl AppView {
                     .py_3()
                     .text_size(px(12.0))
                     .text_color(rgb(theme.text_muted))
-                    .child(if self.sync.comparing {
+                    .child(if self.sync.comparing || self.sync.loading_tables {
                         t!("common.loading").to_string()
                     } else if self.sync.target_connection.is_none() {
                         t!("sync.select_target").to_string()
@@ -4465,7 +4792,21 @@ impl AppView {
                                     .to_string(),
                                 ),
                         )
-                    }),
+                    })
+                    .when(
+                        !self.sync.comparing
+                            && !self.sync.loading_tables
+                            && !self.sync.tables.is_empty()
+                            && !self.sync.tables.iter().any(|table| table.compared),
+                        |column| {
+                            column.child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(theme.text_muted))
+                                    .child(t!("sync.not_compared_hint").to_string()),
+                            )
+                        },
+                    ),
             )
             .child(
                 div()
@@ -4571,6 +4912,10 @@ impl AppView {
             .sync
             .selected_table()
             .is_some_and(|table| table.comparing);
+        let table_compared = self
+            .sync
+            .selected_table()
+            .is_some_and(|table| table.compared);
         let mut tabs = div()
             .flex()
             .flex_row()
@@ -4677,8 +5022,12 @@ impl AppView {
                     .child(ui::toolbar_item(
                         "sync-recompare",
                         "icons/refresh.svg",
-                        t!("sync.recompare").to_string(),
-                        !self.sync.comparing && !table_comparing,
+                        if table_compared {
+                            t!("sync.recompare").to_string()
+                        } else {
+                            t!("sync.start_compare").to_string()
+                        },
+                        !self.sync.comparing && !self.sync.loading_tables && !table_comparing,
                         theme,
                         cx.listener(|this, _event, _window, cx| {
                             if let Some(index) = this.sync.selected {
@@ -4696,6 +5045,9 @@ impl AppView {
                 let Some(table) = self.sync.selected_table() else {
                     return div().into_any_element();
                 };
+                if !table.compared {
+                    return sync_placeholder(t!("sync.compare_not_started").to_string(), theme);
+                }
                 let script = self.sync_script(table, self.sync.mode);
                 let key = format!("sync-sql-{}-{:?}", table.name, self.sync.mode);
                 div()
@@ -4741,11 +5093,23 @@ impl AppView {
         if let Some(error) = table.error.as_ref() {
             return sync_placeholder(error.clone(), theme);
         }
+        if !table.compared {
+            return sync_placeholder(t!("sync.compare_not_started").to_string(), theme);
+        }
         let exists = table.in_target;
         let name = table.name.clone();
         let schema_changes = table.schema_changes.clone();
         let source_ddl = table.source_ddl.clone().unwrap_or_default();
         let target_ddl = table.target_ddl.clone().unwrap_or_default();
+        let ddl = table.ddl;
+        // The DDL is not part of the comparison: it is fetched for this table the first time the
+        // panes are shown, so a thousand-table comparison no longer runs a thousand `SHOW CREATE`s.
+        if ddl != DdlState::Loaded {
+            if ddl == DdlState::NotLoaded {
+                self.sync_request_ddl(cx);
+            }
+            return sync_placeholder(t!("common.loading").to_string(), theme);
+        }
         // The DDL panes and the structure diff must tell the same story. When the snapshot diff
         // finds nothing (the tables are structurally equal, or a cross-engine pair has no
         // comparable structure), show the two definitions without red/green line marks instead of
@@ -4880,6 +5244,9 @@ impl AppView {
         }
         if let Some(error) = table.error.as_ref() {
             return sync_placeholder(error.clone(), theme);
+        }
+        if !table.compared {
+            return sync_placeholder(t!("sync.compare_not_started").to_string(), theme);
         }
         if !table.has_key() {
             let weak = cx.weak_entity();
@@ -5541,7 +5908,13 @@ async fn list_schemas(
     }
 }
 
-/// Compare one table: its definitions, DDL and rows. Every database call goes through the runtime.
+/// Compare one table: its definitions and rows. Runs on the Tokio runtime (the callers spawn it
+/// through [`Runtime::spawn`]) so the driver futures can be awaited directly.
+///
+/// The structure half is built from `TableSchema` alone. The column list (`columns`) only feeds the
+/// row comparison's key choice, and the DDL only feeds the inspector's two DDL panes, so a
+/// structure-only comparison no longer issues either of them: that was four of the round trips
+/// every table paid for, on both sides, for results nothing read.
 #[allow(clippy::too_many_arguments)]
 async fn compare_table(
     runtime: Arc<Runtime>,
@@ -5560,70 +5933,35 @@ async fn compare_table(
         source_schema: None,
         target_schema: None,
         schema_changes: Vec::new(),
-        source_ddl: None,
-        target_ddl: None,
         data: DataDiff::default(),
         error: None,
     };
-    let source_columns = match load_columns(
-        runtime.clone(),
-        source.clone(),
-        source_database.clone(),
-        name.clone(),
-    )
-    .await
-    {
-        Ok(columns) => columns,
-        Err(error) => {
-            compared.error = Some(error);
-            return compared;
+    let uses_data = mode.uses_data();
+    let source_columns = if uses_data {
+        match source.columns(&source_database, &name).await {
+            Ok(columns) => columns,
+            Err(error) => {
+                compared.error = Some(error.to_string());
+                return compared;
+            }
         }
+    } else {
+        Vec::new()
     };
-    compared.source_schema = load_schema(
-        runtime.clone(),
-        source.clone(),
-        source_database.clone(),
-        name.clone(),
-    )
-    .await
-    .ok()
-    .flatten();
-    compared.source_ddl = load_ddl(
-        runtime.clone(),
-        source.clone(),
-        source_database.clone(),
-        name.clone(),
-    )
-    .await
-    .ok()
-    .flatten();
+    compared.source_schema = source.table_schema(&source_database, &name).await.ok();
     let target_columns: Vec<ColumnInfo> = if in_target {
-        compared.target_schema = load_schema(
-            runtime.clone(),
-            target.clone(),
-            target_database.clone(),
-            target_name.clone(),
-        )
-        .await
-        .ok()
-        .flatten();
-        compared.target_ddl = load_ddl(
-            runtime.clone(),
-            target.clone(),
-            target_database.clone(),
-            target_name.clone(),
-        )
-        .await
-        .ok()
-        .flatten();
-        load_columns(
-            runtime.clone(),
-            target.clone(),
-            target_database.clone(),
-            target_name.clone(),
-        )
-        .await
-        .unwrap_or_default()
+        compared.target_schema = target
+            .table_schema(&target_database, &target_name)
+            .await
+            .ok();
+        if uses_data {
+            target
+                .columns(&target_database, &target_name)
+                .await
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        }
     } else {
         Vec::new()
     };
@@ -6226,6 +6564,7 @@ fn prune_skipped_changes(data: &mut DataDiff, skipped: &[&str]) {
         .count();
 }
 
+/// Read a table's columns through the runtime (the data copy path).
 async fn load_columns(
     runtime: Arc<Runtime>,
     connection: Arc<dyn Connection>,
@@ -6237,38 +6576,6 @@ async fn load_columns(
         .await
     {
         Ok(Ok(columns)) => Ok(columns),
-        Ok(Err(error)) => Err(error.to_string()),
-        Err(error) => Err(error.to_string()),
-    }
-}
-
-async fn load_schema(
-    runtime: Arc<Runtime>,
-    connection: Arc<dyn Connection>,
-    database: String,
-    table: String,
-) -> Result<Option<TableSchema>, String> {
-    match runtime
-        .spawn(async move { connection.table_schema(&database, &table).await })
-        .await
-    {
-        Ok(Ok(schema)) => Ok(Some(schema)),
-        Ok(Err(error)) => Err(error.to_string()),
-        Err(error) => Err(error.to_string()),
-    }
-}
-
-async fn load_ddl(
-    runtime: Arc<Runtime>,
-    connection: Arc<dyn Connection>,
-    database: String,
-    table: String,
-) -> Result<Option<String>, String> {
-    match runtime
-        .spawn(async move { connection.object_ddl(&database, &table, false).await })
-        .await
-    {
-        Ok(Ok(ddl)) => Ok(ddl),
         Ok(Err(error)) => Err(error.to_string()),
         Err(error) => Err(error.to_string()),
     }
@@ -7324,9 +7631,26 @@ mod tests {
     }
 
     #[test]
+    fn an_uncompared_table_plans_nothing_and_is_not_identical() {
+        // Opening a configuration or picking a database only lists the tables; until 开始比对 runs,
+        // nothing may be planned as a change and 隐藏一致 must keep the row visible.
+        let mut table = SyncTable::new("users".to_string(), "users".to_string(), true);
+        table.comparing = false;
+        assert!(!table.compared);
+        assert!(!table.has_changes(SyncMode::Schema, true));
+        assert!(!table.has_changes(SyncMode::All, true));
+        assert!(!table.is_identical(SyncMode::Schema, true));
+        table.compared = true;
+        table.source_schema = Some(TableSchema::default());
+        table.target_schema = Some(TableSchema::default());
+        assert!(table.is_identical(SyncMode::Schema, true));
+    }
+
+    #[test]
     fn data_only_never_plans_a_missing_table() {
         let mut table = SyncTable::new("users".to_string(), "users".to_string(), false);
         table.comparing = false;
+        table.compared = true;
         table.source_schema = Some(TableSchema {
             columns: vec![rustgrid_core::ColumnDef {
                 name: "id".to_string(),

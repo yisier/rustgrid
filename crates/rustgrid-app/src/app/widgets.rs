@@ -1355,7 +1355,11 @@ impl AppView {
             ContextTarget::SyncList => {
                 items = items.child(self.context_item(
                     "synclist-ctx-refresh",
-                    t!("connection.refresh").to_string(),
+                    if self.sync.tables.iter().any(|table| table.compared) {
+                        t!("sync.recompare_all").to_string()
+                    } else {
+                        t!("sync.start_compare").to_string()
+                    },
                     cx.listener(|this, _event, _window, cx| {
                         this.context_menu = None;
                         this.sync_recompare_all(cx);

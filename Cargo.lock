@@ -8107,6 +8107,7 @@ dependencies = [
  "dtparse",
  "embed-resource",
  "encoding_rs",
+ "futures-util",
  "gpui-fast",
  "gpui-kit",
  "jiff 1.0.2",

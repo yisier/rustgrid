@@ -9,6 +9,7 @@ Sync compares a source database with a target database and writes only the diffe
 - Pick the source and target **connection** and **database** at the top. The arrow points from source to target.
 - Choose a mode: **All (Structure + Data)**, **Structure Only**, **Data Only** or **Full Sync**.
 - The table list shows every table and its difference count. Use the filter box, **Select all tables**, and **Hide identical tables** to focus on what changed.
+- Picking the connections, the databases or a saved configuration only loads the table list, so nothing is queried against the tables until you ask. Click **Start Comparing** in the toolbar to run the comparison; after a pass the same button reads **Recompare All**.
 
 ## Review the differences
 
