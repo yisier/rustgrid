@@ -3640,10 +3640,10 @@ impl AppView {
         }
         if let Some(target) = self.current_tab(cx) {
             self.close_tab(target, cx);
-            return;
+        } else {
+            #[cfg(target_os = "macos")]
+            self.request_quit_shortcut(cx);
         }
-        #[cfg(target_os = "macos")]
-        self.request_quit_shortcut(cx);
     }
 
     /// After a tab closed: when nothing sensible is shown any more, show the last remaining tab, or
