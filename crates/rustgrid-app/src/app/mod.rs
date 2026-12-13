@@ -159,7 +159,8 @@ gpui::actions!(
         CloseAllTabs,
         NextTab,
         PrevTab,
-        RefreshPage
+        RefreshPage,
+        Quit
     ]
 );
 
@@ -3538,6 +3539,10 @@ impl AppView {
             let weak = cx.weak_entity();
             (**cx).on_action(move |_: &CloseActiveTab, cx: &mut App| {
                 let _ = weak.update(cx, |view, cx| view.close_active_tab(cx));
+            });
+            let weak = cx.weak_entity();
+            (**cx).on_action(move |_: &Quit, cx: &mut App| {
+                let _ = weak.update(cx, |view, cx| view.request_quit_shortcut(cx));
             });
             // The keyboard's 关闭其他选项卡 / 全部关闭 act on the tab that is active, like their
             // menu rows act on the tab that was right-clicked.

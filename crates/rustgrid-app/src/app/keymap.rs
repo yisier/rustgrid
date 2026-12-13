@@ -28,7 +28,7 @@ use super::{
     NewQueryTab, NextTab, OBJECT_LIST_CONTEXT, ObjectDown, ObjectEnd, ObjectFocusSearch,
     ObjectHome, ObjectLeft, ObjectOpen, ObjectPageDown, ObjectPageUp, ObjectRename, ObjectRight,
     ObjectSelectAll, ObjectUp, OpenTransferConfig, PAGE_CONTEXT, PasteBackupFile, PasteQueryFile,
-    PrevTab, QUERY_EDITOR_CONTEXT, QUERY_LIST_CONTEXT, QueryFocusSearch, ROW_FORM_CONTEXT,
+    PrevTab, QUERY_EDITOR_CONTEXT, QUERY_LIST_CONTEXT, QueryFocusSearch, Quit, ROW_FORM_CONTEXT,
     RefreshPage, RenameBackupFile, RenameQueryFile, RunQuery, RunSelectedQuery, SaveDesign,
     SaveQuery, SaveRowForm, SelectAllBackups, SelectAllOccurrences, SelectAllQueries,
     SelectAllStatusSql, SelectAllTransfers, SwapLineUp, TRANSFER_LIST_CONTEXT, TREE_CONTEXT,
@@ -300,14 +300,16 @@ pub(super) const COMMANDS: &[Command] = &[
         &["f5"],
         RefreshPage
     ),
-    nav_command!(
-        CommandGroup::General,
-        WORKSPACE_CONTEXT,
-        "general.close_tab",
-        "keymap.general.close_tab",
-        &["secondary-w"],
-        CloseActiveTab
-    ),
+    Command {
+        id: "general.close_tab",
+        label_key: "keymap.general.close_tab",
+        group: CommandGroup::General,
+        context: WORKSPACE_CONTEXT,
+        defaults: &["secondary-w"],
+        // ⌘W closes the front window on macOS when no tab is open.
+        mac_defaults: Some(&["cmd-w"]),
+        bind: bind!(CloseActiveTab),
+    },
     // The tab menu's 关闭其他选项卡 / 全部关闭, on the active tab.
     nav_command!(
         CommandGroup::General,
@@ -341,6 +343,16 @@ pub(super) const COMMANDS: &[Command] = &[
         &["ctrl-shift-tab", "ctrl-pageup"],
         PrevTab
     ),
+    Command {
+        id: "general.quit",
+        label_key: "keymap.general.quit",
+        group: CommandGroup::General,
+        context: WORKSPACE_CONTEXT,
+        // Windows and Linux quit from the window close button / Alt+F4.
+        defaults: &[],
+        mac_defaults: Some(&["cmd-q"]),
+        bind: bind!(Quit),
+    },
     grid_command!(
         "grid.edit_value",
         "keymap.grid.edit_value",
@@ -909,6 +921,17 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn macos_quit_and_close_use_command_shortcuts() {
+        let quit = command("general.quit").expect("general.quit");
+        assert_eq!(quit.mac_defaults, Some(["cmd-q"].as_slice()));
+        assert!(quit.defaults.is_empty());
+
+        let close = command("general.close_tab").expect("general.close_tab");
+        assert_eq!(close.defaults, ["secondary-w"].as_slice());
+        assert_eq!(close.mac_defaults, Some(["cmd-w"].as_slice()));
     }
 
     #[test]

@@ -1960,7 +1960,7 @@ impl AppView {
 
     /// The transfer window's close guard. `true` lets the window go; `false` keeps it open and
     /// shows the in-window confirmation when there are unsaved edits.
-    fn sync_close_allowed(&mut self, cx: &mut Context<'_, Self>) -> bool {
+    pub(super) fn sync_close_allowed(&mut self, cx: &mut Context<'_, Self>) -> bool {
         if self.sync.close_allowed || !self.sync_config_dirty() {
             return true;
         }

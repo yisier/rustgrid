@@ -545,6 +545,53 @@ impl AppView {
         }
     }
 
+    /// The main window, once its first frame has recorded `main_window_id`.
+    fn main_window_handle(&self, cx: &App) -> Option<gpui::AnyWindowHandle> {
+        let id = self.main_window_id?;
+        cx.windows()
+            .into_iter()
+            .find(|handle| handle.window_id() == id)
+    }
+
+    /// ⌘Q, and ⌘W with no tab open: close the main window through the same unsaved-work guard as
+    /// the close button. The window is removed after this update, because closing it re-enters
+    /// `AppView` from the window-closed observer.
+    pub(super) fn request_quit_shortcut(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(handle) = self.main_window_handle(cx) else {
+            return;
+        };
+        if !self.should_close_main_window(cx) {
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            });
+            return;
+        }
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        });
+    }
+
+    /// ⌘W while a child window is in front: close that window. The transfer window keeps its
+    /// unsaved-configuration confirmation; every other child window closes the way its OS close
+    /// button does.
+    #[cfg(target_os = "macos")]
+    pub(super) fn close_front_child_window(
+        &mut self,
+        handle: gpui::AnyWindowHandle,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let sync_front = self
+            .sync_window
+            .as_ref()
+            .is_some_and(|window| window.window_id() == handle.window_id());
+        if sync_front && !self.sync_close_allowed(cx) {
+            return;
+        }
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        });
+    }
+
     /// Run the action a pending confirmation was guarding.
     fn run_pending_action(
         &mut self,

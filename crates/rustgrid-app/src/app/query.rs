@@ -3626,11 +3626,24 @@ impl AppView {
         self.show_tab(order[next], cx);
     }
 
-    /// Ctrl+W: close the tab shown now (the Objects pane cannot be closed).
+    /// Ctrl+W / ⌘W: close the tab shown now. On macOS the Objects pane cannot be closed, so ⌘W
+    /// closes the front window instead, matching the platform convention.
     pub(super) fn close_active_tab(&mut self, cx: &mut Context<'_, Self>) {
+        #[cfg(target_os = "macos")]
+        if let Some(active) = cx.active_window()
+            && self
+                .main_window_id
+                .is_some_and(|id| id != active.window_id())
+        {
+            self.close_front_child_window(active, cx);
+            return;
+        }
         if let Some(target) = self.current_tab(cx) {
             self.close_tab(target, cx);
+            return;
         }
+        #[cfg(target_os = "macos")]
+        self.request_quit_shortcut(cx);
     }
 
     /// After a tab closed: when nothing sensible is shown any more, show the last remaining tab, or
