@@ -352,6 +352,11 @@ impl GridView {
         self.state.rows.len() + self.inserts.len()
     }
 
+    /// The displayed position of a loaded page row: a 复制行 clone may sit above it.
+    pub(super) fn display_of_data(&self, data: usize) -> usize {
+        data + inserts_before(&self.inserts, data)
+    }
+
     /// The displayed row at `row`: a page row or a pending insert.
     pub(super) fn row_at(&self, row: usize) -> Option<GridRow> {
         row_origin(&self.inserts, self.state.rows.len(), row)
@@ -539,6 +544,7 @@ impl GridView {
         self.state.undo.clear();
         self.state.redo.clear();
         self.fill_drag = None;
+        self.find.dirty = true;
 
         let connection = self.state.connection.clone();
         let database = self.state.database.clone();
@@ -630,6 +636,7 @@ impl GridView {
                             manual,
                         );
                         grid.state.install_page(page.columns, page.rows, widths);
+                        grid.find.dirty = true;
                         grid.open_requested_new_row(cx);
                         // The page is fetched with `skip_total`; a total that did arrive (an
                         // engine that counts inline) still wins over the background count.
@@ -801,6 +808,7 @@ impl GridView {
         self.cell_editor_blur_subscription = None;
         self.date_picker = None;
         self.fill_drag = None;
+        self.find.dirty = true;
         cx.notify();
 
         let runtime = self.runtime.clone();
@@ -869,6 +877,7 @@ impl GridView {
                             compute_column_widths(&query_result.columns, &query_result.rows);
                         grid.state
                             .install_page(query_result.columns, query_result.rows, widths);
+                        grid.find.dirty = true;
                         grid.open_requested_new_row(cx);
                         grid.state.total_rows = Some(total);
                         grid.state.page_index = 0;

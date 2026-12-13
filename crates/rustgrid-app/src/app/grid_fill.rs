@@ -410,6 +410,7 @@ impl GridView {
                 } else {
                     self.state.edits.insert((row, col), value);
                 }
+                self.find.dirty = true;
             }
             Some(GridRow::Insert(index)) => {
                 let Some(insert) = self.inserts.get_mut(index) else {

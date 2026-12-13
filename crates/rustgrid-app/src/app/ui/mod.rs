@@ -20,6 +20,7 @@ use crate::theme::Theme;
 
 mod calendar;
 mod combo;
+mod find_bar;
 mod sql_editor;
 mod text_area;
 mod text_input;
@@ -28,6 +29,9 @@ mod views;
 
 pub(crate) use calendar::{compact_calendar, picker_date, picker_time};
 pub(crate) use combo::{ComboBox, ComboOption};
+pub(crate) use find_bar::{
+    find_bar_action, find_bar_count, find_bar_field, find_bar_panel, find_bar_toggle,
+};
 pub(crate) use sql_editor::{SqlEditor, SqlEditorOptions, syntax_style};
 pub(crate) use text_area::{TextArea, TextAreaOptions};
 pub(crate) use text_input::{TextInput, TextInputOptions};

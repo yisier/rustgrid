@@ -263,6 +263,7 @@ impl GridView {
         self.inserts.clear();
         self.state.undo.clear();
         self.state.redo.clear();
+        self.find.dirty = true;
         self.state.selection = None;
         self.cell_editor = None;
         self.cell_editor_blur_subscription = None;

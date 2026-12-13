@@ -120,6 +120,7 @@ impl GridView {
         );
         self.state.field_layout = layout;
         self.state.reproject_fields();
+        self.find.dirty = true;
         self.field_filter_draft = self.state.field_layout.clone();
         self.field_filter_draft.order = self.state.effective_field_order();
         self.persist_field_layout(cx);

@@ -712,6 +712,7 @@ impl GridView {
         };
         let inverse = self.apply_edit_action(action);
         self.state.redo.push(inverse);
+        self.find.dirty = true;
         cx.notify();
     }
 
@@ -721,6 +722,7 @@ impl GridView {
         };
         let inverse = self.apply_edit_action(action);
         self.state.undo.push(inverse);
+        self.find.dirty = true;
         cx.notify();
     }
 
@@ -808,6 +810,7 @@ impl GridView {
             if self.state.undo.len() > 256 {
                 self.state.undo.remove(0);
             }
+            self.find.dirty = true;
         }
         cx.notify();
     }
@@ -1185,6 +1188,7 @@ impl GridView {
             if self.state.undo.len() > 256 {
                 self.state.undo.remove(0);
             }
+            self.find.dirty = true;
         }
         cx.notify();
     }
@@ -1331,6 +1335,7 @@ impl GridView {
         if original == desired {
             if previous.is_some() {
                 self.state.edits.remove(&(row, col));
+                self.find.dirty = true;
                 cx.notify();
             }
             return;
@@ -1342,6 +1347,7 @@ impl GridView {
         self.push_form_undo(row, col, previous);
         self.state.edits.insert((row, col), desired);
         self.state.redo.clear();
+        self.find.dirty = true;
         if notify || structural {
             cx.notify();
         }
@@ -1391,6 +1397,7 @@ impl GridView {
     /// alone.
     pub(super) fn cancel_form_edit(&mut self, row: usize, col: usize, cx: &mut Context<'_, Self>) {
         if self.state.edits.remove(&(row, col)).is_some() {
+            self.find.dirty = true;
             cx.notify();
         }
     }

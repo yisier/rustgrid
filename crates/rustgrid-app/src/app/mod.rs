@@ -213,7 +213,10 @@ gpui::actions!(
         GridFirstCell,
         GridLastCell,
         GridNextCell,
-        GridPrevCell
+        GridPrevCell,
+        GridFind,
+        GridFindNext,
+        GridFindPrev
     ]
 );
 
@@ -1888,6 +1891,13 @@ type FilterDateAnchors = Rc<RefCell<BTreeMap<(Vec<usize>, u8), Bounds<Pixels>>>>
 /// on `AppView`; this view asks for them through `WeakEntity<AppView>`.
 struct GridView {
     state: GridState,
+    /// The table grid's 查找/替换 bar: the query, matching state and the cell ranges the current
+    /// page matches. It lives on the view, not `GridState`, because it is presentation state.
+    find: grid_find::GridFindState,
+    /// The find bar's search and replacement fields. Built with the grid (like the 字段筛选
+    /// popup's search field) because their callbacks need the view's `Context`.
+    find_search_input: Entity<TextInput>,
+    find_replace_input: Entity<TextInput>,
     app: WeakEntity<AppView>,
     runtime: Arc<Runtime>,
     theme: Theme,
@@ -3266,6 +3276,7 @@ mod grid_commit;
 mod grid_document;
 mod grid_fields;
 mod grid_fill;
+mod grid_find;
 mod grid_input;
 mod grid_key;
 mod grid_menu;
@@ -5522,6 +5533,34 @@ fn install_editor_highlight_theme(theme: Theme, cx: &mut App) {
     gpui_kit::component::Theme::global_mut(cx).highlight_theme = Arc::new(highlight);
 }
 
+/// Dim gpui-kit's own text tokens to the app's foreground in dark mode.
+///
+/// The kit's default dark theme paints its text tokens at neutral-50 (`#fafafa`), and the
+/// controls the app wraps — inputs, combo boxes, buttons, popup menus, dialogs — take their text
+/// from those tokens. Leaving them alone would keep the brightest text in the window inside a
+/// form field while everything around it is dimmed. `Theme::update` is the kit's write path that
+/// keeps `colors` and the renderable `tokens` (plus the Base projection) in step.
+fn sync_kit_text_color(theme: Theme, cx: &mut App) {
+    use gpui::Hsla;
+
+    if !theme.is_dark() {
+        return;
+    }
+    let text = Hsla::from(rgb(theme.text));
+    gpui_kit::component::Theme::update(cx, |kit| {
+        kit.colors.foreground = text;
+        kit.colors.popover_foreground = text;
+        kit.colors.button_foreground = text;
+        kit.colors.secondary_foreground = text;
+        kit.colors.accent_foreground = text;
+        kit.colors.tab_active_foreground = text;
+        kit.colors.sidebar_foreground = text;
+        kit.colors.sidebar_accent_foreground = text;
+        kit.colors.group_box_foreground = text;
+        kit.colors.description_list_label_foreground = text;
+    });
+}
+
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.track_session(cx);
@@ -5559,6 +5598,9 @@ impl Render for AppView {
             // The editor's syntax colors and line-number gutter are owned by gpui-kit's highlight
             // theme, so install the app's palette over the kit default (see the helper).
             install_editor_highlight_theme(self.theme, cx);
+            // The kit's own components (inputs, combo boxes, buttons, popup menus, dialogs) paint
+            // their text from its theme, so a dark palette needs the same dimming the app uses.
+            sync_kit_text_color(self.theme, cx);
             self.synced_input_theme = Some(self.theme);
         }
         self.sync_cached_children(window, cx);

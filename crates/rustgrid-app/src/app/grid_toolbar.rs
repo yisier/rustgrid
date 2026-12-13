@@ -71,6 +71,16 @@ impl GridView {
             .border_b_1()
             .border_color(rgb(theme.border))
             .child(self.grid_tool_button(
+                "grid-find",
+                "icons/search.svg",
+                t!("grid.find").to_string(),
+                theme.text,
+                !key_value,
+                self.find.open,
+                false,
+                cx.listener(|this, _event, window, cx| this.toggle_grid_find(window, cx)),
+            ))
+            .child(self.grid_tool_button(
                 "grid-filter",
                 "icons/filter.svg",
                 t!("grid.filter").to_string(),

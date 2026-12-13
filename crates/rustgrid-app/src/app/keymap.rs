@@ -22,19 +22,20 @@ use super::{
     CopyBackupFile, CopyQueryFile, CopyStatusSql, DESIGNER_CONTEXT, DeleteTransferConfig,
     DesignerCopy, DesignerDeleteRows, DesignerDetails, DesignerFind, DesignerInsertRow,
     DesignerMoveDown, DesignerMoveUp, DesignerPaste, DesignerSelectAll, DuplicateLines,
-    GRID_CONTEXT, GRID_STATUS_CONTEXT, GridDuplicateRow, GridEditValue, GridFirstCell,
-    GridInsertRow, GridLastCell, GridNextCell, GridPageDown, GridPageUp, GridPrevCell, GridRefresh,
-    GridRowEnd, GridRowStart, GridSelectPageDown, GridSelectPageUp, MoveLinesDown, MoveLinesUp,
-    NewQueryTab, NextTab, OBJECT_LIST_CONTEXT, ObjectDown, ObjectEnd, ObjectFocusSearch,
-    ObjectHome, ObjectLeft, ObjectOpen, ObjectPageDown, ObjectPageUp, ObjectRename, ObjectRight,
-    ObjectSelectAll, ObjectUp, OpenTransferConfig, PAGE_CONTEXT, PasteBackupFile, PasteQueryFile,
-    PrevTab, QUERY_EDITOR_CONTEXT, QUERY_LIST_CONTEXT, QueryFocusSearch, Quit, ROW_FORM_CONTEXT,
-    RefreshPage, RenameBackupFile, RenameQueryFile, RunQuery, RunSelectedQuery, SaveDesign,
-    SaveQuery, SaveRowForm, SelectAllBackups, SelectAllOccurrences, SelectAllQueries,
-    SelectAllStatusSql, SelectAllTransfers, SwapLineUp, TRANSFER_LIST_CONTEXT, TREE_CONTEXT,
-    ToggleComment, TreeCollapse, TreeDown, TreeEnd, TreeExpand, TreeFocusSearch, TreeHome,
-    TreeOpen, TreePageDown, TreePageUp, TreeRename, TreeSelectAll, TreeUp, USER_LIST_CONTEXT,
-    UndoDesign, UserFocusSearch, WORKSPACE_CONTEXT,
+    GRID_CONTEXT, GRID_STATUS_CONTEXT, GridDuplicateRow, GridEditValue, GridFind, GridFindNext,
+    GridFindPrev, GridFirstCell, GridInsertRow, GridLastCell, GridNextCell, GridPageDown,
+    GridPageUp, GridPrevCell, GridRefresh, GridRowEnd, GridRowStart, GridSelectPageDown,
+    GridSelectPageUp, MoveLinesDown, MoveLinesUp, NewQueryTab, NextTab, OBJECT_LIST_CONTEXT,
+    ObjectDown, ObjectEnd, ObjectFocusSearch, ObjectHome, ObjectLeft, ObjectOpen, ObjectPageDown,
+    ObjectPageUp, ObjectRename, ObjectRight, ObjectSelectAll, ObjectUp, OpenTransferConfig,
+    PAGE_CONTEXT, PasteBackupFile, PasteQueryFile, PrevTab, QUERY_EDITOR_CONTEXT,
+    QUERY_LIST_CONTEXT, QueryFocusSearch, Quit, ROW_FORM_CONTEXT, RefreshPage, RenameBackupFile,
+    RenameQueryFile, RunQuery, RunSelectedQuery, SaveDesign, SaveQuery, SaveRowForm,
+    SelectAllBackups, SelectAllOccurrences, SelectAllQueries, SelectAllStatusSql,
+    SelectAllTransfers, SwapLineUp, TRANSFER_LIST_CONTEXT, TREE_CONTEXT, ToggleComment,
+    TreeCollapse, TreeDown, TreeEnd, TreeExpand, TreeFocusSearch, TreeHome, TreeOpen, TreePageDown,
+    TreePageUp, TreeRename, TreeSelectAll, TreeUp, USER_LIST_CONTEXT, UndoDesign, UserFocusSearch,
+    WORKSPACE_CONTEXT,
 };
 
 /// Where a command lives, for grouping the 快捷键 page.
@@ -353,6 +354,19 @@ pub(super) const COMMANDS: &[Command] = &[
         mac_defaults: Some(&["cmd-q"]),
         bind: bind!(Quit),
     },
+    grid_command!("grid.find", "keymap.grid.find", &["secondary-f"], GridFind),
+    grid_command!(
+        "grid.find_next",
+        "keymap.grid.find_next",
+        &["f3"],
+        GridFindNext
+    ),
+    grid_command!(
+        "grid.find_prev",
+        "keymap.grid.find_prev",
+        &["shift-f3"],
+        GridFindPrev
+    ),
     grid_command!(
         "grid.edit_value",
         "keymap.grid.edit_value",

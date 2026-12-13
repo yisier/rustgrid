@@ -1297,6 +1297,21 @@ shadcn chrome described above. Implemented today:
     tree keeps the focus, so its arrows, Page Up/Down and Enter work from there. Esc or the field's
     ✕ clears the filter and restores the saved tree; 无匹配项 is shown when nothing matches.
 
+22. Grid 查找/替换 (`app/grid_find.rs`): the table grid's toolbar 查找 item and `Ctrl+F` open a find
+    bar over the **current page**. Matching reuses gpui-kit's `SearchMatcher` (the engine behind the
+    editor's search panel): the visible cells' displayed text is flattened into one NUL-separated
+    corpus and each match is mapped back to its data row and display column. All matches are
+    highlighted in-cell, the active one more strongly, and `F3` / `Shift+F3` (also Enter in the
+    field) walk them with wrap-around and scroll the cell into view. The `Aa` toggle switches case
+    sensitivity and the WholeWord toggle keeps only matches delimited by non-word characters
+    (letters/digits/`_` are word characters, so the filter runs over the NUL-separated corpus).
+    The replacement toggle opens a
+    second row with 替换 / 全部替换; replacements only stage `GridState::edits` (one undo step for a
+    bulk replacement) and are written by the normal ✓ / `Ctrl+S`, exactly like typed cells. The
+    bar is find-only on read-only grids, Redis key pages and document stores. Search skips NULL,
+    binary and pending-insert cells, is page-scoped, and case-insensitive matching follows the
+    kit's ASCII-only rule.
+
 Still out of scope: engines other than MySQL, MariaDB, SQLite, SQL Server, PostgreSQL, Oracle,
 ClickHouse and Redis, and the disabled placeholder UI
 (the `Design/New/Delete Table` toolbar buttons and the query editor's `Query Builder`/`Snippets`

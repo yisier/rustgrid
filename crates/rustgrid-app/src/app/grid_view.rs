@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use super::grid::{make_page_input, row_origin};
 use super::grid_fields::make_field_filter_search_input;
 use super::*;
@@ -75,9 +77,14 @@ impl GridView {
         let page_input = (state.page_index + 1).to_string();
         let weak = cx.weak_entity();
         let field_filter_search_input = make_field_filter_search_input(theme, weak.clone(), cx);
+        let find_search_input = grid_find::make_find_search_input(theme, weak.clone(), cx);
+        let find_replace_input = grid_find::make_find_replace_input(theme, weak.clone(), cx);
         let page_input_view = make_page_input(theme, page_input.clone(), weak, cx);
         Self {
             state,
+            find: grid_find::GridFindState::default(),
+            find_search_input,
+            find_replace_input,
             app,
             runtime,
             theme,
@@ -191,6 +198,10 @@ impl GridView {
                 for combo in combos {
                     combo.update(cx, |combo, cx| combo.set_theme(theme, cx));
                 }
+                self.find_search_input
+                    .update(cx, |input, cx| input.set_theme(theme, cx));
+                self.find_replace_input
+                    .update(cx, |input, cx| input.set_theme(theme, cx));
             }
         }
         if self.cell_editor_focus_pending {
@@ -205,6 +216,21 @@ impl GridView {
                 .update(cx, |input, cx| input.focus_state(window, cx));
             self.field_filter_focus_pending = false;
         }
+        if self.find.focus_search_pending {
+            self.find_search_input.update(cx, |input, cx| {
+                input.focus_state(window, cx);
+                input.select_all(cx);
+            });
+            self.find.focus_search_pending = false;
+        }
+        if self.find.focus_replace_pending {
+            self.find_replace_input
+                .update(cx, |input, cx| input.focus_state(window, cx));
+            self.find.focus_replace_pending = false;
+        }
+        // Bumped by the edit paths; the query changes and page loads mark it too. Refreshing here
+        // (not on every keystroke) keeps the scan off the input event path.
+        self.refresh_find_if_needed();
     }
 
     /// The table grid's font family and size, from the 数据 page's 表格 font setting.
@@ -525,6 +551,17 @@ impl Render for GridView {
         let selection = self.state.selection.clone();
         let edits = self.state.edits.clone();
         let rows = self.state.rows.clone();
+        // The find bar's matches, keyed by the data row and display column the cell paints. The
+        // active range is a plain tuple so the row closure can compare without cloning.
+        let find_ranges = if self.find.open {
+            self.find.ranges.clone()
+        } else {
+            Arc::new(BTreeMap::new())
+        };
+        let find_active = self
+            .find
+            .active_match()
+            .map(|found| (found.row, found.col, found.range.start, found.range.end));
         // Display column -> the row's own (engine-order) cell index.
         let column_order = Arc::new(self.state.column_order.clone());
         let inserts = self.inserts.clone();
@@ -695,6 +732,8 @@ impl Render for GridView {
                                 .as_ref()
                                 .filter(|(cells, _)| cells.contains(&(row_index, index)))
                                 .map(|(_, value)| value.clone());
+                            // Captured before `display` may move the preview value below.
+                            let find_previewed = previewed.is_some();
                             // The cell that owns the in-place editor reads as a plain input: no
                             // selection fill behind the transparent editor.
                             let editing_here = matches!(
@@ -924,13 +963,51 @@ impl Render for GridView {
                                     // Constrain the value to the cell's padded content box: gpui's
                                     // overflow clip is the border box, so an unconstrained child
                                     // would still run into the right padding and touch the divider.
-                                    cell_element = cell_element.child(
-                                        div()
-                                            .w_full()
-                                            .min_w(px(0.0))
-                                            .overflow_hidden()
-                                            .child(display),
-                                    );
+                                    let mut text = div().w_full().min_w(px(0.0)).overflow_hidden();
+                                    let ranges = data_row
+                                        .filter(|_| !find_previewed)
+                                        .and_then(|data| find_ranges.get(&(data, index)));
+                                    if let Some(ranges) = ranges {
+                                        let active = data_row.and_then(|data| {
+                                            find_active.filter(|(row, col, _, _)| {
+                                                *row == data && *col == index
+                                            })
+                                        });
+                                        let highlights: Vec<(Range<usize>, HighlightStyle)> =
+                                            ranges
+                                                .iter()
+                                                .map(|range| {
+                                                    let current =
+                                                        active.is_some_and(|(_, _, start, end)| {
+                                                            start == range.start && end == range.end
+                                                        });
+                                                    (
+                                                        range.clone(),
+                                                        HighlightStyle {
+                                                            background_color: Some(
+                                                                rgb(if current {
+                                                                    theme.find_active_bg
+                                                                } else {
+                                                                    theme.find_match_bg
+                                                                })
+                                                                .into(),
+                                                            ),
+                                                            // The highlighted run sits on an amber
+                                                            // fill even when its cell is selected (whose
+                                                            // text is white), so keep it dark.
+                                                            color: Some(rgb(0x1c1917).into()),
+                                                            ..Default::default()
+                                                        },
+                                                    )
+                                                })
+                                                .collect();
+                                        text = text.child(
+                                            StyledText::new(display).with_highlights(highlights),
+                                        );
+                                    } else {
+                                        text = text.child(display);
+                                    }
+                                    cell_element = cell_element.child(text);
                                 }
                             }
                             // Excel's fill handle has no visible marker: the bottom-right
@@ -1102,6 +1179,8 @@ impl Render for GridView {
         }
         if !key_page && self.state.show_toolbar {
             root = root.child(self.render_grid_toolbar(cx));
+        }
+        if !key_page && self.state.show_toolbar {
             if self.state.filter_open {
                 root = root.child(self.render_filter_panel(cx));
             }
@@ -1304,6 +1383,9 @@ impl Render for GridView {
                 }))
                 // Keyboard commands (keymap): F5 refresh and the spreadsheet jumps.
                 .on_action(cx.listener(|this, _: &GridRefresh, _window, cx| this.refresh(cx)))
+                .on_action(cx.listener(|this, _: &GridFind, _window, cx| this.open_grid_find(cx)))
+                .on_action(cx.listener(|this, _: &GridFindNext, _window, cx| this.find_next(cx)))
+                .on_action(cx.listener(|this, _: &GridFindPrev, _window, cx| this.find_prev(cx)))
                 .on_action(cx.listener(|this, _: &GridInsertRow, window, cx| {
                     // Insert is an editing gesture: while a cell editor (or the date picker) holds the
                     // keyboard, it must not append a row behind the editor.
@@ -1464,7 +1546,12 @@ impl Render for GridView {
                 })
                 // The empty state floats over the visible pane instead of sitting inside the
                 // horizontally scrollable strip, so wide tables cannot push it off screen.
-                .when_some(empty_state, |body, empty| body.child(empty)),
+                .when_some(empty_state, |body, empty| body.child(empty))
+                // The find widget floats over the grid body (below the toolbar and the
+                // filter/sort panels), the way VS Code's find box floats over the editor.
+                .when(self.find.open, |body| {
+                    body.child(self.render_grid_find_bar(cx))
+                }),
         );
 
         if self.state.show_toolbar && self.page_size_menu_open {

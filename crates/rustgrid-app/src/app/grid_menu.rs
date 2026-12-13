@@ -80,6 +80,7 @@ impl GridView {
             self.state.frozen_columns.push(name);
         }
         self.state.reproject_fields();
+        self.find.dirty = true;
         self.column_scroll = scroll.clamp(0.0, self.grid_scroll_max());
         cx.notify();
     }
@@ -117,6 +118,7 @@ impl GridView {
     fn finish_unfreeze(&mut self, cx: &mut Context<'_, Self>) {
         let scroll = self.grid_column_scroll();
         self.state.reproject_fields();
+        self.find.dirty = true;
         if self.state.frozen_columns.is_empty() {
             self.column_scroll = 0.0;
             let y = self.hscroll.offset().y;
@@ -146,6 +148,7 @@ impl GridView {
         self.state.frozen_columns.retain(|frozen| *frozen != name);
         self.state.field_layout.set_hidden(&name, true);
         self.state.reproject_fields();
+        self.find.dirty = true;
         self.column_scroll = self.column_scroll.min(self.grid_scroll_max());
         cx.notify();
         true
@@ -491,6 +494,7 @@ impl GridView {
                 }
                 action.push(((row, col), previous));
                 self.state.edits.insert((row, col), value.clone());
+                self.find.dirty = true;
             }
             Some(GridRow::Insert(index)) => {
                 if let Some(insert) = self.inserts.get_mut(index) {

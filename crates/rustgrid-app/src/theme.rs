@@ -75,6 +75,10 @@ pub struct Theme {
     pub header_bg: u32,
     pub row_alt_bg: u32,
     pub cell_edit_bg: u32,
+    /// The fill behind a text match while the table grid's find bar is open.
+    pub find_match_bg: u32,
+    /// The fill behind the match the find bar currently points at.
+    pub find_active_bg: u32,
     pub grid_selection_bg: u32,
     pub grid_selection_text: u32,
     pub dialog_bg: u32,
@@ -154,6 +158,8 @@ impl Theme {
             header_bg: 0xf4f4f5,
             row_alt_bg: 0xfafafa,
             cell_edit_bg: 0xfef9c3,
+            find_match_bg: 0xfde68a,
+            find_active_bg: 0xfbbf24,
             grid_selection_bg: 0x3b82f6,
             grid_selection_text: 0xffffff,
             dialog_bg: 0xffffff,
@@ -204,6 +210,11 @@ impl Theme {
     }
 
     /// The dark palette, aligned with shadcn/ui's default ("zinc") design tokens.
+    ///
+    /// The main text is zinc-300 rather than shadcn's zinc-50: near-white on the near-black
+    /// window reads glaring in a dark room (see issue #97), while zinc-300 still clears WCAG AAA
+    /// against [`Theme::window_bg`]. The muted/null tones and the selection text (which sits on a
+    /// saturated blue fill) are left as they were.
     pub const fn dark() -> Self {
         Self {
             window_bg: 0x09090b,
@@ -214,6 +225,8 @@ impl Theme {
             header_bg: 0x18181b,
             row_alt_bg: 0x0c0c0e,
             cell_edit_bg: 0x4a3f1c,
+            find_match_bg: 0xca8a04,
+            find_active_bg: 0xfacc15,
             grid_selection_bg: 0x2563eb,
             grid_selection_text: 0xfafafa,
             dialog_bg: 0x09090b,
@@ -221,7 +234,7 @@ impl Theme {
             input_bg: 0x09090b,
             border: 0x27272a,
             grid_line: 0x27272a,
-            text: 0xfafafa,
+            text: 0xd4d4d8,
             text_muted: 0xa1a1aa,
             text_null: 0x52525b,
             button_bg: 0x27272a,
