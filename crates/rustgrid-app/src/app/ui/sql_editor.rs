@@ -403,9 +403,13 @@ impl SqlEditor {
                 // The kit's own default is on; the setting is applied explicitly so a wrap choice
                 // made in the Options window is what the editor actually uses.
                 state.set_soft_wrap(word_wrap, window, cx);
+                let lsp = state.lsp_mut();
                 if let Some(provider) = provider {
-                    state.lsp_mut().completion_provider = Some(provider);
+                    lsp.completion_provider = Some(provider);
                 }
+                // The app puts a table's type / comment in the completion detail, which the kit's
+                // 320px default would clip.
+                lsp.completion_menu.max_width = px(480.);
                 state
             });
             self.subscriptions.push(cx.subscribe(

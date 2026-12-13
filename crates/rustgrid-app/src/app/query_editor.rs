@@ -357,6 +357,35 @@ impl AppView {
                         catalog
                             .tables
                             .insert((connection_index, database.name.clone()), names);
+                        // The overview (and with it the table comments) loads after the names. Only
+                        // real tables carry a comment: MySQL's `SHOW TABLE STATUS` answers `VIEW`
+                        // for a view, and an engine without comments reports none at all.
+                        if let Loadable::Loaded(statuses) = &database.table_statuses {
+                            let table_names: std::collections::HashSet<&str> = tables
+                                .iter()
+                                .filter(|table| {
+                                    matches!(table.kind, rustgrid_core::ObjectKind::Table)
+                                })
+                                .map(|table| table.name.as_str())
+                                .collect();
+                            for (name, status) in statuses {
+                                if !table_names.contains(name.as_str()) {
+                                    continue;
+                                }
+                                let Some(comment) = status
+                                    .comment
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|comment| !comment.is_empty())
+                                else {
+                                    continue;
+                                };
+                                catalog.table_comments.insert(
+                                    (connection_index, database.name.clone(), name.clone()),
+                                    comment.to_string(),
+                                );
+                            }
+                        }
                     }
                     if let Loadable::Loaded(routines) = &database.routines {
                         catalog.functions.insert(
@@ -391,6 +420,7 @@ impl AppView {
                 }
             }
             target.tables = catalog.tables;
+            target.table_comments = catalog.table_comments;
             target.functions = catalog.functions;
         }
     }

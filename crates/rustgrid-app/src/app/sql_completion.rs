@@ -31,6 +31,10 @@ pub(crate) type CatalogColumn = (String, String, String);
 pub(crate) struct CompletionCatalog {
     /// `(connection index, database)` → table names.
     pub tables: HashMap<(usize, String), Vec<String>>,
+    /// `(connection index, database, table)` → the table's comment, for the completion detail.
+    /// Keys match [`CompletionCatalog::tables`]; a table whose comment is unknown (the overview is
+    /// still loading, the engine has none, or it is a view) is absent, so the caller falls back.
+    pub table_comments: HashMap<(usize, String, String), String>,
     /// `(connection index, database, table)` → columns.
     pub columns: HashMap<(usize, String, String), Vec<CatalogColumn>>,
     /// Connection index → stored function names.
@@ -467,7 +471,20 @@ fn build_items(
         tables.dedup();
         for (name, database) in tables {
             let label = display_name(&name, scope.schema.as_deref());
-            items.push((tables_group, completion_item(&label, &database, table_kind)));
+            // Inside the editor's own database every table carries the same database name, so the
+            // comment is what helps pick one; a table from another loaded database keeps that name
+            // (unless the caret already typed it as the qualifier).
+            let show_database = qualifier.is_none()
+                && scope
+                    .database
+                    .as_deref()
+                    .is_some_and(|own| !own.eq_ignore_ascii_case(&database));
+            let comment = catalog
+                .table_comments
+                .get(&(connection, database.clone(), name.clone()))
+                .map(String::as_str);
+            let detail = table_detail(comment, &database, show_database);
+            items.push((tables_group, completion_item(&label, &detail, table_kind)));
         }
     }
 
@@ -718,6 +735,43 @@ fn match_quality(label: &str, fragment: &str) -> Option<Match> {
         .chars()
         .all(|wanted| label.by_ref().any(|found| found == wanted))
         .then_some(Match::Subsequence)
+}
+
+/// How many characters of a table comment the completion's detail line shows. The popup is sized
+/// from its longest label+detail and capped, and a comment can be a whole sentence: keep enough to
+/// identify the table without stretching (or clipping) the menu.
+const TABLE_COMMENT_CHARS: usize = 32;
+
+/// The muted detail after a table's completion label: the table's comment, or the database name
+/// when the table comes from another loaded database the caret did not qualify (the name is what
+/// tells those tables apart), when the comment is empty, or when the engine reports none.
+fn table_detail(comment: Option<&str>, database: &str, show_database: bool) -> String {
+    if !show_database && let Some(comment) = comment {
+        let comment = one_line(comment, TABLE_COMMENT_CHARS);
+        if !comment.is_empty() {
+            return comment;
+        }
+    }
+    database.to_string()
+}
+
+/// `text` collapsed onto one line (a comment may hold newlines or tabs) and shortened to `limit`
+/// characters with an ellipsis.
+fn one_line(text: &str, limit: usize) -> String {
+    let mut collapsed = String::with_capacity(text.len());
+    for word in text.split_whitespace() {
+        if !collapsed.is_empty() {
+            collapsed.push(' ');
+        }
+        collapsed.push_str(word);
+    }
+    let mut characters = collapsed.chars();
+    let kept: String = characters.by_ref().take(limit).collect();
+    if characters.next().is_some() {
+        format!("{}…", kept.trim_end())
+    } else {
+        kept
+    }
 }
 
 /// The completion label for a possibly schema-qualified object name. Under a selected schema the
@@ -980,12 +1034,39 @@ mod tests {
         )
     }
 
+    /// [`catalog_source`] with the catalog's table comments filled in.
+    fn catalog_source_with_comments(
+        tables: &[&str],
+        comments: &[(&str, &str)],
+    ) -> CompletionSource {
+        let source = catalog_source(tables, &[]);
+        {
+            let mut catalog = source.catalog.write().expect("completion catalog lock");
+            for (table, comment) in comments {
+                catalog.table_comments.insert(
+                    (0, "appdb".to_string(), table.to_string()),
+                    comment.to_string(),
+                );
+            }
+        }
+        source
+    }
+
     fn labels_for(source: &CompletionSource, sql: &str) -> Vec<String> {
         let context = crate::sql::completion_context(sql, sql.len(), DriverDialect::Mysql);
         build_items(source, &context)
             .into_iter()
             .map(|item| item.label)
             .collect()
+    }
+
+    /// The detail `source` offers for the item labelled `label`.
+    fn detail_for(source: &CompletionSource, sql: &str, label: &str) -> Option<String> {
+        let context = crate::sql::completion_context(sql, sql.len(), DriverDialect::Mysql);
+        build_items(source, &context)
+            .into_iter()
+            .find(|item| item.label == label)
+            .and_then(|item| item.detail)
     }
 
     /// The labels offered for `sql` against an empty catalog of `dialect`: only the built-in
@@ -1030,6 +1111,66 @@ mod tests {
         // An identifier that shares nothing with the name is not offered.
         let labels = labels_for(&source, "SELECT * FROM zzz");
         assert!(!labels.iter().any(|label| label == "wms_asn"), "{labels:?}");
+    }
+
+    #[test]
+    fn a_tables_comment_takes_the_place_of_the_database_name() {
+        // Issue #95: every table of the editor's own database showed the same database name after
+        // it, which said nothing about the table. The comment does.
+        let source = catalog_source_with_comments(
+            &["work_order", "work_order_bom"],
+            &[("work_order", "工单主表")],
+        );
+        assert_eq!(
+            detail_for(&source, "SELECT * FROM work_", "work_order").as_deref(),
+            Some("工单主表")
+        );
+        // A table without a comment keeps the database name as its detail.
+        assert_eq!(
+            detail_for(&source, "SELECT * FROM work_", "work_order_bom").as_deref(),
+            Some("appdb")
+        );
+        // A blank comment is no comment at all.
+        assert_eq!(table_detail(Some("  "), "appdb", false), "appdb");
+    }
+
+    #[test]
+    fn a_table_of_another_database_keeps_the_database_name() {
+        let mut catalog = CompletionCatalog::default();
+        catalog
+            .tables
+            .insert((0, "appdb".to_string()), vec!["orders".to_string()]);
+        catalog
+            .tables
+            .insert((0, "archive".to_string()), vec!["orders_2020".to_string()]);
+        catalog.table_comments.insert(
+            (0, "archive".to_string(), "orders_2020".to_string()),
+            "旧订单".to_string(),
+        );
+        let source = CompletionSource::new(Arc::new(std::sync::RwLock::new(catalog))).with_scope(
+            Some(0),
+            Some("appdb".into()),
+            None,
+            false,
+            DriverDialect::Mysql,
+            false,
+        );
+        // Another database's table is told apart by its database name...
+        assert_eq!(
+            detail_for(&source, "SELECT * FROM orders_", "orders_2020").as_deref(),
+            Some("archive")
+        );
+        // ...unless the caret names that database, where the comment says more.
+        assert_eq!(
+            detail_for(&source, "SELECT * FROM archive.orders_", "orders_2020").as_deref(),
+            Some("旧订单")
+        );
+    }
+
+    #[test]
+    fn a_long_or_multiline_comment_is_collapsed_and_shortened() {
+        assert_eq!(one_line("  工单\n主表   20 ", 16), "工单 主表 20");
+        assert_eq!(one_line("work\norder\tmaster table", 10), "work order…");
     }
 
     #[test]

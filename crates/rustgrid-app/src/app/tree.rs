@@ -1886,6 +1886,9 @@ impl AppView {
                 {
                     database.table_statuses = Loadable::Loaded(statuses);
                 }
+                // The completion's table details show these comments; they arrive after the names
+                // did, so the catalog has to be rebuilt now.
+                view.refresh_completion_catalog();
                 view.notify_object_pane(cx);
                 cx.notify();
             });
