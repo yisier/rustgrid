@@ -15,6 +15,10 @@ use std::ops::Range;
 use super::*;
 use gpui_kit::base::input::{Rope, SearchMatcher};
 
+/// A cell value carried into the find box by Ctrl+F larger than this is not used as the query;
+/// whole multi-kilobyte cells would make the single-line field unusable.
+const FIND_SEED_MAX_CHARS: usize = 1024;
+
 /// One match, in the coordinates the grid paints and edits: the data row (the page's own row, not
 /// the displayed position that interleaves pending inserts), the display column, and the byte range
 /// inside that cell's display text.
@@ -52,6 +56,14 @@ pub(super) struct GridFindState {
     /// The same matches grouped by the cell that paints them, for the row renderer. An `Arc` so
     /// painting a frame (and scrolling) only clones the handle, not every range.
     pub ranges: Arc<FindRanges>,
+    /// Display spans a replacement just inserted, per `(data row, display column)`. A rebuilt match
+    /// list skips them until the query changes, so the replacement's own text does not re-match.
+    inserted: Vec<(usize, usize, Range<usize>)>,
+    /// Set by the replacement paths for their own rebuild only. Every other rebuild (an undo, a
+    /// page load, a typed edit) drops `inserted`, so text the user changed back can match again.
+    preserve_inserted: bool,
+    /// The query `inserted` belongs to. A different query starts a clean match set.
+    match_query: String,
     /// The match the bar points at: replaced by the buttons, outlined more strongly in the grid.
     pub active: Option<usize>,
     matcher: SearchMatcher,
@@ -76,6 +88,9 @@ impl Default for GridFindState {
             whole_word: false,
             matches: Vec::new(),
             ranges: Arc::new(BTreeMap::new()),
+            inserted: Vec::new(),
+            preserve_inserted: false,
+            match_query: String::new(),
             active: None,
             matcher: SearchMatcher::new(),
             dirty: false,
@@ -84,6 +99,29 @@ impl Default for GridFindState {
             focus_replace_pending: false,
         }
     }
+}
+
+/// Whether a fresh match falls inside text a replacement step just introduced. Replacements skip
+/// these spans so `ab → abc` replaces each `ab` once instead of re-matching the inserted `ab` and
+/// growing the value on every press of 替换 / 全部替换.
+fn match_was_inserted(
+    inserted: &[(usize, usize, Range<usize>)],
+    row: usize,
+    col: usize,
+    range: &Range<usize>,
+) -> bool {
+    inserted.iter().any(|(inserted_row, inserted_col, span)| {
+        *inserted_row == row
+            && *inserted_col == col
+            && range.start < span.end
+            && range.end > span.start
+    })
+}
+
+/// The displayed length of replacement text, which flattens CR/LF/TAB to spaces exactly like the
+/// cell display does.
+fn replacement_display_len(text: &str) -> usize {
+    text.replace(['\r', '\n', '\t'], " ").len()
 }
 
 impl GridFindState {
@@ -260,6 +298,11 @@ impl GridView {
         self.find.active = None;
         self.find.dirty = false;
         self.find.first_navigation = true;
+        let preserve_inserted = std::mem::take(&mut self.find.preserve_inserted);
+        if !preserve_inserted || self.find.match_query != self.find.query {
+            self.find.inserted.clear();
+            self.find.match_query = self.find.query.clone();
+        }
         if !self.find.open || self.find.query.is_empty() || self.state.visible_columns == 0 {
             return;
         }
@@ -319,6 +362,9 @@ impl GridView {
                 continue;
             }
             let range = (global.start - span.start)..(global.end - span.start);
+            if match_was_inserted(&self.find.inserted, span.row, span.col, &range) {
+                continue;
+            }
             self.find.matches.push(FindMatch {
                 row: span.row,
                 col: span.col,
@@ -357,17 +403,96 @@ impl GridView {
         if self.is_key_page() {
             return;
         }
+        // VS Code carries the selected text into the find box. Prefer the live selection inside a
+        // cell editor (including the read-only viewer); otherwise use the selected cell's value.
+        if let Some(text) = self.selected_find_text(cx) {
+            self.seed_find_query(text, cx);
+        }
+        self.find.inserted.clear();
         self.find.open = true;
         self.find.focus_search_pending = true;
         self.find.dirty = true;
         cx.notify();
     }
 
+    /// Ctrl+F while the find box itself already has focus: keep its query and just select it.
+    pub(super) fn focus_grid_find(&mut self, cx: &mut Context<'_, Self>) {
+        if self.is_key_page() {
+            return;
+        }
+        self.find.open = true;
+        self.find.focus_search_pending = true;
+        cx.notify();
+    }
+
+    fn selected_find_text(&self, cx: &Context<'_, Self>) -> Option<String> {
+        // Text selected inside a cell editor (or the read-only viewer) is the most explicit seed.
+        if let Some(editor) = self.cell_editor.as_ref()
+            && let Some(text) = editor.input.read(cx).selected_text(cx)
+        {
+            return Self::seed_text(text);
+        }
+        // A selected cell carries its value too, but only after the user actually picked it: a
+        // freshly loaded page selects its first record automatically, and carrying that would
+        // always seed the first cell's value (e.g. "1").
+        if !self.selection_user_set {
+            return None;
+        }
+        let (display_row, display_col) = self.state.selection.as_ref()?.active_cursor();
+        let Some(GridRow::Data(row)) = self.row_at(display_row) else {
+            return None;
+        };
+        let (_, display) = cell_value(
+            &self.state.columns,
+            &self.state.rows,
+            &self.state.column_order,
+            &self.state.edits,
+            row,
+            display_col,
+        )?;
+        Self::seed_text(display)
+    }
+
+    fn seed_text(text: String) -> Option<String> {
+        let chars = text.chars().count();
+        (chars > 0 && chars <= FIND_SEED_MAX_CHARS).then_some(text)
+    }
+
+    fn seed_find_query(&mut self, text: String, cx: &mut Context<'_, Self>) {
+        self.find.query = text.clone();
+        self.find.dirty = true;
+        self.find_search_input
+            .update(cx, |input, cx| input.set_text(text, cx));
+    }
+
+    /// Re-translate the find widget's baked-in placeholders after a language change. Both fields
+    /// are built once with the grid (like the other shared search boxes), so the new text has to be
+    /// pushed into them or they keep the language they were created with.
+    pub(super) fn sync_find_placeholders(&mut self, cx: &mut Context<'_, Self>) {
+        self.find_search_input.update(cx, |input, cx| {
+            input.set_placeholder(t!("grid.find_placeholder").to_string(), cx);
+        });
+        self.find_replace_input.update(cx, |input, cx| {
+            input.set_placeholder(t!("grid.replace_with").to_string(), cx);
+        });
+    }
+
     pub(super) fn close_grid_find(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.find.open = false;
+        // Closing is a reset: the next open starts with an empty field instead of the previous
+        // query and replacement text.
+        self.find.query.clear();
+        self.find.replacement.clear();
+        self.find_search_input
+            .update(cx, |input, cx| input.set_text(String::new(), cx));
+        self.find_replace_input
+            .update(cx, |input, cx| input.set_text(String::new(), cx));
         self.find.matches.clear();
         self.find.ranges = Arc::new(BTreeMap::new());
+        self.find.inserted.clear();
         self.find.active = None;
+        self.find.dirty = false;
+        self.find.first_navigation = true;
         self.find.focus_search_pending = false;
         self.find.focus_replace_pending = false;
         window.focus(&self.focus, cx);
@@ -486,7 +611,16 @@ impl GridView {
 
         let mut action: EditAction = Vec::new();
         self.stage_find_replacement(found.row, found.col, &value, &mut action);
+        // Treat the freshly inserted text as already handled: a replacement that contains the
+        // query (ab → abc) must not become the next match and get replaced again on every press.
+        let inserted_len = replacement_display_len(&self.find.replacement);
+        self.find.inserted.push((
+            found.row,
+            found.col,
+            found.range.start..found.range.start + inserted_len,
+        ));
         self.finish_find_action(action);
+        self.find.preserve_inserted = true;
         self.refresh_find_matches();
 
         // Continue just after the replaced range. If the replacement itself contains the query,
@@ -543,12 +677,16 @@ impl GridView {
             }
             replaced += ranges.len();
             self.stage_find_replacement(row, col, &value, &mut action);
+            // Every match in this cell was replaced, so nothing there should match again: skip the
+            // whole cell until the query changes (the replacement may re-introduce the query).
+            self.find.inserted.push((row, col, 0..usize::MAX));
         }
         if action.is_empty() {
             return;
         }
 
         self.finish_find_action(action);
+        self.find.preserve_inserted = true;
         self.refresh_find_matches();
         self.find.active = (!self.find.matches.is_empty()).then_some(0);
         self.find.first_navigation = true;
@@ -592,8 +730,8 @@ impl GridView {
         let can_replace = self.find_replaceable();
         let has_matches = !self.find.matches.is_empty();
 
-        let mut toggles: Vec<AnyElement> = vec![
-            ui::find_bar_toggle(
+        let toggles: Vec<AnyElement> = vec![
+            ui::find_bar_box_toggle(
                 "grid-find-case",
                 "icons/case-sensitive.svg",
                 !self.find.case_insensitive,
@@ -606,7 +744,7 @@ impl GridView {
                 }),
             )
             .into_any_element(),
-            ui::find_bar_toggle(
+            ui::find_bar_box_toggle(
                 "grid-find-whole-word",
                 "icons/whole-word.svg",
                 self.find.whole_word,
@@ -620,34 +758,15 @@ impl GridView {
             )
             .into_any_element(),
         ];
-        if can_replace {
-            toggles.push(
-                ui::find_bar_toggle(
-                    "grid-find-replace-mode",
-                    "icons/replace.svg",
-                    self.find.replace_mode,
-                    t!("grid.replace").to_string(),
-                    theme,
-                    cx.listener(|this, _event, _window, cx| {
-                        this.find.replace_mode = !this.find.replace_mode;
-                        if this.find.replace_mode {
-                            this.find.focus_replace_pending = true;
-                        } else {
-                            this.find.focus_search_pending = true;
-                        }
-                        cx.notify();
-                    }),
-                )
-                .into_any_element(),
-            );
-        }
 
-        let search_row = div()
+        // VS Code's find row: the field, the match counter, previous/next, the replace-mode
+        // toggle and close, all in one left-aligned run of flat icon actions.
+        let mut search_row = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap_1()
-            .child(ui::find_bar_field(
+            .gap_2()
+            .child(ui::find_bar_search_box(
                 theme,
                 self.find_search_input.clone(),
                 toggles,
@@ -668,59 +787,81 @@ impl GridView {
                 t!("grid.find_next").to_string(),
                 theme,
                 cx.listener(|this, _event, _window, cx| this.find_next(cx)),
-            ))
-            .child(ui::find_bar_action(
-                "grid-find-close",
-                "icons/cross.svg",
-                true,
-                t!("grid.find_close").to_string(),
-                theme,
-                cx.listener(|this, _event, window, cx| this.close_grid_find(window, cx)),
             ));
+        if can_replace {
+            search_row = search_row.child(ui::find_bar_toggle(
+                "grid-find-replace-mode",
+                "icons/replace.svg",
+                self.find.replace_mode,
+                t!("grid.replace").to_string(),
+                theme,
+                cx.listener(|this, _event, _window, cx| {
+                    this.find.replace_mode = !this.find.replace_mode;
+                    if this.find.replace_mode {
+                        this.find.focus_replace_pending = true;
+                    } else {
+                        this.find.focus_search_pending = true;
+                    }
+                    cx.notify();
+                }),
+            ));
+        }
+        search_row = search_row.child(ui::find_bar_action(
+            "grid-find-close",
+            "icons/cross.svg",
+            true,
+            t!("grid.find_close").to_string(),
+            theme,
+            cx.listener(|this, _event, window, cx| this.close_grid_find(window, cx)),
+        ));
 
-        let mut panel = ui::find_bar_panel(theme)
-            .top(px(8.0))
-            .right(px(12.0))
-            .child(search_row);
-
+        let mut panel = ui::find_bar_panel(theme).child(search_row);
         if can_replace && self.find.replace_mode {
+            // The replacement row mirrors VS Code: the field is the same width as the search
+            // field and the replace / replace-all actions follow it as flat icon buttons.
             panel = panel.child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap_1()
-                    .child(ui::find_bar_field(
+                    .gap_2()
+                    .child(ui::find_bar_search_box(
                         theme,
                         self.find_replace_input.clone(),
                         Vec::new(),
                     ))
-                    .child(ui::button(
+                    .child(ui::find_bar_action(
                         "grid-find-replace-one",
+                        "icons/replace.svg",
+                        has_matches,
                         t!("grid.replace_one").to_string(),
-                        if has_matches {
-                            ButtonKind::Normal
-                        } else {
-                            ButtonKind::Disabled
-                        },
                         theme,
                         cx.listener(|this, _event, _window, cx| this.replace_find_current(cx)),
                     ))
-                    .child(ui::button(
+                    .child(ui::find_bar_action(
                         "grid-find-replace-all",
+                        "icons/replace-all.svg",
+                        has_matches,
                         t!("grid.replace_all").to_string(),
-                        if has_matches {
-                            ButtonKind::Normal
-                        } else {
-                            ButtonKind::Disabled
-                        },
                         theme,
                         cx.listener(|this, _event, _window, cx| this.replace_find_all(cx)),
                     )),
             );
         }
 
-        panel.into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .bg(rgb(theme.header_bg))
+            .border_b_1()
+            .border_color(rgb(theme.border))
+            .key_context(GRID_CONTEXT)
+            .on_action(cx.listener(|this, _: &GridFind, _window, cx| this.focus_grid_find(cx)))
+            .on_action(cx.listener(|this, _: &GridFindNext, _window, cx| this.find_next(cx)))
+            .on_action(cx.listener(|this, _: &GridFindPrev, _window, cx| this.find_prev(cx)))
+            .child(ui::find_bar_list().child(panel))
+            .into_any_element()
     }
 }
 
@@ -882,6 +1023,39 @@ mod tests {
         let spaced = "我 北京";
         let start = spaced.find("北京").expect("CJK substring");
         assert!(is_whole_word_boundary(spaced, &(start..start + 6)));
+    }
+
+    #[test]
+    fn a_selection_seed_skips_empty_and_oversized_text() {
+        assert_eq!(
+            GridView::seed_text("customer_id".to_string()),
+            Some("customer_id".to_string())
+        );
+        assert_eq!(GridView::seed_text(String::new()), None);
+        assert_eq!(
+            GridView::seed_text("x".repeat(FIND_SEED_MAX_CHARS + 1)),
+            None
+        );
+    }
+
+    #[test]
+    fn inserted_replacement_spans_hide_their_own_text() {
+        let inserted = vec![(4usize, 1usize, 0..7)];
+        assert!(match_was_inserted(&inserted, 4, 1, &(0..6)));
+        assert!(match_was_inserted(&inserted, 4, 1, &(5..8)));
+        assert!(!match_was_inserted(&inserted, 4, 1, &(7..9)));
+        assert!(!match_was_inserted(&inserted, 4, 1, &(10..12)));
+        assert!(!match_was_inserted(&inserted, 5, 1, &(0..6)));
+        assert!(!match_was_inserted(&inserted, 4, 2, &(0..6)));
+
+        let whole_cell = vec![(4usize, 1usize, 0..usize::MAX)];
+        assert!(match_was_inserted(&whole_cell, 4, 1, &(100..102)));
+    }
+
+    #[test]
+    fn replacement_display_length_flattens_line_breaks() {
+        assert_eq!(replacement_display_len("abc"), 3);
+        assert_eq!(replacement_display_len("a\nb\tc"), 5);
     }
 
     #[test]

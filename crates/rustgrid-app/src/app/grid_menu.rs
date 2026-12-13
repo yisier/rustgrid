@@ -202,6 +202,7 @@ impl GridView {
             self.finish_cell_editor(cx);
         }
         if let Some(hit) = self.grid_hit(event.position) {
+            self.selection_user_set = true;
             let column_count = self.state.visible_columns;
             let inside = match hit {
                 GridHit::Gutter(row) => self.state.selection.as_ref().is_some_and(|selection| {

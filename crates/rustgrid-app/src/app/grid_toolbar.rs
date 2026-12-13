@@ -71,16 +71,6 @@ impl GridView {
             .border_b_1()
             .border_color(rgb(theme.border))
             .child(self.grid_tool_button(
-                "grid-find",
-                "icons/search.svg",
-                t!("grid.find").to_string(),
-                theme.text,
-                !key_value,
-                self.find.open,
-                false,
-                cx.listener(|this, _event, window, cx| this.toggle_grid_find(window, cx)),
-            ))
-            .child(self.grid_tool_button(
                 "grid-filter",
                 "icons/filter.svg",
                 t!("grid.filter").to_string(),
@@ -101,24 +91,14 @@ impl GridView {
                 cx.listener(|this, _event, _window, cx| this.toggle_sort_panel(cx)),
             ))
             .child(self.grid_tool_button(
-                "grid-import",
-                "icons/import.svg",
-                t!("grid.import").to_string(),
-                theme.icon_views,
-                !key_value && self.state.sql.is_none(),
+                "grid-find",
+                "icons/search.svg",
+                t!("grid.find").to_string(),
+                theme.text,
+                !key_value,
+                self.find.open,
                 false,
-                false,
-                cx.listener(|this, _event, _window, cx| this.open_grid_import(cx)),
-            ))
-            .child(self.grid_tool_button(
-                "grid-export",
-                "icons/export.svg",
-                t!("grid.export").to_string(),
-                theme.icon_views,
-                self.state.sql.is_none() && !self.state.all_columns.is_empty(),
-                false,
-                false,
-                cx.listener(|this, _event, _window, cx| this.open_grid_export(cx)),
+                cx.listener(|this, _event, window, cx| this.toggle_grid_find(window, cx)),
             ))
             .child({
                 // The 字段筛选 item toggles the popup; while the popup is open its click-away
@@ -150,6 +130,26 @@ impl GridView {
                         cx.listener(|this, _event, _window, cx| this.toggle_field_filter(cx)),
                     ))
             })
+            .child(self.grid_tool_button(
+                "grid-import",
+                "icons/import.svg",
+                t!("grid.import").to_string(),
+                theme.icon_views,
+                !key_value && self.state.sql.is_none(),
+                false,
+                false,
+                cx.listener(|this, _event, _window, cx| this.open_grid_import(cx)),
+            ))
+            .child(self.grid_tool_button(
+                "grid-export",
+                "icons/export.svg",
+                t!("grid.export").to_string(),
+                theme.icon_views,
+                self.state.sql.is_none() && !self.state.all_columns.is_empty(),
+                false,
+                false,
+                cx.listener(|this, _event, _window, cx| this.open_grid_export(cx)),
+            ))
     }
 
     /// Open the Import Wizard scoped to this grid's database, defaulting a single source table to

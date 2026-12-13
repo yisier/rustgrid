@@ -677,6 +677,7 @@ impl GridView {
                             && grid.state.visible_columns > 0
                         {
                             grid.state.selection = Some(CellSelection::new(0, 0));
+                            grid.selection_user_set = false;
                         }
                         if grid.field_filter_open {
                             // Keep the in-progress draft, but fold in any field the table has

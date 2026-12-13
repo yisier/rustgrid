@@ -131,6 +131,7 @@ impl GridView {
             sort_drag: None,
             cell_click_serial: 0,
             cell_click_cell: None,
+            selection_user_set: false,
             clipboard,
             refresh_feedback: false,
             counted_filter: None,
@@ -1180,6 +1181,11 @@ impl Render for GridView {
         if !key_page && self.state.show_toolbar {
             root = root.child(self.render_grid_toolbar(cx));
         }
+        // The find bar uses the same header-coloured strip and rounded card as the WHERE builder,
+        // so it takes its own row instead of covering the table.
+        if !key_page && self.find.open {
+            root = root.child(self.render_grid_find_bar(cx));
+        }
         if !key_page && self.state.show_toolbar {
             if self.state.filter_open {
                 root = root.child(self.render_filter_panel(cx));
@@ -1546,12 +1552,7 @@ impl Render for GridView {
                 })
                 // The empty state floats over the visible pane instead of sitting inside the
                 // horizontally scrollable strip, so wide tables cannot push it off screen.
-                .when_some(empty_state, |body, empty| body.child(empty))
-                // The find widget floats over the grid body (below the toolbar and the
-                // filter/sort panels), the way VS Code's find box floats over the editor.
-                .when(self.find.open, |body| {
-                    body.child(self.render_grid_find_bar(cx))
-                }),
+                .when_some(empty_state, |body, empty| body.child(empty)),
         );
 
         if self.state.show_toolbar && self.page_size_menu_open {

@@ -1105,10 +1105,10 @@ shadcn chrome described above. Implemented today:
     are mapped, and an absent port falls back to the engine default.
 
 16. Grid field presentation (`app/grid_fields.rs` + `app/options.rs` + `session.rs::GridFieldLayout`):
-    the table grid's toolbar ends with the 字段筛选 item (labelled 字段, after 导出, so it is not
-    confused with the WHERE 筛选 button). It opens a popup panel under the button (not a child
-    window) listing every field with a visibility check box, a search box, the field's comment
-    beside its name, and 重置 / 全选 / 反选; the last visible field
+    the table grid's toolbar shows the 字段筛选 item (labelled 字段) right after 查找, before 导入 /
+    导出, so it is not confused with the WHERE 筛选 button. It opens a popup panel under the button
+    (not a child window) listing every field with a visibility check box, a search box, the field's
+    comment beside its name, and 重置 / 全选 / 反选; the last visible field
     cannot be hidden (the same rule 反选 honors), 全选 / 反选 act on the fields the search currently
     lists (not on the whole table when a search narrows it) and a drag on a row's handle re-orders
     the fields.
@@ -1297,20 +1297,35 @@ shadcn chrome described above. Implemented today:
     tree keeps the focus, so its arrows, Page Up/Down and Enter work from there. Esc or the field's
     ✕ clears the filter and restores the saved tree; 无匹配项 is shown when nothing matches.
 
-22. Grid 查找/替换 (`app/grid_find.rs`): the table grid's toolbar 查找 item and `Ctrl+F` open a find
-    bar over the **current page**. Matching reuses gpui-kit's `SearchMatcher` (the engine behind the
-    editor's search panel): the visible cells' displayed text is flattened into one NUL-separated
-    corpus and each match is mapped back to its data row and display column. All matches are
-    highlighted in-cell, the active one more strongly, and `F3` / `Shift+F3` (also Enter in the
-    field) walk them with wrap-around and scroll the cell into view. The `Aa` toggle switches case
-    sensitivity and the WholeWord toggle keeps only matches delimited by non-word characters
-    (letters/digits/`_` are word characters, so the filter runs over the NUL-separated corpus).
-    The replacement toggle opens a
-    second row with 替换 / 全部替换; replacements only stage `GridState::edits` (one undo step for a
-    bulk replacement) and are written by the normal ✓ / `Ctrl+S`, exactly like typed cells. The
-    bar is find-only on read-only grids, Redis key pages and document stores. Search skips NULL,
-    binary and pending-insert cells, is page-scoped, and case-insensitive matching follows the
-    kit's ASCII-only rule.
+22. Grid 查找/替换 (`app/grid_find.rs` + `ui/find_bar.rs`): the table grid's toolbar 查找 item and
+    `Ctrl+F` open a **compact VS Code-style find widget** under the toolbar (one small rounded
+    card with a search row and, in replace mode, a replace row) on the same header-coloured band
+    as the WHERE and sort panels, in normal flow rather than as a floating overlay, so the find,
+    filter and sort panels can all be open together and the strip never covers the grid. The
+    search and replace fields share one fixed width and left edge; the `Aa` / whole-word toggles
+    sit inside the search field, while the match counter, previous/next, replace-mode and close are
+    flat icon actions to its right. The replace row's replace / replace-all actions follow the
+    replace field as flat icon buttons.
+    gpui-kit's own `SearchPanel` is `pub(super)` and tied to its editor, so the widget is the app's
+    own component; replace it with the kit's public search widget when one lands (gpui-kit#4740).
+    `Ctrl+F` seeds the query from the selected cell or from the text selected inside a cell editor
+    (including the read-only cell viewer); the automatic first-record selection a fresh page
+    installs is not a user choice, so it does not prefill the field. Pressing it again while the
+    find field already has focus keeps that query; closing the widget clears both the query and the
+    replacement text. Matching reuses the kit's `SearchMatcher`: the
+    visible cells' displayed text is flattened into one NUL-separated corpus and each match is
+    mapped back to its data row and display column. All matches are highlighted in-cell, the active
+    one more strongly, and `F3` / `Shift+F3` (also Enter in the field) walk them with wrap-around and
+    scroll the cell into view. The `Aa` toggle switches case sensitivity and the WholeWord toggle
+    keeps only matches delimited by non-word characters (letters/digits/`_` are word characters, so
+    the filter runs over the NUL-separated corpus). The replacement toggle opens a second row with
+    替换 / 全部替换; replacements only stage `GridState::edits` (one undo step for a bulk replacement)
+    and are written by the normal ✓ / `Ctrl+S`, exactly like typed cells. Text a replacement inserts
+    is skipped by the rebuilt match list until the query changes, so replacing `ab` with `abc` (or
+    pressing 全部替换 again) cannot keep re-replacing its own output; any other edit, undo or page
+    load clears that exclusion. The strip is find-only on read-only grids, Redis key pages and
+    document stores. Search skips NULL, binary and pending-insert cells, is page-scoped, and
+    case-insensitive matching follows the kit's ASCII-only rule.
 
 Still out of scope: engines other than MySQL, MariaDB, SQLite, SQL Server, PostgreSQL, Oracle,
 ClickHouse and Redis, and the disabled placeholder UI

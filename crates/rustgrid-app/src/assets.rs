@@ -89,6 +89,7 @@ impl AssetSource for Assets {
             "icons/folder.svg" => Some(include_bytes!("../assets/icons/folder.svg")),
             "icons/search.svg" => Some(include_bytes!("../assets/icons/search.svg")),
             "icons/whole-word.svg" => Some(include_bytes!("../assets/icons/whole-word.svg")),
+            "icons/replace-all.svg" => Some(include_bytes!("../assets/icons/replace-all.svg")),
             "icons/row_marker.svg" => Some(include_bytes!("../assets/icons/row_marker.svg")),
             "icons/save.svg" => Some(include_bytes!("../assets/icons/save.svg")),
             "icons/format_sql.svg" => Some(include_bytes!("../assets/icons/format_sql.svg")),

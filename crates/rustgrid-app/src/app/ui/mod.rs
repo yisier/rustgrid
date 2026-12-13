@@ -30,7 +30,8 @@ mod views;
 pub(crate) use calendar::{compact_calendar, picker_date, picker_time};
 pub(crate) use combo::{ComboBox, ComboOption};
 pub(crate) use find_bar::{
-    find_bar_action, find_bar_count, find_bar_field, find_bar_panel, find_bar_toggle,
+    find_bar_action, find_bar_box_toggle, find_bar_count, find_bar_list, find_bar_panel,
+    find_bar_search_box, find_bar_toggle,
 };
 pub(crate) use sql_editor::{SqlEditor, SqlEditorOptions, syntax_style};
 pub(crate) use text_area::{TextArea, TextAreaOptions};

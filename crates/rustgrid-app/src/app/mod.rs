@@ -1994,6 +1994,11 @@ struct GridView {
     /// the row form once per click; a plain selection change from a re-render never does.
     cell_click_serial: u64,
     cell_click_cell: Option<(usize, usize)>,
+    /// Whether the current cell selection came from a user gesture (a click, keyboard navigation,
+    /// Ctrl+A or the wheel's cursor walk) instead of the automatic first-record selection a fresh
+    /// page installs. Ctrl+F carries the selected cell's value only in the former case, so opening
+    /// find on a freshly loaded table does not seed the first cell's "1".
+    selection_user_set: bool,
     /// Rows copied with Ctrl+C / the context menu's 复制, for 粘贴 to write into the selected
     /// records. Each cell is `None` for SQL `NULL`. Shared by every grid, so a copy survives a
     /// tab switch and keeps its `NULL`s when pasted into another table.
@@ -4262,10 +4267,13 @@ impl AppView {
                 input.set_placeholder(t!("keymap.search").to_string(), cx);
             });
         }
-        // The grids' 字段筛选 search box is built with each grid, not per popup, so it does not pick
-        // up a locale change by itself either.
+        // The grids' 字段筛选 search box and find widget are built with each grid, not per popup,
+        // so they do not pick up a locale change by themselves either.
         for grid in &self.grids {
-            grid.update(cx, |grid, cx| grid.sync_search_placeholder(cx));
+            grid.update(cx, |grid, cx| {
+                grid.sync_search_placeholder(cx);
+                grid.sync_find_placeholders(cx);
+            });
         }
         // The table designer's 列名 search box and the backup windows' object searches are
         // likewise built once with each designer/dialog, so an open one keeps the old language

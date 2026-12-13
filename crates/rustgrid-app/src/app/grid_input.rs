@@ -125,6 +125,7 @@ impl GridView {
         }
         // A Ctrl+click toggles a range and must not start a drag: the smallest pointer jitter
         // would otherwise extend the active range again and undo the cell just removed.
+        self.selection_user_set = true;
         self.selecting_cells = !ctrl || event.modifiers.shift;
         self.select_pointer = self.selecting_cells.then_some(event.position);
         if let GridHit::Cell(row, col) = hit {
@@ -368,6 +369,7 @@ impl GridView {
             // Nothing selected yet: the first notch lands on the first row so the wheel can start
             // walking a cursor through the table.
             self.state.selection = Some(CellSelection::new(0, 0));
+            self.selection_user_set = true;
             self.list_scroll.scroll_to_item(0, ScrollStrategy::Nearest);
             cx.notify();
             return true;
@@ -388,6 +390,7 @@ impl GridView {
             return false;
         }
         self.state.selection = Some(CellSelection::single((new_row, col), (new_row, col)));
+        self.selection_user_set = true;
         self.list_scroll
             .scroll_to_item(new_row, ScrollStrategy::Nearest);
         cx.notify();
@@ -753,6 +756,7 @@ impl GridView {
             return;
         }
         self.state.selection = Some(CellSelection::single((0, 0), (rows - 1, cols - 1)));
+        self.selection_user_set = true;
         self.cell_press = None;
         self.selecting_cells = false;
         cx.notify();
@@ -1481,6 +1485,7 @@ impl GridView {
             anchor.unwrap_or((row, col)),
             (row, col),
         ));
+        self.selection_user_set = true;
         self.list_scroll
             .scroll_to_item(row, ScrollStrategy::Nearest);
         self.reveal_column(col);

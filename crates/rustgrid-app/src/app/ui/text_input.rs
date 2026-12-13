@@ -188,6 +188,14 @@ impl TextInput {
             .map(|state| state.read(cx).value().to_string())
     }
 
+    /// The selected part of the field, if any. Used by the grid's Ctrl+F to carry a value selected
+    /// in a cell editor (or the read-only cell viewer) into the find query.
+    pub(crate) fn selected_text(&self, cx: &App) -> Option<String> {
+        let state = self.state.as_ref()?;
+        let text = state.read(cx).selected_text().to_string();
+        (!text.is_empty()).then_some(text)
+    }
+
     /// Replaces the field's placeholder. Applied on the next render, where a `Window` is available.
     pub(crate) fn set_placeholder(
         &mut self,
