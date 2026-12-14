@@ -16,6 +16,10 @@ pub(super) enum ConnectionImportKind {
     RustGrid,
     Navicat,
     Dbx,
+    /// DataGrip/IntelliJ IDEA's `.idea/dataSources.xml` (the same `<data-source>` shape a
+    /// clipboard paste reads — see `paste_datagrip_connections` — just wrapped in
+    /// `<project><component>` instead of `#DataSourceSettings#`/`#BEGIN#`/`#END#`).
+    DataGrip,
 }
 
 impl ConnectionImportKind {
@@ -24,6 +28,7 @@ impl ConnectionImportKind {
             ConnectionImportKind::RustGrid => SourceFormat::RustGrid,
             ConnectionImportKind::Navicat => SourceFormat::Navicat,
             ConnectionImportKind::Dbx => SourceFormat::Dbx,
+            ConnectionImportKind::DataGrip => SourceFormat::DataGrip,
         }
     }
 
@@ -33,6 +38,7 @@ impl ConnectionImportKind {
             ConnectionImportKind::RustGrid => "connection.import_rustgrid",
             ConnectionImportKind::Navicat => "connection.import_navicat",
             ConnectionImportKind::Dbx => "connection.import_dbx",
+            ConnectionImportKind::DataGrip => "connection.import_datagrip",
         }
     }
 
@@ -42,6 +48,19 @@ impl ConnectionImportKind {
             ConnectionImportKind::RustGrid => ("RustGrid", &["rgc"]),
             ConnectionImportKind::Navicat => ("Navicat", &["ncx"]),
             ConnectionImportKind::Dbx => ("DBX", &["json", "dbx"]),
+            ConnectionImportKind::DataGrip => ("DataGrip/IntelliJ IDEA", &["xml"]),
+        }
+    }
+
+    /// A default filename hint for the picker, for a format that is normally one specific,
+    /// well-known file rather than any file of its extension. The extension filter above still
+    /// applies (any `.xml` stays pickable on Windows/Linux; the module's `open_dialog` drops the
+    /// filter entirely on macOS) — this only pre-fills/highlights the picker's name box so the
+    /// common case (an IntelliJ/DataGrip project's `.idea/dataSources.xml`) needs no typing.
+    fn default_file_name(self) -> Option<&'static str> {
+        match self {
+            ConnectionImportKind::DataGrip => Some("dataSources.xml"),
+            _ => None,
         }
     }
 }
@@ -61,54 +80,63 @@ impl AppView {
         self.import_submenu = false;
         let (filter_name, extensions) = kind.filter();
         let title = t!(kind.label_key()).to_string();
+        let mut dialog = open_dialog(title, filter_name, extensions);
+        if let Some(name) = kind.default_file_name() {
+            dialog = dialog.set_file_name(name);
+        }
         let runtime = self.runtime.clone();
         cx.spawn(async move |this, cx| {
-            let Some(handle) = open_dialog(title, filter_name, extensions)
-                .pick_file()
-                .await
-            else {
+            let Some(handle) = dialog.pick_file().await else {
                 return;
             };
             let path = handle.path().to_path_buf();
-            let read = runtime
-                .spawn_blocking(move || std::fs::read_to_string(&path))
-                .await;
-            let content = match read {
-                Ok(Ok(content)) => content,
-                Ok(Err(error)) => {
-                    let message =
-                        t!("connection.import_failed", error = error.to_string()).to_string();
-                    let _ = this.update(cx, move |app, cx| {
-                        app.error_dialog = Some(message.clone());
-                        cx.notify();
-                    });
-                    return;
-                }
+            let format = kind.source_format();
+            let result = runtime
+                .spawn_blocking(move || {
+                    let content =
+                        std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+                    transfer::parse_file(&content, format, &path).map_err(|error| error.to_string())
+                })
+                .await
+                .unwrap_or_else(|error| Err(error.to_string()));
+            let _ = this.update(cx, move |app, cx| match result {
+                Ok(parsed) => app.apply_imported_connections(parsed, None, cx),
                 Err(error) => {
-                    let message =
-                        t!("connection.import_failed", error = error.to_string()).to_string();
-                    let _ = this.update(cx, move |app, cx| {
-                        app.error_dialog = Some(message.clone());
-                        cx.notify();
-                    });
-                    return;
+                    app.error_dialog =
+                        Some(t!("connection.import_failed", error = error).to_string());
+                    cx.notify();
                 }
-            };
-            let _ = this.update(cx, move |app, cx| {
-                app.finish_connection_import(kind, &content, cx)
             });
         })
         .detach();
     }
 
-    fn finish_connection_import(
-        &mut self,
-        kind: ConnectionImportKind,
-        content: &str,
-        cx: &mut Context<'_, Self>,
-    ) {
-        match transfer::parse(content, kind.source_format()) {
-            Ok(parsed) => self.apply_imported_connections(parsed, cx),
+    /// Whether the clipboard currently holds a DataGrip "Copy DataSource" payload, so the 粘贴
+    /// connections menu items can grey themselves out instead of being clickable no-ops.
+    pub(super) fn clipboard_has_datagrip(&self, cx: &mut Context<'_, Self>) -> bool {
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .is_some_and(|text| transfer::looks_like_datagrip(&text))
+    }
+
+    /// Paste DataGrip/IntelliJ IDEA's "Copy DataSource" clipboard payload (`Ctrl+V`/`Cmd+V` on the
+    /// connection tree) as new connections. Silently does nothing when the clipboard holds no text
+    /// or text that does not look like that payload, so an ordinary paste on the tree is a no-op
+    /// rather than an error dialog (the menu items additionally grey themselves out in that case —
+    /// see `clipboard_has_datagrip` — but the keyboard shortcut has no such affordance). A single
+    /// group selected in the tree (`single_selected_group`, the same rule the group-query feature
+    /// uses) files the new connections there; anything else files them at the root, exactly like a
+    /// dropped `.rgc`/`.ncx`/`.json` import.
+    pub(super) fn paste_datagrip_connections(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        if !transfer::looks_like_datagrip(&text) {
+            return;
+        }
+        let group = self.single_selected_group(cx);
+        match transfer::parse(&text, SourceFormat::DataGrip) {
+            Ok(parsed) => self.apply_imported_connections(parsed, group, cx),
             Err(error) => {
                 self.error_dialog =
                     Some(t!("connection.import_failed", error = error.to_string()).to_string());
@@ -119,16 +147,21 @@ impl AppView {
 
     /// Turn parsed transfer entries into live, disconnected connections and persist them. Entries
     /// whose engine is not registered (or that the parser skipped) are counted and reported, and a
-    /// file that carried a tree layout restores its groups and ordering.
+    /// file that carried a tree layout restores its groups and ordering. `target_group`, when
+    /// `Some`, files a layout-free result under that group instead of the tree's root — today only
+    /// `paste_datagrip_connections` passes one; every file-based import (`.rgc`/`.ncx`/`.json`, and
+    /// a DataGrip `.idea/dataSources.xml`) still passes `None` and lands at the root.
     fn apply_imported_connections(
         &mut self,
         parsed: ParsedConnections,
+        target_group: Option<u64>,
         cx: &mut Context<'_, Self>,
     ) {
         let ParsedConnections {
             connections,
             groups,
             skipped,
+            source_errors,
             passwords_failed,
         } = parsed;
         let mut names: HashSet<String> = self
@@ -185,12 +218,17 @@ impl AppView {
             imported += 1;
         }
 
+        let source_details = (!source_errors.is_empty()).then(|| source_errors.join("\n"));
         if imported == 0 {
-            let message = if unsupported > 0 {
+            let mut message = if unsupported > 0 {
                 t!("connection.import_none_supported").to_string()
             } else {
                 t!("connection.import_none").to_string()
             };
+            if let Some(details) = source_details {
+                message.push_str("\n\n");
+                message.push_str(&details);
+            }
             self.error_dialog = Some(message);
             cx.notify();
             return;
@@ -199,7 +237,7 @@ impl AppView {
         // Place the connections, restoring the file's groups and ordering when it carried a layout.
         if groups.is_empty() {
             for id in &created {
-                self.add_connection_to_tree(id.clone(), None);
+                self.add_connection_to_tree(id.clone(), target_group);
             }
         } else {
             let mut placed = HashSet::new();
@@ -208,7 +246,7 @@ impl AppView {
             self.tree_layout.extend(entries);
             for id in &created {
                 if !placed.contains(id) {
-                    self.add_connection_to_tree(id.clone(), None);
+                    self.add_connection_to_tree(id.clone(), target_group);
                 }
             }
         }
@@ -229,7 +267,14 @@ impl AppView {
                 count = passwords_failed
             ));
         }
-        self.toast(ToastKind::Success, message, cx);
+        if let Some(details) = source_details {
+            message.push_str("\n\n");
+            message.push_str(&details);
+            self.error_dialog = Some(message);
+            cx.notify();
+        } else {
+            self.toast(ToastKind::Success, message, cx);
+        }
     }
 
     // ----- export ------------------------------------------------------------------------------
@@ -793,6 +838,7 @@ impl AppView {
             ConnectionImportKind::RustGrid,
             ConnectionImportKind::Navicat,
             ConnectionImportKind::Dbx,
+            ConnectionImportKind::DataGrip,
         ];
         let mut items = Vec::new();
         for kind in entries {
@@ -820,6 +866,10 @@ impl AppView {
             ),
             ("import-connections-navicat", ConnectionImportKind::Navicat),
             ("import-connections-dbx", ConnectionImportKind::Dbx),
+            (
+                "import-connections-datagrip",
+                ConnectionImportKind::DataGrip,
+            ),
         ];
         let zone = self.import_zone.clone();
         let mut flyout = ui::popup_panel(theme)

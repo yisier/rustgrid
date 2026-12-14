@@ -3512,6 +3512,13 @@ impl Render for TreePane {
                             app.update(cx, |app, cx| app.focus_tree_search(window, cx));
                         }
                     }))
+                    .on_action(cx.listener(|this, _: &TreePaste, _window, cx| {
+                        // Resolving the paste destination may read the tree's current selection.
+                        let app = this.app.clone();
+                        cx.defer(move |cx| {
+                            let _ = app.update(cx, |app, cx| app.paste_datagrip_connections(cx));
+                        });
+                    }))
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         this.tree_key(event, window, cx);
                     }))
@@ -3690,6 +3697,65 @@ mod nav_tests {
         qualified_connection_matches, search_result_target, snapshot_database,
         table_search_matches, tree_search_query, typeahead_target,
     };
+
+    #[gpui_kit::test]
+    fn datagrip_paste_into_empty_tree_imports_at_root(cx: &mut gpui::TestAppContext) {
+        use super::{AppView, ConfigStore, Runtime, TreePaste, px};
+        use gpui::{AppContext, ClipboardItem, VisualTestContext, size};
+        use rustgrid_core::DriverRegistry;
+        use std::sync::Arc;
+
+        let path = std::env::temp_dir().join(format!(
+            "rustgrid-tree-paste-{}-{}",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let config = Arc::new(ConfigStore::with_root(&path));
+        let mut registry = DriverRegistry::new();
+        registry.register(Arc::new(rustgrid_sqlite::SqliteDriver::new()));
+        let (app, tree) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            let app = cx.new(|cx| {
+                AppView::new(
+                    Arc::new(registry),
+                    config.clone(),
+                    Arc::new(Runtime::new()),
+                    cx,
+                )
+            });
+            let tree = app.read(cx).tree_pane.clone();
+            (app, tree)
+        });
+        let (window, tree) = crate::app::open_test_window(cx, size(px(400.), px(300.)), tree);
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.update(|window, cx| {
+            let focus = tree.read(cx).focus_handle();
+            window.focus(&focus, cx);
+            let _ = window.draw(cx);
+            cx.write_to_clipboard(ClipboardItem::new_string(
+                "#DataSourceSettings#\n#BEGIN#\n<data-source name=\"local\"><jdbc-url>jdbc:sqlite:/tmp/local.db</jdbc-url></data-source>\n<data-source name=\"strict\"><jdbc-url>jdbc:sqlserver://db;encrypt=strict</jdbc-url></data-source>\n#END#".into(),
+            ));
+            window.dispatch_action(Box::new(TreePaste), cx);
+        });
+        cx.update(|_, cx| {
+            let app = app.read(cx);
+            let [node] = app.connections.as_slice() else {
+                panic!("expected one imported connection");
+            };
+            assert_eq!(node.profile.name, "local");
+            assert!(
+                app.error_dialog
+                    .as_deref()
+                    .unwrap()
+                    .contains("encrypt=strict")
+            );
+            assert!(matches!(
+                app.tree_layout.as_slice(),
+                [GroupEntry::Connection(id)] if id == &node.profile.id
+            ));
+        });
+        std::fs::remove_dir_all(path).unwrap();
+    }
 
     fn table(name: &str, kind: rustgrid_core::ObjectKind) -> rustgrid_core::TableInfo {
         rustgrid_core::TableInfo {

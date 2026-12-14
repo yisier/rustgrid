@@ -300,6 +300,22 @@ impl AppView {
                         }),
                     ))
                     .child(PopupMenuItem::separator())
+                    .child(if self.clipboard_has_datagrip(cx) {
+                        self.context_item(
+                            "group-paste-connections",
+                            t!("connection.paste_datagrip").to_string(),
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.context_menu = None;
+                                this.paste_datagrip_connections(cx);
+                            }),
+                        )
+                    } else {
+                        self.context_item_disabled(
+                            "group-paste-connections",
+                            t!("connection.paste_datagrip").to_string(),
+                        )
+                    })
+                    .child(PopupMenuItem::separator())
                     .child(self.context_item_shortcut(
                         "group-rename",
                         t!("group.rename").to_string(),
@@ -418,6 +434,21 @@ impl AppView {
                     ))
                     .child(PopupMenuItem::separator())
                     .child(self.import_connections_menu_item(window, cx))
+                    .child(if self.clipboard_has_datagrip(cx) {
+                        self.context_item(
+                            "tree-paste-connections",
+                            t!("connection.paste_datagrip").to_string(),
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.context_menu = None;
+                                this.paste_datagrip_connections(cx);
+                            }),
+                        )
+                    } else {
+                        self.context_item_disabled(
+                            "tree-paste-connections",
+                            t!("connection.paste_datagrip").to_string(),
+                        )
+                    })
                     .child(self.context_item(
                         "tree-export-connections",
                         t!("connection.export_connection").to_string(),

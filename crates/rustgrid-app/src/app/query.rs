@@ -142,7 +142,7 @@ impl AppView {
 
     /// The group selected in the connection tree, when the selection is exactly that group row
     /// (a plain click replaces the selection, so no connection row is included).
-    fn single_selected_group(&self, cx: &App) -> Option<u64> {
+    pub(super) fn single_selected_group(&self, cx: &App) -> Option<u64> {
         let items = self.tree_selection.items();
         if items.len() == 1 {
             return items[0].strip_prefix("group-")?.parse().ok();

@@ -13,10 +13,18 @@
 //!   `connections` array (DBX's own `format: "dbx-config"` bundle). Encrypted DBX exports are not
 //!   supported and are rejected when their JSON does not carry the expected shape.
 //!
+//! A fourth shape is read from the OS clipboard rather than a file: **DataGrip/IntelliJ IDEA**'s
+//! "Copy DataSource" payload (`#DataSourceSettings#` header lines wrapping one or more
+//! `<data-source>` XML elements). [`looks_like_datagrip`] recognises it so a plain paste onto the
+//! connection tree needs no format picker; [`SourceFormat::DataGrip`] parses it. DataGrip keeps
+//! secrets in its own store (`<secret-storage>`), never in this payload, so the password is always
+//! absent.
+//!
 //! `TransferConnection` is the common DTO the app turns into [`ConnectionProfile`]s; keeping the
 //! parsers here means a new external format is one function, with no UI changes.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use aes::Aes128;
 use base64::Engine as _;
@@ -112,6 +120,8 @@ pub enum SourceFormat {
     RustGrid,
     Navicat,
     Dbx,
+    /// DataGrip/IntelliJ IDEA's dataSources.xml or clipboard "Copy DataSource" payload.
+    DataGrip,
 }
 
 /// The result of parsing a transfer file: the connections that map onto a supported engine, the
@@ -122,6 +132,8 @@ pub struct ParsedConnections {
     pub connections: Vec<TransferConnection>,
     pub groups: Vec<GroupEntry>,
     pub skipped: usize,
+    /// Conversion diagnostics for sources counted in `skipped`.
+    pub source_errors: Vec<String>,
     pub passwords_failed: usize,
 }
 
@@ -137,7 +149,33 @@ pub fn parse(content: &str, format: SourceFormat) -> Result<ParsedConnections, T
         SourceFormat::RustGrid => parse_rustgrid(content),
         SourceFormat::Navicat => parse_navicat(content),
         SourceFormat::Dbx => parse_dbx(content),
+        SourceFormat::DataGrip => parse_datagrip(content, None),
     }
+}
+
+/// Parse a file's contents with the path context needed for project-relative DataGrip settings.
+pub fn parse_file(
+    content: &str,
+    format: SourceFormat,
+    path: &Path,
+) -> Result<ParsedConnections, TransferError> {
+    if format != SourceFormat::DataGrip {
+        return parse(content, format);
+    }
+    let absolute = std::path::absolute(path).ok();
+    let project_dir = absolute
+        .as_deref()
+        .and_then(Path::parent)
+        .and_then(Path::parent);
+    parse_datagrip(content, project_dir)
+}
+
+/// Whether `content` looks like DataGrip/IntelliJ IDEA's "Copy DataSource" clipboard payload
+/// (`#DataSourceSettings#` header lines wrapping one or more `<data-source>` XML elements), so a
+/// plain OS-clipboard paste onto the connection tree can be routed to [`SourceFormat::DataGrip`]
+/// without the user choosing a format from a menu.
+pub fn looks_like_datagrip(content: &str) -> bool {
+    content.contains("#DataSourceSettings#") && content.contains("<data-source")
 }
 
 /// Build a RustGrid bundle from connections already prepared for export, plus the tree layout that
@@ -218,8 +256,8 @@ fn parse_rustgrid(content: &str) -> Result<ParsedConnections, TransferError> {
     Ok(ParsedConnections {
         connections: file.connections,
         groups: file.groups,
-        skipped: 0,
         passwords_failed,
+        ..ParsedConnections::default()
     })
 }
 
@@ -781,6 +819,964 @@ fn dbx_tunnel(value: Option<&serde_json::Value>) -> Option<TunnelLayer> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// DataGrip / IntelliJ IDEA (clipboard paste)
+// ---------------------------------------------------------------------------------------------
+
+fn parse_datagrip(
+    content: &str,
+    project_dir: Option<&Path>,
+) -> Result<ParsedConnections, TransferError> {
+    use quick_xml::events::Event;
+
+    let mut reader = quick_xml::Reader::from_str(content);
+    reader.config_mut().trim_text(true);
+
+    let mut parsed = ParsedConnections::default();
+    let mut found = false;
+    let mut wrapper_depth = 0usize;
+    loop {
+        match reader.read_event().map_err(datagrip_xml_error)? {
+            Event::Eof if wrapper_depth != 0 => {
+                return Err(datagrip_xml_error("unclosed DataGrip XML wrapper"));
+            }
+            Event::Eof => break,
+            Event::Start(element)
+                if element.name().as_ref().eq_ignore_ascii_case(b"data-source") =>
+            {
+                found = true;
+                let name = datagrip_attr(&element, b"name");
+                let fields = read_datagrip_body(&mut reader, element.name())?;
+                match datagrip_connection(name.as_deref(), fields, project_dir) {
+                    Ok(Some(connection)) => parsed.connections.push(connection),
+                    Ok(None) => parsed.skipped += 1,
+                    Err(TransferError::Parse(reason)) => {
+                        parsed.skipped += 1;
+                        let label = name.as_deref().filter(|name| !name.trim().is_empty());
+                        parsed.source_errors.push(match label {
+                            Some(name) => format!("{name} — {reason}"),
+                            None => reason,
+                        });
+                    }
+                }
+            }
+            Event::Empty(element)
+                if element.name().as_ref().eq_ignore_ascii_case(b"data-source") =>
+            {
+                found = true;
+                parsed.skipped += 1;
+            }
+            Event::Start(_) => wrapper_depth += 1,
+            Event::End(_) => wrapper_depth -= 1,
+            _ => {}
+        }
+    }
+    if !found {
+        return Err(TransferError::Parse(
+            "no <data-source> element found".to_string(),
+        ));
+    }
+    Ok(parsed)
+}
+
+/// One DataGrip `<data-source>`'s children this importer reads; everything else (schema mapping,
+/// working directory, the synchronize flag, ...) is ignored.
+#[derive(Debug, Default)]
+struct DataGripFields {
+    jdbc_url: String,
+    driver_ref: String,
+    jdbc_driver_class: String,
+    jdbc_properties: BTreeMap<String, String>,
+    driver_version: Option<(u32, u32)>,
+    user_name: Option<String>,
+    product: String,
+    dbms: String,
+}
+
+impl DataGripFields {
+    fn read_database_info(&mut self, element: &quick_xml::events::BytesStart<'_>) {
+        self.product = datagrip_attr(element, b"product").unwrap_or_default();
+        self.dbms = datagrip_attr(element, b"dbms").unwrap_or_default();
+        self.driver_version = [b"exact-driver-version".as_slice(), b"driver-version"]
+            .into_iter()
+            .filter_map(|key| datagrip_attr(element, key))
+            .find_map(|value| {
+                let mut parts = value.trim().split('.');
+                Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+            });
+    }
+}
+
+fn datagrip_xml_error(error: impl std::fmt::Display) -> TransferError {
+    TransferError::Parse(format!("invalid XML: {error}"))
+}
+
+/// Read direct children up to the matching end of this source.
+fn read_datagrip_body(
+    reader: &mut quick_xml::Reader<&[u8]>,
+    root: quick_xml::name::QName<'_>,
+) -> Result<DataGripFields, TransferError> {
+    use quick_xml::events::Event;
+
+    let mut fields = DataGripFields::default();
+    loop {
+        match reader.read_event().map_err(datagrip_xml_error)? {
+            Event::End(element) if element.name() == root => return Ok(fields),
+            Event::Eof | Event::End(_) => {
+                return Err(datagrip_xml_error("missing </data-source>"));
+            }
+            Event::Start(element) => {
+                let name = element.name();
+                let tag = name.as_ref();
+                if tag.eq_ignore_ascii_case(b"database-info") {
+                    fields.read_database_info(&element);
+                    reader.read_to_end(name).map_err(datagrip_xml_error)?;
+                } else if tag.eq_ignore_ascii_case(b"jdbc-url") {
+                    fields.jdbc_url = datagrip_element_text(reader, name)?;
+                } else if tag.eq_ignore_ascii_case(b"driver-ref") {
+                    fields.driver_ref = datagrip_element_text(reader, name)?;
+                } else if tag.eq_ignore_ascii_case(b"jdbc-driver") {
+                    fields.jdbc_driver_class = datagrip_element_text(reader, name)?;
+                } else if tag.eq_ignore_ascii_case(b"jdbc-additional-properties") {
+                    read_datagrip_properties(reader, name, &mut fields.jdbc_properties)?;
+                } else if tag.eq_ignore_ascii_case(b"user-name") {
+                    fields.user_name = Some(datagrip_element_text(reader, name)?);
+                } else {
+                    reader.read_to_end(name).map_err(datagrip_xml_error)?;
+                }
+            }
+            Event::Empty(element)
+                if element
+                    .name()
+                    .as_ref()
+                    .eq_ignore_ascii_case(b"database-info") =>
+            {
+                fields.read_database_info(&element);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Read DataGrip's `<property name="..." value="..." />` JDBC properties.
+fn read_datagrip_properties(
+    reader: &mut quick_xml::Reader<&[u8]>,
+    root: quick_xml::name::QName<'_>,
+    properties: &mut BTreeMap<String, String>,
+) -> Result<(), TransferError> {
+    use quick_xml::events::Event;
+
+    loop {
+        let event = reader.read_event().map_err(datagrip_xml_error)?;
+        match &event {
+            Event::End(element) if element.name() == root => return Ok(()),
+            Event::Eof | Event::End(_) => {
+                return Err(datagrip_xml_error("missing </jdbc-additional-properties>"));
+            }
+            Event::Start(element) | Event::Empty(element) => {
+                if element.name().as_ref().eq_ignore_ascii_case(b"property") {
+                    let mut name = None;
+                    let mut value = None;
+                    for attribute in element.attributes() {
+                        let attribute = attribute.map_err(datagrip_xml_error)?;
+                        let target = match attribute.key.as_ref() {
+                            b"name" => &mut name,
+                            b"value" => &mut value,
+                            _ => continue,
+                        };
+                        *target = Some(
+                            attribute
+                                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                                .map_err(datagrip_xml_error)?
+                                .into_owned(),
+                        );
+                    }
+                    if let Some(name) = name {
+                        properties
+                            .insert(name.trim().to_ascii_lowercase(), value.unwrap_or_default());
+                    }
+                }
+                if matches!(event, Event::Start(_)) {
+                    reader
+                        .read_to_end(element.name())
+                        .map_err(datagrip_xml_error)?;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// One attribute's value from a `<data-source>`/`<database-info>` start tag.
+fn datagrip_attr(element: &quick_xml::events::BytesStart<'_>, key: &[u8]) -> Option<String> {
+    for attribute in element.attributes().flatten() {
+        if attribute.key.as_ref().eq_ignore_ascii_case(key) {
+            return attribute
+                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                .ok()
+                .map(|value| value.into_owned());
+        }
+    }
+    None
+}
+
+/// An element's full text content (entities unescaped), read up to its matching end tag.
+fn datagrip_element_text(
+    reader: &mut quick_xml::Reader<&[u8]>,
+    name: quick_xml::name::QName<'_>,
+) -> Result<String, TransferError> {
+    let text = reader.read_text(name).map_err(datagrip_xml_error)?;
+    let decoded = text.decode().map_err(datagrip_xml_error)?;
+    let value = quick_xml::escape::unescape(&decoded).map_err(datagrip_xml_error)?;
+    Ok(value.trim().to_string())
+}
+
+/// Map a DataGrip source onto a transfer entry, skipping unsupported engines and missing URLs.
+fn datagrip_connection(
+    name: Option<&str>,
+    mut fields: DataGripFields,
+    project_dir: Option<&Path>,
+) -> Result<Option<TransferConnection>, TransferError> {
+    let Some((scheme, rest)) = fields
+        .jdbc_url
+        .trim()
+        .strip_prefix("jdbc:")
+        .and_then(|url| url.split_once(':'))
+    else {
+        return Ok(None);
+    };
+    let Some(driver) = datagrip_driver(&fields, scheme) else {
+        return Ok(None);
+    };
+
+    let name = name
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(driver)
+        .to_owned();
+
+    let mut options: BTreeMap<String, String> = BTreeMap::new();
+    let mut settings = ConnectionOptions::default();
+    let mut host = String::new();
+    let mut port: Option<u16> = None;
+    // Every match arm below assigns this unconditionally.
+    let database: Option<String>;
+    let mut username = fields
+        .user_name
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_default()
+        .to_owned();
+
+    match driver {
+        "sqlite" => {
+            let path = rest.strip_prefix("//").unwrap_or(rest);
+            let path = if let Some(uri) = path.strip_prefix("file:") {
+                let (filename, read_only) = parse_sqlite_file_uri(uri)?;
+                settings.read_only = read_only;
+                filename
+            } else {
+                path.trim().to_owned()
+            };
+            database =
+                Some(expand_datagrip_macros(&path, project_dir)?).filter(|value| !value.is_empty());
+        }
+        "sqlserver" => {
+            // jTDS embeds the real sub-protocol in `rest` (`jdbc:jtds:sqlserver://...`), so the
+            // scheme split above only peeled off `jtds:` — strip the embedded `sqlserver:` too
+            // before looking for the `//` authority prefix.
+            let rest = if scheme.eq_ignore_ascii_case("jtds") {
+                rest.strip_prefix("sqlserver:").unwrap_or(rest)
+            } else {
+                rest
+            };
+            let authority = rest.strip_prefix("//").unwrap_or(rest);
+            let parsed = parse_jdbc_semicolon(authority)?;
+            let mut params = std::mem::take(&mut fields.jdbc_properties);
+            params.extend(parsed.params);
+
+            host = parsed.host;
+            port = parsed.port;
+            let instance = host
+                .split_once('\\')
+                .map(|(_, instance)| instance)
+                .or_else(|| params.get("instancename").map(String::as_str))
+                .or_else(|| {
+                    scheme
+                        .eq_ignore_ascii_case("jtds")
+                        .then(|| params.get("instance").map(String::as_str))
+                        .flatten()
+                })
+                .filter(|instance| !instance.is_empty());
+            if let Some(instance) = instance {
+                port = port
+                    .or_else(|| {
+                        params
+                            .get("portnumber")
+                            .or_else(|| params.get("port"))
+                            .and_then(|value| value.parse().ok())
+                    })
+                    .filter(|port| *port != 0);
+                if port.is_none() {
+                    return Err(TransferError::Parse(
+                        "A SQL Server named instance requires an explicit TCP port in RustGrid. Add the instance's TCP port and import again.".to_string(),
+                    ));
+                }
+                if !host.contains('\\') {
+                    host = format!("{host}\\{instance}");
+                }
+            }
+            database = parsed
+                .database
+                .or_else(|| params.get("databasename").cloned());
+            if username.is_empty() {
+                username = params.get("user").cloned().unwrap_or_default();
+            }
+            settings.tls.mode = jdbc_sqlserver_tls_mode(&params, &fields, scheme)?;
+        }
+        "oracle" => {
+            let target = rest.split_once('@').map_or(rest, |(_, target)| target);
+            if target.trim_start().starts_with('(') {
+                options.insert("oracle.connect_string".to_string(), target.to_string());
+                options.insert(
+                    "oracle.connect_type".to_string(),
+                    "connect_string".to_string(),
+                );
+                database = None;
+            } else if let Some((protocol, address)) = target.split_once(':')
+                && protocol.eq_ignore_ascii_case("tcps")
+            {
+                // The thin driver accepts TCPS Easy Connect strings but does not parse their
+                // JDBC query options, which can include wallet and certificate settings.
+                if address.contains('?') {
+                    return Err(TransferError::Parse(
+                        "RustGrid cannot preserve Oracle JDBC TCPS URL parameters.".to_string(),
+                    ));
+                }
+                let address = address.strip_prefix("//").unwrap_or(address);
+                options.insert(
+                    "oracle.connect_string".to_string(),
+                    format!("tcps://{address}"),
+                );
+                options.insert(
+                    "oracle.connect_type".to_string(),
+                    "connect_string".to_string(),
+                );
+                database = None;
+            } else {
+                let (parsed, connect_type) = parse_jdbc_oracle(target);
+                host = parsed.host;
+                port = parsed.port;
+                database = if connect_type == "tns" {
+                    options.insert(
+                        "oracle.tns_alias".to_string(),
+                        parsed.database.unwrap_or_default(),
+                    );
+                    None
+                } else {
+                    parsed.database
+                };
+                options.insert("oracle.connect_type".to_string(), connect_type.to_string());
+            }
+        }
+        _ => {
+            let (transport, authority) = if driver == "clickhouse" {
+                match rest.split_once("://") {
+                    Some((scheme, authority))
+                        if matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") =>
+                    {
+                        (Some(scheme), authority)
+                    }
+                    _ => (None, rest),
+                }
+            } else {
+                (None, rest)
+            };
+            let parsed = parse_jdbc_slash(authority, driver == "postgresql")?;
+            let mut params = std::mem::take(&mut fields.jdbc_properties);
+            // Explicit JDBC URL properties take precedence over the driver's Properties defaults.
+            params.extend(parsed.params);
+            host = parsed.host;
+            if matches!(driver, "postgresql" | "mysql" | "mariadb")
+                && let Some(literal) = host
+                    .strip_prefix('[')
+                    .and_then(|host| host.strip_suffix(']'))
+            {
+                host = literal.to_owned();
+            }
+            port = parsed.port;
+            if username.is_empty() {
+                username = params.get("user").cloned().unwrap_or_default();
+            }
+            database = parsed.database.or_else(|| {
+                (driver == "postgresql" && !username.is_empty()).then(|| username.clone())
+            });
+            settings.tls.mode = match driver {
+                "postgresql" => jdbc_postgres_tls_mode(&params)?,
+                "mysql" => jdbc_mysql_tls_mode(&params)?,
+                "mariadb" => jdbc_mariadb_tls_mode(&params)?,
+                "clickhouse"
+                    if transport.is_some_and(|value| value.eq_ignore_ascii_case("https"))
+                        || truthy_param(params.get("ssl")) =>
+                {
+                    port = port.or(Some(8443));
+                    TlsMode::VerifyIdentity
+                }
+                _ if truthy_param(params.get("ssl").or_else(|| params.get("usessl"))) => {
+                    TlsMode::Preferred
+                }
+                _ => TlsMode::Disabled,
+            };
+            if let Some(ca) = params.get("sslrootcert") {
+                settings.tls.ca = expand_datagrip_macros(ca, project_dir)?;
+            }
+            if let Some(cert) = params.get("sslcert") {
+                settings.tls.cert = expand_datagrip_macros(cert, project_dir)?;
+            }
+            if let Some(key) = params.get("sslkey") {
+                let key = expand_datagrip_macros(key, project_dir)?;
+                if driver == "postgresql"
+                    && std::path::Path::new(&key)
+                        .extension()
+                        .and_then(|extension| extension.to_str())
+                        .is_some_and(|extension| {
+                            matches!(
+                                extension.to_ascii_lowercase().as_str(),
+                                "pk8" | "der" | "p12" | "pfx"
+                            )
+                        })
+                {
+                    return Err(TransferError::Parse(
+                        "PostgreSQL requires a PEM client key. Replace the sslkey path with a PEM key and import again.".to_string(),
+                    ));
+                }
+                settings.tls.key = key;
+            }
+        }
+    }
+
+    Ok(Some(TransferConnection {
+        id: None,
+        name,
+        driver: driver.to_string(),
+        host,
+        port: port.unwrap_or(0),
+        username,
+        database,
+        options,
+        settings,
+        // DataGrip keeps secrets in its own store (`<secret-storage>`), never in this payload.
+        password: None,
+        color: None,
+    }))
+}
+
+/// The engine a `<data-source>` names. The JDBC driver *class* the user actually loaded is
+/// authoritative for MySQL vs MariaDB: DataGrip's own `dbms`/`driver-ref` sometimes read
+/// "MARIADB" for a MySQL-protocol-compatible server the user still treats as MySQL (a managed
+/// MySQL service whose handshake identifies as MariaDB-compatible), but the loaded driver class
+/// says which dialect was actually picked. Every other engine has no such ambiguity, so the
+/// fallback chain (`driver-ref` → `dbms` → `product` → the URL's own scheme) is enough for them.
+fn datagrip_driver(fields: &DataGripFields, scheme: &str) -> Option<&'static str> {
+    let driver_class = normalize_key(&fields.jdbc_driver_class);
+    if driver_class.contains("mariadb") {
+        return Some("mariadb");
+    }
+    if driver_class.contains("mysql") {
+        return Some("mysql");
+    }
+    for key in [&fields.driver_ref, &fields.dbms, &fields.product] {
+        if let Some(driver) = datagrip_engine_key(&normalize_key(key)) {
+            return Some(driver);
+        }
+    }
+    datagrip_engine_key(&normalize_key(scheme))
+}
+
+fn datagrip_engine_key(key: &str) -> Option<&'static str> {
+    if key.is_empty() {
+        return None;
+    }
+    if key.contains("mariadb") {
+        Some("mariadb")
+    } else if key.contains("mysql") {
+        Some("mysql")
+    } else if key.contains("postgres") {
+        Some("postgresql")
+    } else if key.contains("sqlite") {
+        Some("sqlite")
+    } else if key.contains("sqlserver") || key.contains("jtds") || key.contains("mssql") {
+        Some("sqlserver")
+    } else if key.contains("oracle") {
+        Some("oracle")
+    } else if key.contains("clickhouse") {
+        Some("clickhouse")
+    } else if key.contains("redis") {
+        Some("redis")
+    } else {
+        None
+    }
+}
+
+/// A JDBC URL's authority plus whatever this importer could read from its path/parameters.
+struct JdbcAuthority {
+    host: String,
+    port: Option<u16>,
+    database: Option<String>,
+    params: BTreeMap<String, String>,
+}
+
+/// `host[:port][/database][?key=value&key=value...]`, or just a database name for PostgreSQL.
+fn parse_jdbc_slash(rest: &str, postgres: bool) -> Result<JdbcAuthority, TransferError> {
+    let (before_query, query) = split_once_char(rest, '?');
+    let (authority, path) = match before_query.strip_prefix("//") {
+        Some(authority) => split_once_char(authority, '/'),
+        None if postgres => ("localhost", Some(before_query)),
+        None => split_once_char(before_query, '/'),
+    };
+    let authority = if postgres && authority.is_empty() {
+        "localhost"
+    } else {
+        authority
+    };
+    let (host, port) = split_host_port(authority);
+    let database = path
+        .map(|value| value.trim_matches('/'))
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            if postgres {
+                decode_jdbc_form_component(value)
+            } else {
+                decode_jdbc_component(value)
+            }
+        })
+        .transpose()?;
+    let mut params = parse_jdbc_query_params(query.unwrap_or_default());
+    for (key, value) in params.iter_mut() {
+        // pgJDBC form-decodes every URL parameter, including certificate paths.
+        *value = if !postgres && matches!(key.as_str(), "sslrootcert" | "sslcert" | "sslkey") {
+            decode_jdbc_component(value)?
+        } else {
+            decode_jdbc_form_component(value)?
+        };
+    }
+    Ok(JdbcAuthority {
+        host,
+        port,
+        database,
+        params,
+    })
+}
+
+/// A SQLite file URI uses percent escapes, while a plain JDBC filename is literal.
+fn parse_sqlite_file_uri(uri: &str) -> Result<(String, bool), TransferError> {
+    let (uri, _) = split_once_char(uri, '#');
+    let (filename, query) = split_once_char(uri, '?');
+    let filename = if let Some(authority_path) = filename.strip_prefix("//") {
+        match authority_path.find('/') {
+            Some(slash) if matches!(&authority_path[..slash], "" | "localhost") => {
+                &authority_path[slash..]
+            }
+            _ => {
+                return Err(TransferError::Parse(
+                    "RustGrid cannot preserve a non-local SQLite file URI authority.".to_string(),
+                ));
+            }
+        }
+    } else {
+        filename
+    };
+    let mut read_only = false;
+    for pair in query
+        .unwrap_or_default()
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+    {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        match (
+            decode_jdbc_component(key)?.as_str(),
+            decode_jdbc_component(value)?.as_str(),
+        ) {
+            ("mode", "ro") => read_only = true,
+            ("mode", "rw") => read_only = false,
+            ("mode", _) => {
+                return Err(TransferError::Parse(
+                    "RustGrid only supports mode=ro and mode=rw in SQLite file URIs.".to_string(),
+                ));
+            }
+            _ => {
+                return Err(TransferError::Parse(
+                    "RustGrid cannot preserve this SQLite file URI parameter.".to_string(),
+                ));
+            }
+        }
+    }
+
+    let filename = decode_jdbc_component(filename)?;
+    if filename.is_empty() || filename == ":memory:" || filename.contains('\0') {
+        return Err(TransferError::Parse(
+            "RustGrid requires a valid on-disk SQLite filename.".to_string(),
+        ));
+    }
+    #[cfg(windows)]
+    let filename = if matches!(filename.as_bytes(), [b'/', drive, b':', ..] if drive.is_ascii_alphabetic())
+    {
+        filename[1..].to_owned()
+    } else {
+        filename
+    };
+    Ok((filename, read_only))
+}
+
+fn decode_jdbc_form_component(value: &str) -> Result<String, TransferError> {
+    decode_jdbc_component(&value.replace('+', " "))
+}
+
+fn decode_jdbc_component(value: &str) -> Result<String, TransferError> {
+    percent_encoding::percent_decode_str(value)
+        .decode_utf8()
+        .map(|decoded| decoded.into_owned())
+        .map_err(|_| TransferError::Parse("invalid UTF-8 in JDBC URL".to_string()))
+}
+
+/// `host[:port][;key=value;key=value...]` — SQL Server's own JDBC shape, where the database name
+/// is normally the `databaseName` property. jTDS's canonical shape instead puts it in a path
+/// segment (`host[:port][/database][;key=value...]`), so a `/` ahead of the first `;` wins over
+/// `databaseName` when both are present.
+fn parse_jdbc_semicolon(rest: &str) -> Result<JdbcAuthority, TransferError> {
+    let (authority, props) = split_once_char(rest, ';');
+    let (host_port, path_database) = split_once_char(authority, '/');
+    let (host, port) = split_host_port(host_port);
+    let params = parse_sqlserver_jdbc_properties(props.unwrap_or_default())?;
+    let database = path_database
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(|| params.get("databasename").cloned());
+    Ok(JdbcAuthority {
+        host,
+        port,
+        database,
+        params,
+    })
+}
+
+fn parse_sqlserver_jdbc_properties(
+    mut raw: &str,
+) -> Result<BTreeMap<String, String>, TransferError> {
+    let mut params = BTreeMap::new();
+    while !raw.is_empty() {
+        let (key, value) = match raw.find(['=', ';']) {
+            Some(index) if raw.as_bytes()[index] == b'=' => {
+                let (value, rest) = parse_sqlserver_jdbc_property_value(&raw[index + 1..])?;
+                let key = &raw[..index];
+                raw = rest;
+                (key, value)
+            }
+            _ => {
+                let (key, rest) = split_once_char(raw, ';');
+                raw = rest.unwrap_or_default();
+                (key, String::new())
+            }
+        };
+        let key = key.trim();
+        if !key.is_empty() {
+            params.insert(key.to_ascii_lowercase(), value);
+        }
+    }
+    Ok(params)
+}
+
+fn parse_sqlserver_jdbc_property_value(raw: &str) -> Result<(String, &str), TransferError> {
+    let Some(mut raw) = raw.trim_start().strip_prefix('{') else {
+        let (value, rest) = split_once_char(raw, ';');
+        return Ok((value.trim().to_owned(), rest.unwrap_or_default()));
+    };
+    let mut value = String::new();
+    while let Some((part, tail)) = raw.split_once('}') {
+        value.push_str(part);
+        if let Some(rest) = tail.strip_prefix('}') {
+            value.push('}');
+            raw = rest;
+            continue;
+        }
+        let tail = tail.trim_start();
+        if tail.is_empty() {
+            return Ok((value, ""));
+        }
+        if let Some(rest) = tail.strip_prefix(';') {
+            return Ok((value, rest));
+        }
+        break;
+    }
+    Err(TransferError::Parse(
+        "Invalid brace-quoted SQL Server JDBC property.".to_string(),
+    ))
+}
+
+/// Oracle SID, Easy Connect service, or bare TNS alias (returned in the database slot).
+fn parse_jdbc_oracle(after_at: &str) -> (JdbcAuthority, &'static str) {
+    if let Some(stripped) = after_at.strip_prefix("//") {
+        let (authority, service) = split_once_char(stripped, '/');
+        let (host, port) = split_host_port(authority);
+        let database = service
+            .map(str::to_string)
+            .filter(|value| !value.is_empty());
+        return (
+            JdbcAuthority {
+                host,
+                port,
+                database,
+                params: BTreeMap::new(),
+            },
+            "service",
+        );
+    }
+    if let Some((authority, service)) = after_at.split_once('/') {
+        let (host, port) = split_host_port(authority);
+        return (
+            JdbcAuthority {
+                host,
+                port,
+                database: Some(service.to_string()).filter(|value| !value.is_empty()),
+                params: BTreeMap::new(),
+            },
+            "service",
+        );
+    }
+    if !after_at.is_empty() && !after_at.contains([':', '(']) {
+        return (
+            JdbcAuthority {
+                host: String::new(),
+                port: None,
+                database: Some(after_at.to_owned()),
+                params: BTreeMap::new(),
+            },
+            "tns",
+        );
+    }
+    let mut parts = after_at.rsplitn(2, ':');
+    let sid = parts.next().unwrap_or_default().to_string();
+    let authority = parts.next().unwrap_or(after_at);
+    let (host, port) = split_host_port(authority);
+    (
+        JdbcAuthority {
+            host,
+            port,
+            database: Some(sid).filter(|value| !value.is_empty()),
+            params: BTreeMap::new(),
+        },
+        "sid",
+    )
+}
+
+fn split_once_char(value: &str, separator: char) -> (&str, Option<&str>) {
+    match value.split_once(separator) {
+        Some((before, after)) => (before, Some(after)),
+        None => (value, None),
+    }
+}
+
+/// `host` or `host:port` (a comma-separated failover list keeps only its first host).
+fn split_host_port(authority: &str) -> (String, Option<u16>) {
+    let authority = authority.split(',').next().unwrap_or(authority).trim();
+    if let Some((host, port)) = authority.rsplit_once(':')
+        && let Ok(port) = port.parse::<u16>()
+    {
+        return (host.to_string(), Some(port));
+    }
+    (authority.to_string(), None)
+}
+
+fn parse_jdbc_query_params(raw: &str) -> BTreeMap<String, String> {
+    let mut params = BTreeMap::new();
+    for pair in raw.split('&') {
+        let pair = pair.trim();
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        params.insert(key.trim().to_ascii_lowercase(), value.trim().to_string());
+    }
+    params
+}
+
+fn jdbc_postgres_tls_mode(params: &BTreeMap<String, String>) -> Result<TlsMode, TransferError> {
+    let Some(mode) = params.get("sslmode") else {
+        return Ok(
+            if params.get("ssl").is_some_and(|value| value.is_empty())
+                || truthy_param(params.get("ssl"))
+            {
+                TlsMode::VerifyIdentity
+            } else {
+                TlsMode::Preferred
+            },
+        );
+    };
+    if mode.trim().eq_ignore_ascii_case("allow") {
+        return Err(TransferError::Parse(
+            "RustGrid cannot preserve PostgreSQL JDBC sslmode=allow.".to_string(),
+        ));
+    }
+    jdbc_hyphenated_tls_mode(mode)
+        .ok_or_else(|| TransferError::Parse("unknown PostgreSQL JDBC sslmode".to_string()))
+}
+
+fn jdbc_hyphenated_tls_mode(mode: &str) -> Option<TlsMode> {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "disable" => Some(TlsMode::Disabled),
+        "prefer" => Some(TlsMode::Preferred),
+        "require" => Some(TlsMode::Required),
+        "verify-ca" => Some(TlsMode::VerifyCa),
+        "verify-full" => Some(TlsMode::VerifyIdentity),
+        _ => None,
+    }
+}
+
+fn jdbc_mariadb_tls_mode(params: &BTreeMap<String, String>) -> Result<TlsMode, TransferError> {
+    let mode = if let Some(mode) = params.get("sslmode") {
+        match mode.trim().to_ascii_lowercase().as_str() {
+            "trust" => TlsMode::Required,
+            "verify_ca" => TlsMode::VerifyCa,
+            "verify_full" => TlsMode::VerifyIdentity,
+            "allow" => {
+                return Err(TransferError::Parse(
+                    "RustGrid cannot preserve MariaDB JDBC sslMode=allow.".to_string(),
+                ));
+            }
+            _ => jdbc_hyphenated_tls_mode(mode)
+                .ok_or_else(|| TransferError::Parse("unknown MariaDB JDBC sslMode".to_string()))?,
+        }
+    } else if truthy_param(params.get("usessl").or_else(|| params.get("ssl"))) {
+        if truthy_param(params.get("trustservercertificate")) {
+            TlsMode::Required
+        } else if truthy_param(params.get("disablesslhostnameverification")) {
+            TlsMode::VerifyCa
+        } else {
+            TlsMode::VerifyIdentity
+        }
+    } else {
+        TlsMode::Disabled
+    };
+    if matches!(mode, TlsMode::VerifyCa | TlsMode::VerifyIdentity)
+        && ["serversslcert", "truststore", "trustcertificatekeystoreurl"]
+            .iter()
+            .any(|key| params.contains_key(*key))
+    {
+        return Err(TransferError::Parse(
+            "RustGrid cannot preserve the custom MariaDB JDBC certificate trust settings."
+                .to_string(),
+        ));
+    }
+    Ok(mode)
+}
+
+fn jdbc_mysql_tls_mode(params: &BTreeMap<String, String>) -> Result<TlsMode, TransferError> {
+    if let Some(mode) = params.get("sslmode") {
+        return match mode.trim().to_ascii_lowercase().as_str() {
+            "disabled" => Ok(TlsMode::Disabled),
+            "preferred" => Ok(TlsMode::Preferred),
+            "required" => Ok(TlsMode::Required),
+            "verify_ca" => Ok(TlsMode::VerifyCa),
+            "verify_identity" => Ok(TlsMode::VerifyIdentity),
+            _ => Err(TransferError::Parse(
+                "unknown MySQL JDBC sslMode".to_string(),
+            )),
+        };
+    }
+    if params.contains_key("usessl") && !truthy_param(params.get("usessl")) {
+        Ok(TlsMode::Disabled)
+    } else if truthy_param(params.get("verifyservercertificate")) {
+        Ok(TlsMode::VerifyCa)
+    } else if truthy_param(params.get("requiressl")) {
+        Ok(TlsMode::Required)
+    } else {
+        Ok(TlsMode::Preferred)
+    }
+}
+
+fn jdbc_sqlserver_tls_mode(
+    params: &BTreeMap<String, String>,
+    fields: &DataGripFields,
+    scheme: &str,
+) -> Result<TlsMode, TransferError> {
+    if scheme.eq_ignore_ascii_case("jtds")
+        || fields
+            .jdbc_driver_class
+            .starts_with("net.sourceforge.jtds.")
+    {
+        return match params
+            .get("ssl")
+            .map(|value| value.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            None | Some("off") => Ok(TlsMode::Disabled),
+            Some("require") => Ok(TlsMode::Required),
+            // Tiberius cannot fall back like request or validate just the CA like authenticate.
+            Some(mode @ ("request" | "authenticate")) => Err(TransferError::Parse(format!(
+                "RustGrid cannot preserve jTDS ssl={mode}."
+            ))),
+            Some(_) => Err(TransferError::Parse("Unknown jTDS ssl mode.".to_string())),
+        };
+    }
+
+    let encrypt = match params
+        .get("encrypt")
+        .map(|value| value.to_ascii_lowercase())
+    {
+        None => {
+            // Microsoft JDBC 10.2 changed the default to encrypted. Use the current default
+            // when the IDE has not connected yet and has no driver version in database-info.
+            fields
+                .driver_version
+                .is_none_or(|version| version >= (10, 2))
+        }
+        Some(value) if value == "true" => true,
+        Some(value) if value == "false" => false,
+        Some(value) if value == "strict" => {
+            return Err(TransferError::Parse(
+                "RustGrid cannot preserve SQL Server JDBC encrypt=strict.".to_string(),
+            ));
+        }
+        Some(_) => {
+            return Err(TransferError::Parse(
+                "Unknown SQL Server JDBC encrypt value.".to_string(),
+            ));
+        }
+    };
+    Ok(if !encrypt {
+        TlsMode::Disabled
+    } else if truthy_param(params.get("trustservercertificate")) {
+        TlsMode::Required
+    } else {
+        TlsMode::VerifyIdentity
+    })
+}
+
+/// Interpret a JDBC URL boolean query/property value (`1`/`true`/`yes`/`on`).
+fn truthy_param(value: Option<&String>) -> bool {
+    matches!(
+        value.map(|value| value.trim().to_ascii_lowercase()),
+        Some(ref value) if matches!(value.as_str(), "1" | "true" | "yes" | "on")
+    )
+}
+
+/// Expand known DataGrip path macros using the import's filesystem context.
+fn expand_datagrip_macros(
+    value: &str,
+    project_dir: Option<&Path>,
+) -> Result<String, TransferError> {
+    let mut expanded = value.to_owned();
+    if expanded.contains("$ProjectFileDir$") {
+        let project_dir = project_dir.and_then(Path::to_str).ok_or_else(|| {
+            TransferError::Parse("Could not resolve the $ProjectFileDir$ path macro.".to_string())
+        })?;
+        expanded = expanded.replace("$ProjectFileDir$", project_dir);
+    }
+    if let Some(dirs) = directories::BaseDirs::new() {
+        expanded = expanded.replace("$USER_HOME$", &dirs.home_dir().display().to_string());
+    }
+    Ok(expanded)
+}
+
+// ---------------------------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------------------------
 
@@ -1102,5 +2098,767 @@ mod tests {
     fn dbx_rejects_encrypted_payload() {
         let text = r#"{"format":"dbx-config-encrypted","data":"...."}"#;
         assert!(parse(text, SourceFormat::Dbx).is_err());
+    }
+
+    #[test]
+    fn datagrip_is_detected_from_clipboard_text() {
+        assert!(looks_like_datagrip(
+            "#DataSourceSettings#\n#BEGIN#\n<data-source/>\n#END#\n"
+        ));
+        assert!(!looks_like_datagrip("select 1;"));
+        assert!(!looks_like_datagrip(""));
+    }
+
+    #[test]
+    fn datagrip_parses_postgresql_with_user_in_url() {
+        let text = r#"#DataSourceSettings#
+#LocalDataSource: maniacs2@os.brn.pw
+#BEGIN#
+<data-source source="LOCAL" name="maniacs2@os.brn.pw" uuid="83ee89bb-909f-4269-b6cf-12c7c09c0e1b"><database-info product="PostgreSQL" version="17.12 (Ubuntu 17.12-1.pgdg22.04+1)" jdbc-version="4.2" driver-name="PostgreSQL JDBC Driver" driver-version="42.7.3" dbms="POSTGRES" exact-version="17.12" exact-driver-version="42.7"><identifier-quote-string>&quot;</identifier-quote-string></database-info><case-sensitivity plain-identifiers="lower" quoted-identifiers="exact"/><driver-ref>postgresql</driver-ref><synchronize>true</synchronize><configured-by-url>true</configured-by-url><jdbc-driver>org.postgresql.Driver</jdbc-driver><jdbc-url>jdbc:postgresql://os.brn.pw:15432/maniacs2?user=maniacs2_runtime&amp;sslmode=verify-full&amp;sslrootcert=$USER_HOME$/Projects/Personal/psihi/.psihi-postgresql/server-ca.crt&amp;sslcert=$USER_HOME$/Projects/Personal/psihi/.psihi-postgresql/runtime.crt&amp;sslkey=$USER_HOME$/Projects/Personal/psihi/.psihi-postgresql/runtime.pem&amp;connectTimeout=10</jdbc-url><secret-storage>master_key</secret-storage><schema-mapping><introspection-scope><node kind="database" qname="@"><node kind="schema" qname="@"/></node></introspection-scope></schema-mapping><working-dir>$ProjectFileDir$</working-dir></data-source>
+#END#
+"#;
+        let parsed = parse(text, SourceFormat::DataGrip).unwrap();
+        assert_eq!(parsed.connections.len(), 1);
+        assert_eq!(parsed.skipped, 0);
+        let connection = &parsed.connections[0];
+        assert_eq!(connection.name, "maniacs2@os.brn.pw");
+        assert_eq!(connection.driver, "postgresql");
+        assert_eq!(connection.host, "os.brn.pw");
+        assert_eq!(connection.port, 15432);
+        assert_eq!(connection.database, Some("maniacs2".to_string()));
+        assert_eq!(connection.username, "maniacs2_runtime");
+        assert_eq!(connection.password, None);
+        assert_eq!(connection.settings.tls.mode, TlsMode::VerifyIdentity);
+        let home = directories::BaseDirs::new()
+            .unwrap()
+            .home_dir()
+            .display()
+            .to_string();
+        assert_eq!(
+            connection.settings.tls.ca,
+            format!("{home}/Projects/Personal/psihi/.psihi-postgresql/server-ca.crt")
+        );
+    }
+
+    #[test]
+    fn datagrip_maps_mysql_driver_despite_mariadb_dbms() {
+        // A server identifying itself as "MARIADB" in the handshake is still mapped to "mysql"
+        // when the user explicitly loaded the MySQL Connector/J driver class.
+        let text = r#"#DataSourceSettings#
+#LocalDataSource: berserk@os.brn.pw
+#BEGIN#
+<data-source source="LOCAL" name="berserk@os.brn.pw" uuid="a4fe4503-0f09-4040-b909-5cfb5a15e191"><database-info product="" version="" jdbc-version="" driver-name="" driver-version="" dbms="MARIADB"/><driver-ref>mysql.8</driver-ref><synchronize>true</synchronize><jdbc-driver>com.mysql.cj.jdbc.Driver</jdbc-driver><jdbc-url>jdbc:mysql://os.brn.pw:3306/berserk</jdbc-url><secret-storage>master_key</secret-storage><user-name>berserk</user-name><schema-mapping/><working-dir>$ProjectFileDir$</working-dir></data-source>
+#END#
+"#;
+        let parsed = parse(text, SourceFormat::DataGrip).unwrap();
+        let connection = &parsed.connections[0];
+        assert_eq!(connection.driver, "mysql");
+        assert_eq!(connection.host, "os.brn.pw");
+        assert_eq!(connection.port, 3306);
+        assert_eq!(connection.database, Some("berserk".to_string()));
+        assert_eq!(connection.username, "berserk");
+    }
+
+    #[test]
+    fn datagrip_parses_mysql_with_nested_database_info_and_schema_mapping() {
+        // `<database-info>` carries its own child elements (not just attributes) and
+        // `<schema-mapping>` is non-empty here (unlike the other samples' `<schema-mapping/>`), so
+        // this also exercises the "skip an element we don't care about" path for a *Start* event,
+        // not just an *Empty* one.
+        let text = r#"#DataSourceSettings#
+#LocalDataSource: testdb@mysql.example.com
+#BEGIN#
+<data-source source="LOCAL" name="testdb@mysql.example.com" uuid="cd85a0fb-2670-4a91-bf7d-a0fe79b6be53"><database-info product="MySQL" version="8.0.46-0ubuntu0.22.04.5" jdbc-version="4.2" driver-name="MySQL Connector/J" driver-version="mysql-connector-j-9.7.0 (Revision: 0aade1f13bcc98faf7dda5c02e782481eb291f62)" dbms="MYSQL" exact-version="8.0.46" exact-driver-version="9.7"><extra-name-characters>$</extra-name-characters><identifier-quote-string>`</identifier-quote-string><jdbc-catalog-is-schema>true</jdbc-catalog-is-schema></database-info><case-sensitivity plain-identifiers="lower" quoted-identifiers="lower"/><driver-ref>mysql.8</driver-ref><synchronize>true</synchronize><jdbc-driver>com.mysql.cj.jdbc.Driver</jdbc-driver><jdbc-url>jdbc:mysql://mysql.example.com:3306/testdb</jdbc-url><secret-storage>master_key</secret-storage><user-name>testuser</user-name><schema-mapping><introspection-scope><node kind="schema" qname="@"/></introspection-scope></schema-mapping><working-dir>$ProjectFileDir$</working-dir></data-source>
+#END#
+"#;
+        let parsed = parse(text, SourceFormat::DataGrip).unwrap();
+        assert_eq!(parsed.connections.len(), 1);
+        assert_eq!(parsed.skipped, 0);
+        let connection = &parsed.connections[0];
+        assert_eq!(connection.name, "testdb@mysql.example.com");
+        assert_eq!(connection.driver, "mysql");
+        assert_eq!(connection.host, "mysql.example.com");
+        assert_eq!(connection.port, 3306);
+        assert_eq!(connection.database, Some("testdb".to_string()));
+        assert_eq!(connection.username, "testuser");
+        // DataGrip never puts the password in this payload (it stays in `<secret-storage>`'s own
+        // store), so the importer must never invent one — e.g. "Ex4mple_P4ssw0rd" must stay absent.
+        assert_eq!(connection.password, None);
+    }
+
+    #[test]
+    fn datagrip_maps_mariadb_driver() {
+        let text = r#"#DataSourceSettings#
+#LocalDataSource: berserk@os.brn.pw
+#BEGIN#
+<data-source source="LOCAL" name="berserk@os.brn.pw" uuid="a4fe4503-0f09-4040-b909-5cfb5a15e191"><database-info product="" version="" jdbc-version="" driver-name="" driver-version="" dbms="MARIADB"/><driver-ref>mariadb</driver-ref><synchronize>true</synchronize><jdbc-driver>org.mariadb.jdbc.Driver</jdbc-driver><jdbc-url>jdbc:mariadb://os.brn.pw:3306/berserk</jdbc-url><secret-storage>master_key</secret-storage><user-name>berserk</user-name><schema-mapping/><working-dir>$ProjectFileDir$</working-dir></data-source>
+#END#
+"#;
+        let parsed = parse(text, SourceFormat::DataGrip).unwrap();
+        let connection = &parsed.connections[0];
+        assert_eq!(connection.driver, "mariadb");
+        assert_eq!(connection.username, "berserk");
+    }
+
+    #[test]
+    fn datagrip_parses_sqlserver_and_oracle_and_sqlite() {
+        let sqlserver = r#"#DataSourceSettings#
+#BEGIN#
+<data-source source="LOCAL" name="mssql"><database-info product="Microsoft SQL Server" dbms="MSSQL"/><driver-ref>sqlserver</driver-ref><jdbc-driver>com.microsoft.sqlserver.jdbc.SQLServerDriver</jdbc-driver><jdbc-url>jdbc:sqlserver://db.example.com:1433;databaseName=app;encrypt=true;user=sa</jdbc-url><secret-storage>master_key</secret-storage></data-source>
+#END#
+"#;
+        let parsed = parse(sqlserver, SourceFormat::DataGrip).unwrap();
+        let connection = &parsed.connections[0];
+        assert_eq!(connection.driver, "sqlserver");
+        assert_eq!(connection.host, "db.example.com");
+        assert_eq!(connection.port, 1433);
+        assert_eq!(connection.database, Some("app".to_string()));
+        assert_eq!(connection.username, "sa");
+        assert_eq!(connection.settings.tls.mode, TlsMode::VerifyIdentity);
+
+        let oracle = r#"#DataSourceSettings#
+#BEGIN#
+<data-source source="LOCAL" name="ora"><database-info product="Oracle" dbms="ORACLE"/><driver-ref>oracle.thin</driver-ref><jdbc-url>jdbc:oracle:thin:@//ora.example.com:1521/ORCLPDB1</jdbc-url><user-name>system</user-name><secret-storage>master_key</secret-storage></data-source>
+#END#
+
+#DataSourceSettings#
+#BEGIN#
+<data-source source="LOCAL" name="ora-sid"><database-info product="Oracle" dbms="ORACLE"/><driver-ref>oracle.thin</driver-ref><jdbc-url>jdbc:oracle:thin:@ora.example.com:1521:ORCL</jdbc-url><user-name>system</user-name><secret-storage>master_key</secret-storage></data-source>
+#END#
+"#;
+        let parsed = parse(oracle, SourceFormat::DataGrip).unwrap();
+        assert_eq!(parsed.connections.len(), 2);
+        assert_eq!(parsed.connections[0].driver, "oracle");
+        assert_eq!(parsed.connections[0].host, "ora.example.com");
+        assert_eq!(parsed.connections[0].port, 1521);
+        assert_eq!(parsed.connections[0].database, Some("ORCLPDB1".to_string()));
+        assert_eq!(
+            parsed.connections[0].options.get("oracle.connect_type"),
+            Some(&"service".to_string())
+        );
+        assert_eq!(parsed.connections[1].database, Some("ORCL".to_string()));
+        assert_eq!(
+            parsed.connections[1].options.get("oracle.connect_type"),
+            Some(&"sid".to_string())
+        );
+
+        let sqlite = r#"#DataSourceSettings#
+#BEGIN#
+<data-source source="LOCAL" name="local-db"><database-info product="SQLite" dbms="SQLITE"/><driver-ref>sqlite.xerial</driver-ref><jdbc-url>jdbc:sqlite:/tmp/demo.db</jdbc-url><secret-storage>master_key</secret-storage></data-source>
+#END#
+"#;
+        let parsed = parse(sqlite, SourceFormat::DataGrip).unwrap();
+        let connection = &parsed.connections[0];
+        assert_eq!(connection.driver, "sqlite");
+        assert_eq!(connection.database, Some("/tmp/demo.db".to_string()));
+        assert!(connection.host.is_empty());
+    }
+
+    #[test]
+    fn datagrip_parses_jtds_sqlserver_urls() {
+        // jTDS's own canonical shape puts the database in a path segment:
+        // `jdbc:jtds:sqlserver://<server>[:<port>][/<database>][;<property>=<value>...]`
+        // (jTDS FAQ, mirrored at https://sources.debian.org/src/libjtds-java/1.3.1+dfsg-1/html/faq.html;
+        // RazorSQL's reference gives `jdbc:jtds:sqlserver://127.0.0.1:1433/test` as a worked example:
+        // https://razorsql.com/docs/help_sqlserver.html). Some tools instead document the MS driver's
+        // own `;databaseName=` property on a jTDS URL (Atlassian's jTDS-to-MS-driver migration guide:
+        // https://confluence.atlassian.com/display/STASH/Transitioning+from+jTDS+to+Microsoft's+JDBC+driver),
+        // so both shapes must parse.
+        for (jdbc_url, host, port, database) in [
+            (
+                "jdbc:jtds:sqlserver://127.0.0.1:1433/test",
+                "127.0.0.1",
+                1433,
+                "test",
+            ),
+            (
+                "jdbc:jtds:sqlserver://localhost:1433;databaseName=stash",
+                "localhost",
+                1433,
+                "stash",
+            ),
+        ] {
+            let xml = format!(
+                r#"<data-source source="LOCAL" name="jtds"><database-info product="Microsoft SQL Server" dbms="MSSQL"/><driver-ref>sqlserver.jtds</driver-ref><jdbc-driver>net.sourceforge.jtds.jdbc.Driver</jdbc-driver><jdbc-url>{jdbc_url}</jdbc-url><user-name>sa</user-name><secret-storage>master_key</secret-storage></data-source>"#
+            );
+            let parsed = parse(&xml, SourceFormat::DataGrip).unwrap();
+            let connection = &parsed.connections[0];
+            assert_eq!(connection.driver, "sqlserver", "{jdbc_url}");
+            assert_eq!(connection.host, host, "{jdbc_url}");
+            assert_eq!(connection.port, port, "{jdbc_url}");
+            assert_eq!(
+                connection.database,
+                Some(database.to_string()),
+                "{jdbc_url}"
+            );
+            assert_eq!(connection.username, "sa", "{jdbc_url}");
+        }
+    }
+
+    #[test]
+    fn datagrip_preserves_jdbc_tls_modes() {
+        for (url, expected) in [
+            (
+                "sqlserver://db;encrypt=true;trustServerCertificate=false",
+                TlsMode::VerifyIdentity,
+            ),
+            (
+                "sqlserver://db;encrypt=true;trustServerCertificate=true",
+                TlsMode::Required,
+            ),
+            (
+                "mysql://db/app?sslMode=VERIFY_IDENTITY&amp;useSSL=false",
+                TlsMode::VerifyIdentity,
+            ),
+            ("mysql://db/app?sslMode=VERIFY_CA", TlsMode::VerifyCa),
+            ("mysql://db/app?sslMode=REQUIRED", TlsMode::Required),
+            ("mysql://db/app?sslMode=PREFERRED", TlsMode::Preferred),
+            (
+                "mysql://db/app?sslMode=DISABLED&amp;useSSL=true",
+                TlsMode::Disabled,
+            ),
+            ("mysql://db/app?useSSL=true", TlsMode::Preferred),
+            ("mysql://db/app", TlsMode::Preferred),
+            ("mysql://db/app?useSSL=false", TlsMode::Disabled),
+            ("mysql://db/app?requireSSL=true", TlsMode::Required),
+            (
+                "mariadb://db/app?sslMode=verify-full",
+                TlsMode::VerifyIdentity,
+            ),
+            (
+                "mariadb://db/app?useSsl=true&amp;trustServerCertificate=false",
+                TlsMode::VerifyIdentity,
+            ),
+            (
+                "mariadb://db/app?useSsl=true&amp;disableSslHostnameVerification=true",
+                TlsMode::VerifyCa,
+            ),
+            (
+                "mariadb://db/app?useSsl=true&amp;trustServerCertificate=true",
+                TlsMode::Required,
+            ),
+            (
+                "mariadb://db/app?useSsl=false&amp;trustServerCertificate=true",
+                TlsMode::Disabled,
+            ),
+            ("postgresql://db/app?ssl=true", TlsMode::VerifyIdentity),
+            ("postgresql://db/app?ssl", TlsMode::VerifyIdentity),
+            ("postgresql://db/app", TlsMode::Preferred),
+            ("postgresql://db/app?ssl=false", TlsMode::Preferred),
+            (
+                "postgresql://db/app?ssl=true&amp;sslmode=disable",
+                TlsMode::Disabled,
+            ),
+        ] {
+            let xml = format!("<data-source><jdbc-url>jdbc:{url}</jdbc-url></data-source>");
+            let parsed = parse(&xml, SourceFormat::DataGrip).unwrap();
+            assert_eq!(parsed.connections[0].settings.tls.mode, expected, "{url}");
+        }
+    }
+
+    #[test]
+    fn datagrip_preserves_sqlserver_jdbc_encryption_defaults_and_overrides() {
+        for (metadata, properties, expected) in [
+            ("", "", TlsMode::VerifyIdentity),
+            (
+                r#"<database-info driver-version="10.2.0.0"/>"#,
+                "",
+                TlsMode::VerifyIdentity,
+            ),
+            (
+                r#"<database-info exact-driver-version="9.4"> <identifier-quote-string>&quot;</identifier-quote-string> </database-info>"#,
+                "",
+                TlsMode::Disabled,
+            ),
+            ("", ";encrypt=false", TlsMode::Disabled),
+            ("", ";trustServerCertificate=true", TlsMode::Required),
+        ] {
+            let xml = format!(
+                "<data-source>{metadata}<jdbc-url>jdbc:sqlserver://db{properties}</jdbc-url></data-source>"
+            );
+            let parsed = parse(&xml, SourceFormat::DataGrip).unwrap();
+            assert_eq!(parsed.connections[0].settings.tls.mode, expected, "{xml}");
+        }
+    }
+
+    #[test]
+    fn datagrip_decodes_brace_quoted_sqlserver_jdbc_properties() {
+        let xml = r#"<data-source>
+            <jdbc-url>jdbc:sqlserver://db;databaseName={Sales;Archive}}2026};user={ reporting };encrypt={true};trustServerCertificate=false</jdbc-url>
+        </data-source>"#;
+        let parsed = parse(xml, SourceFormat::DataGrip).unwrap();
+        let connection = &parsed.connections[0];
+        assert_eq!(connection.database.as_deref(), Some("Sales;Archive}2026"));
+        assert_eq!(connection.username, " reporting ");
+        assert_eq!(connection.settings.tls.mode, TlsMode::VerifyIdentity);
+
+        let unclosed = r#"<data-source><jdbc-url>jdbc:sqlserver://db;databaseName={Sales;Archive;encrypt=false</jdbc-url></data-source>"#;
+        let parsed = parse(unclosed, SourceFormat::DataGrip).unwrap();
+        assert!(parsed.connections.is_empty());
+        assert!(parsed.source_errors[0].contains("brace-quoted"));
+    }
+
+    #[test]
+    fn datagrip_reports_mariadb_allow_without_downgrading_verification() {
+        let xml =
+            "<data-source><jdbc-url>jdbc:mariadb://db/app?sslMode=allow</jdbc-url></data-source>";
+        let parsed = parse(xml, SourceFormat::DataGrip).unwrap();
+        assert!(parsed.connections.is_empty());
+        assert_eq!(parsed.skipped, 1);
+        assert!(parsed.source_errors[0].contains("sslMode=allow"));
+    }
+
+    #[test]
+    fn datagrip_reports_unsupported_sqlserver_strict_encryption() {
+        let xml = r#"<data-source name="reporting"><jdbc-url>jdbc:sqlserver://db;encrypt=strict;trustServerCertificate=true</jdbc-url></data-source>"#;
+        let parsed = parse(xml, SourceFormat::DataGrip).unwrap();
+        assert_eq!(parsed.skipped, 1);
+        let error = &parsed.source_errors[0];
+        assert!(error.contains("reporting"));
+        assert!(error.contains("encrypt=strict"));
+    }
+
+    #[test]
+    fn datagrip_maps_postgresql_short_urls_to_the_local_database() {
+        let xml = "<data-source><jdbc-url>jdbc:postgresql:sales%20ops?user=reader&amp;sslmode=require</jdbc-url></data-source>";
+        let parsed = parse(xml, SourceFormat::DataGrip).unwrap();
+        let connection = &parsed.connections[0];
+        assert_eq!(connection.host, "localhost");
+        assert_eq!(connection.database.as_deref(), Some("sales ops"));
+        assert_eq!(connection.username, "reader");
+        assert_eq!(connection.settings.tls.mode, TlsMode::Required);
+    }
+
+    #[test]
+    fn datagrip_preserves_clickhouse_http_transport() {
+        for (authority, port, mode) in [
+            ("https://db:9443", 9443, TlsMode::VerifyIdentity),
+            ("https://db", 8443, TlsMode::VerifyIdentity),
+            ("http://db:8123", 8123, TlsMode::Disabled),
+            ("//db:8123", 8123, TlsMode::Disabled),
+        ] {
+            let xml = format!(
+                "<data-source><jdbc-url>jdbc:clickhouse:{authority}/analytics</jdbc-url></data-source>"
+            );
+            let parsed = parse(&xml, SourceFormat::DataGrip).unwrap();
+            let connection = &parsed.connections[0];
+            assert_eq!(connection.host, "db");
+            assert_eq!(connection.port, port);
+            assert_eq!(connection.database.as_deref(), Some("analytics"));
+            assert_eq!(connection.settings.tls.mode, mode);
+        }
+    }
+
+    #[test]
+    fn datagrip_parses_clickhouse_https_ipv6_with_an_escaped_database() {
+        let xml = r#"<data-source name="warehouse">
+            <jdbc-url>jdbc:clickhouse:HTTPS://[2001:db8::42]:9443/%E5%88%86%E6%9E%90%2Bops?user=reader%2Bcloud&amp;ssl=false&amp;sslrootcert=/certs/cloud%20root.pem</jdbc-url>
+            <user-name>warehouse_reader</user-name>
+        </data-source>"#;
+        let parsed = parse(xml, SourceFormat::DataGrip).unwrap();
+        let connection = &parsed.connections[0];
+        assert_eq!(connection.driver, "clickhouse");
+        assert_eq!(connection.host, "[2001:db8::42]");
+        assert_eq!(connection.port, 9443);
+        assert_eq!(connection.database.as_deref(), Some("分析+ops"));
+        assert_eq!(connection.username, "warehouse_reader");
+        assert_eq!(connection.settings.tls.mode, TlsMode::VerifyIdentity);
+        assert_eq!(connection.settings.tls.ca, "/certs/cloud root.pem");
+    }
+
+    #[test]
+    fn datagrip_maps_clickhouse_ssl_query_with_no_database() {
+        for (url, host, port, mode) in [
+            (
+                "//db.example?ssl=true",
+                "db.example",
+                8443,
+                TlsMode::VerifyIdentity,
+            ),
+            (
+                "//db.example:9443/?ssl=true",
+                "db.example",
+                9443,
+                TlsMode::VerifyIdentity,
+            ),
+            (
+                "http://db.example/?ssl=false",
+                "db.example",
+                0,
+                TlsMode::Disabled,
+            ),
+        ] {
+            let xml =
+                format!("<data-source><jdbc-url>jdbc:clickhouse:{url}</jdbc-url></data-source>");
+            let parsed = parse(&xml, SourceFormat::DataGrip).unwrap();
+            let connection = &parsed.connections[0];
+            assert_eq!(connection.host, host, "{url}");
+            assert_eq!(connection.port, port, "{url}");
+            assert_eq!(connection.database, None, "{url}");
+            assert_eq!(connection.settings.tls.mode, mode, "{url}");
+        }
+    }
+
+    #[test]
+    fn datagrip_uses_the_first_postgresql_failover_host() {
+        let xml = "<data-source><jdbc-url>jdbc:postgresql://[2001:db8::15]:5544,replica.example:5432/ops%2520archive?ssl=&amp;user=ops+reader</jdbc-url></data-source>";
+        let parsed = parse(xml, SourceFormat::DataGrip).unwrap();
+        let connection = &parsed.connections[0];
+        assert_eq!(connection.host, "2001:db8::15");
+        assert_eq!(connection.port, 5544);
+        assert_eq!(connection.database.as_deref(), Some("ops%20archive"));
+        assert_eq!(connection.username, "ops reader");
+        assert_eq!(connection.settings.tls.mode, TlsMode::VerifyIdentity);
+    }
+
+    #[test]
+    fn datagrip_parses_oracle_short_service_and_sqlite_windows_path() {
+        let xml = r#"<project>
+            <data-source><jdbc-url>jdbc:oracle:thin:@[2001:db8::9]:1522/REPORTS</jdbc-url></data-source>
+            <data-source><jdbc-url>jdbc:sqlite:file:C:\Data Files\local.db</jdbc-url></data-source>
+        </project>"#;
+        let parsed = parse(xml, SourceFormat::DataGrip).unwrap();
+        assert_eq!(parsed.connections.len(), 2);
+        assert_eq!(parsed.skipped, 0);
+        let oracle = &parsed.connections[0];
+        assert_eq!(oracle.driver, "oracle");
+        assert_eq!(oracle.host, "[2001:db8::9]");
+        assert_eq!(oracle.port, 1522);
+        assert_eq!(oracle.database.as_deref(), Some("REPORTS"));
+        assert_eq!(oracle.options["oracle.connect_type"], "service");
+        let sqlite = &parsed.connections[1];
+        assert_eq!(sqlite.driver, "sqlite");
+        assert!(sqlite.host.is_empty());
+        assert_eq!(sqlite.database.as_deref(), Some(r"C:\Data Files\local.db"));
+    }
+
+    #[test]
+    fn datagrip_rejects_invalid_url_encoding_or_unknown_tls_modes() {
+        for (url, message) in [
+            ("clickhouse:https://db/%FF", "invalid UTF-8"),
+            ("postgresql://db/app?sslrootcert=%FF", "invalid UTF-8"),
+            (
+                "postgresql://db/app?sslmode=verify_identity",
+                "unknown PostgreSQL JDBC sslmode",
+            ),
+            (
+                "mysql://db/app?sslMode=verify-full&amp;useSSL=false",
+                "unknown MySQL JDBC sslMode",
+            ),
+        ] {
+            let xml = format!("<data-source><jdbc-url>jdbc:{url}</jdbc-url></data-source>");
+            let parsed = parse(&xml, SourceFormat::DataGrip).unwrap();
+            assert_eq!(parsed.skipped, 1);
+            let error = &parsed.source_errors[0];
+            assert!(error.contains(message), "{url}: {error}");
+        }
+    }
+
+    #[test]
+    fn datagrip_decodes_jdbc_components_after_splitting() {
+        let xml = "<data-source><jdbc-url>jdbc:postgresql://db/sales%20ops%2F2026%3Fcurrent?user=alice%2Bops&amp;sslrootcert=/certs/ca%20%26%20root%3Dprod.pem&amp;sslkey=/certs/client%20key.pem</jdbc-url></data-source>";
+        let parsed = parse(xml, SourceFormat::DataGrip).unwrap();
+        let connection = &parsed.connections[0];
+        assert_eq!(
+            connection.database.as_deref(),
+            Some("sales ops/2026?current")
+        );
+        assert_eq!(connection.username, "alice+ops");
+        assert_eq!(connection.settings.tls.ca, "/certs/ca & root=prod.pem");
+        assert_eq!(connection.settings.tls.key, "/certs/client key.pem");
+    }
+
+    #[test]
+    fn datagrip_form_decodes_postgresql_urls_but_not_xml_properties() {
+        let xml = r#"<data-source>
+            <jdbc-url>jdbc:postgresql://db/sales+ops%2B2026?sslmode=verify-full&amp;sslrootcert=/certs/db+staging/server-ca.pem&amp;sslcert=/certs/db%2Bstaging/client-cert.pem</jdbc-url>
+            <jdbc-additional-properties><property name="sslkey" value="/certs/db+staging/client-key.pem"/></jdbc-additional-properties>
+        </data-source>"#;
+        let parsed = parse(xml, SourceFormat::DataGrip).unwrap();
+        let connection = &parsed.connections[0];
+        assert_eq!(connection.database.as_deref(), Some("sales ops+2026"));
+        assert_eq!(
+            connection.settings.tls.ca,
+            "/certs/db staging/server-ca.pem"
+        );
+        assert_eq!(
+            connection.settings.tls.cert,
+            "/certs/db+staging/client-cert.pem"
+        );
+        assert_eq!(
+            connection.settings.tls.key,
+            "/certs/db+staging/client-key.pem"
+        );
+    }
+
+    #[test]
+    fn datagrip_reports_postgresql_keys_that_need_pem_replacement() {
+        let xml = r#"<data-source name="reporting"><jdbc-url>jdbc:postgresql://db/app?ssl=true&amp;sslkey=/certs/client%2EPK8</jdbc-url></data-source>"#;
+        let parsed = parse(xml, SourceFormat::DataGrip).unwrap();
+        assert_eq!(parsed.skipped, 1);
+        let error = &parsed.source_errors[0];
+        assert!(error.contains("reporting"));
+        assert!(error.contains("PEM client key"));
+    }
+
+    #[test]
+    fn datagrip_rejects_incomplete_or_mismatched_sources() {
+        let source = "<data-source><jdbc-url>jdbc:postgresql://db/app</jdbc-url>";
+        for tail in [
+            "",
+            "<ignored>",
+            "<ignored></wrong></data-source>",
+            "</wrong>",
+        ] {
+            assert!(parse(&format!("{source}{tail}"), SourceFormat::DataGrip).is_err());
+        }
+    }
+
+    #[test]
+    fn datagrip_skips_data_source_with_no_jdbc_url() {
+        let text = r#"#DataSourceSettings#
+#BEGIN#
+<data-source source="LOCAL" name="empty"/>
+#END#
+"#;
+        let parsed = parse(text, SourceFormat::DataGrip).unwrap();
+        assert_eq!(parsed.connections.len(), 0);
+        assert_eq!(parsed.skipped, 1);
+    }
+
+    #[test]
+    fn datagrip_imports_valid_sources_and_reports_conversion_errors() {
+        let xml = r#"<project><component>
+            <data-source name="strict"><jdbc-url>jdbc:sqlserver://db;encrypt=strict</jdbc-url></data-source>
+            <data-source name="app">
+                <jdbc-url>jdbc:postgresql://[::1]:5432/?user=app</jdbc-url>
+                <jdbc-additional-properties>
+                    <property name="sslmode" value="verify-full"/>
+                    <property name="sslrootcert" value="/certs/my&amp;ca.pem"/>
+                </jdbc-additional-properties>
+            </data-source>
+            <data-source name="pkcs12"><jdbc-url>jdbc:postgresql://db/app?sslkey=/certs/client.p12</jdbc-url></data-source>
+        </component></project>"#;
+        let parsed = parse(xml, SourceFormat::DataGrip).unwrap();
+        assert_eq!(parsed.skipped, 2);
+        assert_eq!(parsed.source_errors.len(), 2);
+        assert!(parsed.source_errors[0].contains("strict"));
+        assert!(parsed.source_errors[1].contains("pkcs12"));
+        assert_eq!(parsed.connections.len(), 1);
+        let profile = &parsed.connections[0];
+        assert_eq!(profile.host, "::1");
+        assert_eq!(profile.port, 5432);
+        assert_eq!(profile.database.as_deref(), Some("app"));
+        assert_eq!(profile.settings.tls.mode, TlsMode::VerifyIdentity);
+        assert_eq!(profile.settings.tls.ca, "/certs/my&ca.pem");
+
+        for malformed in [
+            xml.trim_end_matches("</project>").to_owned(),
+            format!("{xml}</extra>"),
+        ] {
+            assert!(parse(&malformed, SourceFormat::DataGrip).is_err());
+        }
+    }
+
+    #[test]
+    fn datagrip_imports_jtds_require_and_reports_unsupported_ssl_modes() {
+        for (property, supported) in [
+            ("require", true),
+            ("request", false),
+            ("authenticate", false),
+            ("unknown", false),
+        ] {
+            let xml = format!(
+                r#"<data-source name="jtds"><jdbc-url>jdbc:jtds:sqlserver://db/app;ssl={property}</jdbc-url></data-source>"#
+            );
+            let parsed = parse(&xml, SourceFormat::DataGrip).unwrap();
+            if supported {
+                assert_eq!(parsed.connections[0].settings.tls.mode, TlsMode::Required);
+                assert!(parsed.source_errors.is_empty());
+            } else {
+                assert!(parsed.connections.is_empty());
+                assert_eq!(parsed.skipped, 1);
+                assert!(parsed.source_errors[0].contains("jtds"));
+            }
+        }
+    }
+
+    #[test]
+    fn datagrip_imports_mysql_ipv6_and_oracle_tns_aliases() {
+        let xml = r#"<project>
+            <data-source><jdbc-url>jdbc:mysql://[::1]/app</jdbc-url></data-source>
+            <data-source><jdbc-url>jdbc:oracle:thin:@MY_ALIAS</jdbc-url></data-source>
+        </project>"#;
+        let parsed = parse(xml, SourceFormat::DataGrip).unwrap();
+        assert_eq!(parsed.connections[0].host, "::1");
+        let oracle = &parsed.connections[1];
+        assert!(oracle.host.is_empty());
+        assert!(oracle.database.is_none());
+        assert_eq!(oracle.options["oracle.connect_type"], "tns");
+        assert_eq!(oracle.options["oracle.tns_alias"], "MY_ALIAS");
+    }
+
+    #[test]
+    fn datagrip_preserves_oracle_tcps_transport() {
+        for target in ["tcps://db:1522/app", "TCPS:db:1522/app"] {
+            let xml = format!(
+                "<data-source><jdbc-url>jdbc:oracle:thin:@{target}</jdbc-url></data-source>"
+            );
+            let parsed = parse(&xml, SourceFormat::DataGrip).unwrap();
+            let connection = &parsed.connections[0];
+            assert!(connection.host.is_empty());
+            assert!(connection.database.is_none());
+            assert_eq!(connection.options["oracle.connect_type"], "connect_string");
+            assert_eq!(
+                connection.options["oracle.connect_string"],
+                "tcps://db:1522/app"
+            );
+        }
+
+        let xml = "<data-source><jdbc-url>jdbc:oracle:thin:@tcps://db:1522/app?wallet_location=/wallet</jdbc-url></data-source>";
+        let parsed = parse(xml, SourceFormat::DataGrip).unwrap();
+        assert!(parsed.connections.is_empty());
+        assert!(parsed.source_errors[0].contains("TCPS URL parameters"));
+    }
+
+    #[test]
+    fn datagrip_requires_project_context_to_resolve_sqlite_macro() {
+        let xml = "<data-source><jdbc-url>jdbc:sqlite:$ProjectFileDir$/data/app.db</jdbc-url></data-source>";
+        let cwd = std::env::current_dir().unwrap();
+        let project = cwd.join("example");
+        let path = project.join(".idea").join("dataSources.xml");
+
+        let file = parse_file(xml, SourceFormat::DataGrip, &path).unwrap();
+        let clipboard = parse(xml, SourceFormat::DataGrip).unwrap();
+        let database = file.connections[0].database.as_deref().unwrap();
+        assert_eq!(Path::new(database), project.join("data/app.db"));
+        assert!(clipboard.connections.is_empty());
+        assert!(clipboard.source_errors[0].contains("$ProjectFileDir$"));
+    }
+
+    #[test]
+    fn datagrip_preserves_sqlite_file_uri_paths_and_read_only_mode() {
+        let xml = r#"<project>
+            <data-source><jdbc-url>jdbc:sqlite:file://localhost/data/sales%20ops%3F+2026.db?mode=ro</jdbc-url></data-source>
+            <data-source><jdbc-url>jdbc:sqlite:file:/data/main.db?mode=rw</jdbc-url></data-source>
+            <data-source><jdbc-url>jdbc:sqlite:/data/literal%20name.db</jdbc-url></data-source>
+        </project>"#;
+        let parsed = parse(xml, SourceFormat::DataGrip).unwrap();
+        assert_eq!(parsed.skipped, 0);
+        for (connection, (filename, read_only)) in parsed.connections.iter().zip([
+            ("/data/sales ops?+2026.db", true),
+            ("/data/main.db", false),
+            ("/data/literal%20name.db", false),
+        ]) {
+            assert_eq!(connection.database.as_deref(), Some(filename));
+            assert_eq!(connection.settings.read_only, read_only);
+        }
+        assert_eq!(parsed.connections.len(), 3);
+    }
+
+    #[test]
+    fn datagrip_preserves_oracle_connect_descriptor() {
+        let descriptor = "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=db)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=app)))";
+        let xml = format!(
+            "<data-source><jdbc-url>jdbc:oracle:thin:@{descriptor}</jdbc-url></data-source>"
+        );
+        let parsed = parse(&xml, SourceFormat::DataGrip).unwrap();
+        let connection = &parsed.connections[0];
+        assert_eq!(connection.options["oracle.connect_type"], "connect_string");
+        assert_eq!(connection.options["oracle.connect_string"], descriptor);
+        assert!(connection.host.is_empty());
+        assert!(connection.database.is_none());
+    }
+
+    #[test]
+    fn datagrip_preserves_sqlserver_instance_with_explicit_port() {
+        for target in [
+            "db:1544;instanceName=REPORTING",
+            "db;instanceName=REPORTING;portNumber=1544",
+            r"db\REPORTING:1544",
+        ] {
+            let xml = format!(
+                "<data-source><jdbc-url>jdbc:sqlserver://{target}</jdbc-url></data-source>"
+            );
+            let parsed = parse(&xml, SourceFormat::DataGrip).unwrap();
+            assert_eq!(parsed.connections[0].host, r"db\REPORTING");
+            assert_eq!(parsed.connections[0].port, 1544);
+        }
+    }
+
+    #[test]
+    fn datagrip_reports_unsupported_jdbc_settings() {
+        for (url, diagnostic) in [
+            (
+                "sqlite:file:/data/app.db?mode=memory",
+                "mode=ro and mode=rw",
+            ),
+            ("sqlite:file:/data/app.db?mode=rwc", "mode=ro and mode=rw"),
+            ("sqlserver://db;instanceName=REPORTING", "explicit TCP port"),
+            (r"sqlserver://db\REPORTING", "explicit TCP port"),
+            ("postgresql://db/app?sslmode=allow", "sslmode=allow"),
+            (
+                "mariadb://db/app?useSsl=true&amp;serverSslCert=custom.pem",
+                "certificate trust",
+            ),
+        ] {
+            let xml = format!("<data-source><jdbc-url>jdbc:{url}</jdbc-url></data-source>");
+            let parsed = parse(&xml, SourceFormat::DataGrip).unwrap();
+            assert!(parsed.connections.is_empty(), "{url}");
+            assert_eq!(parsed.skipped, 1, "{url}");
+            assert!(parsed.source_errors[0].contains(diagnostic), "{url}");
+        }
+    }
+
+    #[test]
+    fn datagrip_rejects_text_with_no_data_source() {
+        assert!(parse("not xml at all", SourceFormat::DataGrip).is_err());
+    }
+
+    #[test]
+    fn datagrip_parses_an_idea_data_sources_xml_file() {
+        // A project's `.idea/dataSources.xml`: no `#DataSourceSettings#`/`#BEGIN#`/`#END#`
+        // clipboard markers, wrapped in `<project><component>` instead, no `<database-info>`
+        // (IntelliJ never connected, so it has no server metadata) and an unrelated
+        // `<jdbc-additional-properties>` entry this importer ignores. The same
+        // `SourceFormat::DataGrip` parser handles both shapes.
+        let text = r#"<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="DataSourceManagerImpl" format="xml" multifile-model="true">
+    <data-source source="LOCAL" name="appdb@localhost" uuid="8c922e93-7887-4b8d-8452-8092c949fc23">
+      <driver-ref>postgresql</driver-ref>
+      <synchronize>true</synchronize>
+      <configured-by-url>true</configured-by-url>
+      <jdbc-driver>org.postgresql.Driver</jdbc-driver>
+      <jdbc-url>jdbc:postgresql://localhost:61247/appdb</jdbc-url>
+      <jdbc-additional-properties>
+        <property name="com.intellij.clouds.kubernetes.db.enabled" value="false" />
+      </jdbc-additional-properties>
+      <working-dir>$ProjectFileDir$</working-dir>
+    </data-source>
+    <data-source source="LOCAL" name="otherdb@localhost" uuid="3aa8020d-4cdc-4ed3-b318-b34ec98d9ceb">
+      <driver-ref>postgresql</driver-ref>
+      <synchronize>true</synchronize>
+      <configured-by-url>true</configured-by-url>
+      <jdbc-driver>org.postgresql.Driver</jdbc-driver>
+      <jdbc-url>jdbc:postgresql://localhost:61247/otherdb</jdbc-url>
+      <jdbc-additional-properties>
+        <property name="com.intellij.clouds.kubernetes.db.enabled" value="false" />
+      </jdbc-additional-properties>
+      <working-dir>$ProjectFileDir$</working-dir>
+    </data-source>
+  </component>
+</project>
+"#;
+        let parsed = parse(text, SourceFormat::DataGrip).unwrap();
+        assert_eq!(parsed.skipped, 0);
+        assert_eq!(parsed.connections.len(), 2);
+        assert_eq!(parsed.connections[0].name, "appdb@localhost");
+        assert_eq!(parsed.connections[0].driver, "postgresql");
+        assert_eq!(parsed.connections[0].host, "localhost");
+        assert_eq!(parsed.connections[0].port, 61247);
+        assert_eq!(parsed.connections[0].database, Some("appdb".to_string()));
+        assert_eq!(parsed.connections[1].name, "otherdb@localhost");
+        assert_eq!(parsed.connections[1].database, Some("otherdb".to_string()));
     }
 }
