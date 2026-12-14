@@ -18,17 +18,13 @@ const DESIGN_UNDO_LIMIT: usize = 100;
 /// The row-header strip of every designer grid: the row marker's column, as narrow as the marker
 /// needs (the same 16px the table grid's gutter uses, `GRID_GUTTER_WIDTH`).
 pub(super) const DESIGN_GUTTER_WIDTH: f32 = 16.0;
-/// The x every designer label starts on: the sub-tab strip's first tab (字段) and the grid's first
-/// column — its header (列名), its values and the in-place editor a cell swaps in.
+/// The x a designer grid's labels start on: a column's header (列名), its values and the in-place
+/// editor a cell swaps in.
 ///
-/// The tab reaches it through the strip's leading padding plus the segmented bar's own padding
-/// (2px) and a tab's inner padding (`DESIGN_TAB_STRIP_INSET` + 10, the kit's `Size::XSmall`
-/// segmented tab, see `render_subtabs`); the grid through the row-header gutter plus
-/// [`DESIGN_CELL_INSET`]. Both sides derive from this one number so they cannot drift apart.
+/// The grid reaches it through the row-header gutter plus [`DESIGN_CELL_INSET`]. The sub-tab strip
+/// above the toolbar is a segmented control left-aligned with the content pane, so it has no label
+/// on this x.
 pub(super) const DESIGN_LABEL_INSET: f32 = 25.0;
-/// The padding around the sub-tab strip's segmented bar: [`DESIGN_LABEL_INSET`] less the bar's 2px
-/// padding and a tab's 8px inner padding, so the first tab's label sits on the grid's label x.
-pub(super) const DESIGN_TAB_STRIP_INSET: f32 = DESIGN_LABEL_INSET - 10.0;
 /// The left inset of a designer grid's cells *and* their header labels: the room
 /// [`DESIGN_LABEL_INSET`] leaves after the row-header gutter. A column's header, its value and the
 /// in-place editor that replaces the value all start on this inset — one constant, so a cell's
@@ -6327,21 +6323,16 @@ mod tests {
         ]
     }
 
-    /// The designer's labels must share one left edge: the sub-tab strip's first tab (字段) and the
-    /// grid's first column — its header (列名), its values and the in-place editor a cell swaps in.
+    /// A designer grid's labels must share one left edge: a column's header (列名), its values and
+    /// the in-place editor a cell swaps in.
     ///
-    /// The elements hereby mirror the two chains that build them, `render_subtabs` (the strip's
-    /// leading padding plus gpui-kit's segmented tab, here the real `TabBar`/`Tab` at
-    /// `Size::XSmall`) and the grid's header/value cells (the row-header gutter plus
-    /// `DESIGN_CELL_INSET`), so a change on either side that forgets `DESIGN_LABEL_INSET` fails
-    /// here.
+    /// The elements hereby mirror the chain that builds them (the row-header gutter plus
+    /// `DESIGN_CELL_INSET`), so a change that forgets `DESIGN_LABEL_INSET` fails here.
     #[gpui_kit::test]
-    fn the_sub_tab_label_and_the_grid_labels_share_one_left_edge(cx: &mut gpui::TestAppContext) {
+    fn the_grid_header_and_values_share_one_left_edge(cx: &mut gpui::TestAppContext) {
         use gpui::prelude::*;
         use gpui::{IntoElement, Render, Window, size};
         use gpui_kit::TestSupportExt as _;
-        use gpui_kit::component::Sizable as _;
-        use gpui_kit::component::tab::{Tab as KitTab, TabBar as KitTabBar};
         use gpui_kit::test::TestWindowExt as _;
 
         struct Probe;
@@ -6356,28 +6347,6 @@ mod tests {
                     .size_full()
                     .bg(rgb(theme.editor_bg))
                     .text_color(rgb(theme.text))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .h(px(26.0))
-                            .flex_none()
-                            .pl(px(DESIGN_TAB_STRIP_INSET))
-                            .child(
-                                // The kit lays a tab's label out first in this content box, so a
-                                // probe child with no label measures where the label starts.
-                                KitTabBar::new("probe-tabs")
-                                    .segmented()
-                                    .xsmall()
-                                    .selected_index(0)
-                                    .child(
-                                        KitTab::new().child(
-                                            div().id("tab-label").test_support().child("字段"),
-                                        ),
-                                    ),
-                            ),
-                    )
                     .child(
                         div()
                             .flex()
@@ -6443,16 +6412,14 @@ mod tests {
             window.render_frame(cx);
         })
         .unwrap();
-        let (tab_x, head_x, value_x) = cx
+        let (head_x, value_x) = cx
             .update_window(handle, |_, window, _cx| {
                 (
-                    f32::from(window.find("tab-label").bounds().origin.x),
                     f32::from(window.find("head-label").bounds().origin.x),
                     f32::from(window.find("value-label").bounds().origin.x),
                 )
             })
             .unwrap();
-        assert_eq!(tab_x, DESIGN_LABEL_INSET, "the first sub-tab's label");
         assert_eq!(head_x, DESIGN_LABEL_INSET, "a column's header label");
         assert_eq!(value_x, DESIGN_LABEL_INSET, "a column's value");
     }

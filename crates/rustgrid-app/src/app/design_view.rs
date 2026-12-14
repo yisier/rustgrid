@@ -451,12 +451,8 @@ impl TableDesignView {
     }
 
     /// The designer's sub-tabs, as gpui-kit's segmented [`KitTabBar`], on the strip above the
-    /// toolbar.
-    ///
-    /// The strip's leading padding plus the segmented bar's own padding (2px) and a tab's inner
-    /// padding (`Size::XSmall`, 8px) is [`DESIGN_LABEL_INSET`], so the first tab's label (字段)
-    /// stays on the same x as the grid's first column header (列名) and its values below. Change
-    /// one, check the constant.
+    /// toolbar. The bar spans the content pane edge to edge, left-aligned with the toolbar and the
+    /// grid below it, at the compact chrome's one-size-up scale.
     fn render_subtabs(&self, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
         let selected = self.designer.tabs.iter().position(|tab| *tab == self.tab);
@@ -470,16 +466,15 @@ impl TableDesignView {
             .flex()
             .flex_row()
             .items_center()
-            .h(px(30.0))
+            .h(px(32.0))
             .flex_none()
-            .px(px(DESIGN_TAB_STRIP_INSET))
             .bg(rgb(theme.toolbar_bg))
             .child(
                 KitTabBar::new(("designer-tabs", self.id))
                     .flex_1()
                     .min_w(px(0.0))
                     .with_variant(TabVariant::Segmented)
-                    .with_size(Size::XSmall)
+                    .with_size(Size::Small)
                     .when_some(selected, |bar, index| bar.selected_index(index))
                     .on_click(cx.listener(|this, index: &usize, _window, cx| {
                         if let Some(tab) = this.designer.tabs.get(*index).copied() {
