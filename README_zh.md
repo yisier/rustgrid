@@ -32,15 +32,15 @@ MongoDB 数据库管理工具。它的界面布局和交互习惯对齐 Navicat�
   <tr>
     <td width="50%">
       <a href="https://github.com/yisier/rustgrid/raw/main/docs/img/img3_cn.png">
-        <img src="docs/img/img3_cn.png" width="400" alt="备份与还原">
+        <img src="docs/img/img3_cn.png" width="400" alt="SQL 编辑器与结果网格">
       </a>
-      <p align="center"><b>3.</b> 备份与还原<br>—— 对象选择与实时日志</p>
+      <p align="center"><b>3.</b> SQL 编辑器与结果网格<br>—— 高亮、补全与可编辑结果</p>
     </td>
     <td width="50%">
       <a href="https://github.com/yisier/rustgrid/raw/main/docs/img/img4_cn.png">
-        <img src="docs/img/img4_cn.png" width="400" alt="数据库同步">
+        <img src="docs/img/img4_cn.png" width="400" alt="Redis 键浏览器">
       </a>
-      <p align="center"><b>4.</b> 同步<br>—— 比较数据库并应用结构或数据</p>
+      <p align="center"><b>4.</b> Redis 浏览器<br>—— 命名空间、键类型、TTL 与内存</p>
     </td>
   </tr>
 </table>

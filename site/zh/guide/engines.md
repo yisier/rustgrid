@@ -36,7 +36,7 @@ RustGrid 提供多个原生驱动和一个通用 ODBC 驱动，全部共用同�
 
 - **模式引擎**：SQL Server、PostgreSQL 和 Oracle 显示数据库 → 模式 → 表 / 视图 / 函数 / 查询 / 备份。
 - **无模式引擎**：MySQL、MariaDB 和 SQLite 从数据库直接到对象。
-- **Redis** 用命名空间文件夹代替 SQL 分类，数据库行本身就是全部键视图。
+- **Redis** 用命名空间文件夹代替 SQL 分类，数据库行本身就是全部键视图；键页面和编辑器见 [Redis](./redis.html)。
 - **MongoDB** 把对象叫作 **集合**，并用集合对话框代替 SQL 设计器。
 
 ## 由能力驱动的界面

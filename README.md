@@ -33,15 +33,15 @@ Click a screenshot to view it full size.
   <tr>
     <td width="50%">
       <a href="https://github.com/yisier/rustgrid/raw/main/docs/img/img3_en.png">
-        <img src="docs/img/img3_en.png" width="400" alt="Backup and restore">
+        <img src="docs/img/img3_en.png" width="400" alt="SQL editor and result grid">
       </a>
-      <p align="center"><b>3.</b> Backup &amp; restore<br>— object selection and a live log</p>
+      <p align="center"><b>3.</b> SQL editor &amp; result grid<br>— highlighting, completion and editable results</p>
     </td>
     <td width="50%">
       <a href="https://github.com/yisier/rustgrid/raw/main/docs/img/img4_en.png">
-        <img src="docs/img/img4_en.png" width="400" alt="Database sync">
+        <img src="docs/img/img4_en.png" width="400" alt="Redis key browser">
       </a>
-      <p align="center"><b>4.</b> Sync<br>— compare databases and apply structure or data</p>
+      <p align="center"><b>4.</b> Redis browser<br>— namespaces, key types, TTL and memory</p>
     </td>
   </tr>
 </table>

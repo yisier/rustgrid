@@ -26,6 +26,7 @@ export default defineUserConfig({
       'guide/table-designer.html',
       'guide/queries.html',
       'guide/import-export.html',
+      'guide/redis.html',
       'guide/backup.html',
       'guide/sync.html',
       'guide/views.html',
@@ -98,6 +99,7 @@ export default defineUserConfig({
             '/guide/table-designer.html',
             '/guide/queries.html',
             '/guide/import-export.html',
+            '/guide/redis.html',
           ],
         },
         {
@@ -149,6 +151,7 @@ export default defineUserConfig({
                 '/guide/table-designer.html',
                 '/guide/queries.html',
                 '/guide/import-export.html',
+                '/guide/redis.html',
               ],
             },
             {
@@ -200,6 +203,7 @@ export default defineUserConfig({
                 '/zh/guide/table-designer.html',
                 '/zh/guide/queries.html',
                 '/zh/guide/import-export.html',
+                '/zh/guide/redis.html',
               ],
             },
             {

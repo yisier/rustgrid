@@ -2,7 +2,7 @@
 
 Stored routines are listed per database and edited in the same SQL editor used by queries. The page calls them *functions*, but it covers stored procedures and packages too.
 
-![The routine editor: definition, info and SQL preview](./assets/en/routines.png)
+![The Functions list and its toolbar](./assets/en/routines.png)
 
 ## The list
 

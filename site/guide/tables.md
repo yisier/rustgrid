@@ -35,6 +35,17 @@ A table opens as a paged data grid with in-place editing. It is the main place t
 - **Apply** sends the tree to the engine, so paging and counts reflect the filtered result. **Clear** removes every condition.
 - A disabled node is skipped without being deleted, which is handy for keeping a filter for later.
 
+## Find and replace
+
+**Find** (or **Ctrl+F**) opens a compact find widget above the grid. It searches the current page; NULL, binary and pending-insert cells are skipped.
+
+![Find and replace with match case and whole word](./assets/en/table-find.png)
+
+- The **Aa** toggle switches case sensitivity and the whole-word toggle keeps only matches delimited by non-word characters. **F3** / **Shift+F3** (or Enter in the field) walk the matches with wrap-around and scroll the active cell into view.
+- The replace row stages replacements in the normal pending edits: **Replace** changes the active match, **Replace All** changes every match on the page as one undo step. **Ctrl+S** writes them.
+- Text inserted by a replacement is not matched again until the query changes, so replacing `ab` with `abc` cannot keep replacing its own output.
+- The widget is find-only on read-only grids, query results, document stores and Redis key pages. The panel sits in normal flow, so find, filter and sort can stay open together.
+
 ## Sort
 
 **Sort** holds an ordered list of fields. Drag a rule by its grip to change precedence, and use the direction control to switch between ascending and descending.

@@ -36,7 +36,7 @@ The generic ODBC driver is a fallback for engines without a native Rust driver �
 
 - **Schema engines** — SQL Server, PostgreSQL and Oracle show database → schema → tables / views / functions / queries / backups.
 - **Schema-less engines** — MySQL, MariaDB and SQLite go straight from database to objects.
-- **Redis** replaces SQL categories with namespace folders, and a database row itself is the all-keys view.
+- **Redis** replaces SQL categories with namespace folders, and a database row itself is the all-keys view. See [Redis](./redis.html) for the key pages and their editors.
 - **MongoDB** names objects **collections** and replaces the SQL designer with a collection dialog.
 
 ## Capability-driven UI

@@ -16,6 +16,16 @@ The connection tree on the left is where everything starts. Connect, group and c
 - Engine-specific fields sit on the General page: Oracle's service name / SID / TNS alias, SQL Server authentication and application name, SQLite's file path and SQLCipher mode, Redis's key limit, and the ODBC driver or connection string.
 - The username starts with the engine's own default (`root`, `postgres`, `sa`) or stays empty where there is no conventional account.
 
+## Limit the databases in the tree
+
+The **Database** page narrows what the connection tree shows without touching the server. Turn on **Use custom database list**, search the server's databases and tick the ones to keep; **Select All** / **Clear** act on the filtered rows, and a manual name box adds a database the account cannot list.
+
+![Choosing the databases shown in the tree](./assets/en/new-connection-database.png)
+
+- An empty list means every database is shown. The choice is stored in the profile, so it survives reconnects.
+- A saved or manual name the server does not return is badged as not found, so a typo or a revoked grant is visible instead of silently dropping the row.
+- Saving only this filter reloads the tree's database list without reconnecting, so open grids and query results stay alive.
+
 ## TLS and tunnels
 
 Both are **switches** on the General page; their pages only appear when switched on.
