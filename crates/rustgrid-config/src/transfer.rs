@@ -1089,12 +1089,30 @@ fn datagrip_connection(
                 rest
             };
             let authority = rest.strip_prefix("//").unwrap_or(rest);
-            let parsed = parse_jdbc_semicolon(authority)?;
-            let mut params = std::mem::take(&mut fields.jdbc_properties);
+            let mut parsed = parse_jdbc_semicolon(authority)?;
+            if let Some(port) = parsed.port {
+                parsed
+                    .params
+                    .entry("portnumber".to_string())
+                    .or_insert_with(|| port.to_string());
+            }
+            let mut params: BTreeMap<_, _> = std::mem::take(&mut fields.jdbc_properties)
+                .into_iter()
+                .map(|(key, value)| (sqlserver_jdbc_property_key(&key).to_owned(), value))
+                .collect();
             params.extend(parsed.params);
 
             host = parsed.host;
-            port = parsed.port;
+            if host.is_empty() {
+                host = params.get("servername").cloned().unwrap_or_default();
+            }
+            port = params
+                .get("portnumber")
+                .map(|value| value.trim().parse::<u16>())
+                .transpose()
+                .map_err(|_| {
+                    TransferError::Parse("Invalid SQL Server JDBC TCP port.".to_string())
+                })?;
             let instance = host
                 .split_once('\\')
                 .map(|(_, instance)| instance)
@@ -1107,15 +1125,7 @@ fn datagrip_connection(
                 })
                 .filter(|instance| !instance.is_empty());
             if let Some(instance) = instance {
-                port = port
-                    .or_else(|| {
-                        params
-                            .get("portnumber")
-                            .or_else(|| params.get("port"))
-                            .and_then(|value| value.parse().ok())
-                    })
-                    .filter(|port| *port != 0);
-                if port.is_none() {
+                if port.is_none_or(|port| port == 0) {
                     return Err(TransferError::Parse(
                         "A SQL Server named instance requires an explicit TCP port in RustGrid. Add the instance's TCP port and import again.".to_string(),
                     ));
@@ -1133,8 +1143,11 @@ fn datagrip_connection(
             settings.tls.mode = jdbc_sqlserver_tls_mode(&params, &fields, scheme)?;
         }
         "oracle" => {
-            let target = rest.split_once('@').map_or(rest, |(_, target)| target);
-            if target.trim_start().starts_with('(') {
+            let target = rest
+                .split_once('@')
+                .map_or(rest, |(_, target)| target)
+                .trim();
+            if target.starts_with('(') {
                 options.insert("oracle.connect_string".to_string(), target.to_string());
                 options.insert(
                     "oracle.connect_type".to_string(),
@@ -1142,19 +1155,20 @@ fn datagrip_connection(
                 );
                 database = None;
             } else if let Some((protocol, address)) = target.split_once(':')
-                && protocol.eq_ignore_ascii_case("tcps")
+                && (protocol.eq_ignore_ascii_case("tcp") || protocol.eq_ignore_ascii_case("tcps"))
             {
-                // The thin driver accepts TCPS Easy Connect strings but does not parse their
+                // The thin driver accepts Easy Connect strings but does not parse their
                 // JDBC query options, which can include wallet and certificate settings.
                 if address.contains('?') {
-                    return Err(TransferError::Parse(
-                        "RustGrid cannot preserve Oracle JDBC TCPS URL parameters.".to_string(),
-                    ));
+                    return Err(TransferError::Parse(format!(
+                        "RustGrid cannot preserve Oracle JDBC {} URL parameters.",
+                        protocol.to_ascii_uppercase()
+                    )));
                 }
                 let address = address.strip_prefix("//").unwrap_or(address);
                 options.insert(
                     "oracle.connect_string".to_string(),
-                    format!("tcps://{address}"),
+                    format!("{}://{address}", protocol.to_ascii_lowercase()),
                 );
                 options.insert(
                     "oracle.connect_type".to_string(),
@@ -1212,7 +1226,7 @@ fn datagrip_connection(
             settings.tls.mode = match driver {
                 "postgresql" => jdbc_postgres_tls_mode(&params)?,
                 "mysql" => jdbc_mysql_tls_mode(&params)?,
-                "mariadb" => jdbc_mariadb_tls_mode(&params)?,
+                "mariadb" => jdbc_mariadb_tls_mode(&params, fields.driver_version)?,
                 "clickhouse"
                     if transport.is_some_and(|value| value.eq_ignore_ascii_case("https"))
                         || truthy_param(params.get("ssl")) =>
@@ -1448,8 +1462,7 @@ fn parse_jdbc_semicolon(rest: &str) -> Result<JdbcAuthority, TransferError> {
     let params = parse_sqlserver_jdbc_properties(props.unwrap_or_default())?;
     let database = path_database
         .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .or_else(|| params.get("databasename").cloned());
+        .map(str::to_string);
     Ok(JdbcAuthority {
         host,
         port,
@@ -1478,10 +1491,19 @@ fn parse_sqlserver_jdbc_properties(
         };
         let key = key.trim();
         if !key.is_empty() {
-            params.insert(key.to_ascii_lowercase(), value);
+            let key = key.to_ascii_lowercase();
+            params.insert(sqlserver_jdbc_property_key(&key).to_owned(), value);
         }
     }
     Ok(params)
+}
+
+fn sqlserver_jdbc_property_key(key: &str) -> &str {
+    match key {
+        "database" => "databasename",
+        "port" => "portnumber",
+        _ => key,
+    }
 }
 
 fn parse_sqlserver_jdbc_property_value(raw: &str) -> Result<(String, &str), TransferError> {
@@ -1630,12 +1652,15 @@ fn jdbc_hyphenated_tls_mode(mode: &str) -> Option<TlsMode> {
     }
 }
 
-fn jdbc_mariadb_tls_mode(params: &BTreeMap<String, String>) -> Result<TlsMode, TransferError> {
+fn jdbc_mariadb_tls_mode(
+    params: &BTreeMap<String, String>,
+    driver_version: Option<(u32, u32)>,
+) -> Result<TlsMode, TransferError> {
     let mode = if let Some(mode) = params.get("sslmode") {
         match mode.trim().to_ascii_lowercase().as_str() {
             "trust" => TlsMode::Required,
             "verify_ca" => TlsMode::VerifyCa,
-            "verify_full" => TlsMode::VerifyIdentity,
+            "verify_full" | "true" | "1" => TlsMode::VerifyIdentity,
             "allow" => {
                 return Err(TransferError::Parse(
                     "RustGrid cannot preserve MariaDB JDBC sslMode=allow.".to_string(),
@@ -1644,16 +1669,22 @@ fn jdbc_mariadb_tls_mode(params: &BTreeMap<String, String>) -> Result<TlsMode, T
             _ => jdbc_hyphenated_tls_mode(mode)
                 .ok_or_else(|| TransferError::Parse("unknown MariaDB JDBC sslMode".to_string()))?,
         }
-    } else if truthy_param(params.get("usessl").or_else(|| params.get("ssl"))) {
-        if truthy_param(params.get("trustservercertificate")) {
+    } else if let Some(use_ssl) = params.get("usessl").or_else(|| params.get("ssl")) {
+        if !truthy_param(Some(use_ssl)) {
+            TlsMode::Disabled
+        } else if truthy_param(params.get("trustservercertificate")) {
             TlsMode::Required
         } else if truthy_param(params.get("disablesslhostnameverification")) {
             TlsMode::VerifyCa
         } else {
             TlsMode::VerifyIdentity
         }
-    } else {
+    } else if driver_version.is_some_and(|(major, _)| major < 4) {
         TlsMode::Disabled
+    } else {
+        // Connector/J 4.0 switched to verified TLS. With no version, use the current default
+        // rather than potentially importing a verified connection as plaintext.
+        TlsMode::VerifyIdentity
     };
     if matches!(mode, TlsMode::VerifyCa | TlsMode::VerifyIdentity)
         && ["serversslcert", "truststore", "trustcertificatekeystoreurl"]
@@ -2399,6 +2430,70 @@ mod tests {
     }
 
     #[test]
+    fn datagrip_preserves_sqlserver_endpoint_and_database_properties() {
+        let properties = r#"<jdbc-additional-properties>
+            <property name="portNumber" value="1443"/>
+            <property name="database" value="development"/>
+        </jdbc-additional-properties>"#;
+        for (url, host, port, database) in [
+            (
+                "db;portNumber=1444;database=reporting",
+                "db",
+                1444,
+                "reporting",
+            ),
+            (
+                "db;port=1445;databaseName=reporting",
+                "db",
+                1445,
+                "reporting",
+            ),
+            ("db:1446", "db", 1446, "development"),
+            ("db:1446;portNumber=1445", "db", 1445, "development"),
+            (";serverName=db", "db", 1443, "development"),
+        ] {
+            let xml = format!(
+                "<data-source><jdbc-url>jdbc:sqlserver://{url}</jdbc-url>{properties}</data-source>"
+            );
+            let parsed = parse(&xml, SourceFormat::DataGrip).unwrap();
+            let connection = &parsed.connections[0];
+            assert_eq!(connection.host, host, "{url}");
+            assert_eq!(connection.port, port, "{url}");
+            assert_eq!(connection.database.as_deref(), Some(database), "{url}");
+        }
+    }
+
+    #[test]
+    fn datagrip_preserves_mariadb_connector_version_tls_defaults() {
+        for (metadata, query, expected) in [
+            (
+                r#"<database-info driver-version="3.5.11"/>"#,
+                "",
+                TlsMode::Disabled,
+            ),
+            (
+                r#"<database-info driver-version="4.0.0"/>"#,
+                "",
+                TlsMode::VerifyIdentity,
+            ),
+            ("", "", TlsMode::VerifyIdentity),
+            (
+                r#"<database-info driver-version="4.0.0"/>"#,
+                "?sslMode=disable",
+                TlsMode::Disabled,
+            ),
+            ("", "?useSSL=false", TlsMode::Disabled),
+            ("", "?sslMode=true", TlsMode::VerifyIdentity),
+        ] {
+            let xml = format!(
+                "<data-source>{metadata}<jdbc-url>jdbc:mariadb://db/app{query}</jdbc-url></data-source>"
+            );
+            let parsed = parse(&xml, SourceFormat::DataGrip).unwrap();
+            assert_eq!(parsed.connections[0].settings.tls.mode, expected, "{xml}");
+        }
+    }
+
+    #[test]
     fn datagrip_reports_mariadb_allow_without_downgrading_verification() {
         let xml =
             "<data-source><jdbc-url>jdbc:mariadb://db/app?sslMode=allow</jdbc-url></data-source>";
@@ -2719,6 +2814,22 @@ mod tests {
         let parsed = parse(xml, SourceFormat::DataGrip).unwrap();
         assert!(parsed.connections.is_empty());
         assert!(parsed.source_errors[0].contains("TCPS URL parameters"));
+    }
+
+    #[test]
+    fn datagrip_preserves_explicit_oracle_tcp_transport() {
+        for target in ["tcp://db:1522/app", "TCP:db:1522/app"] {
+            let xml = format!(
+                "<data-source><jdbc-url>jdbc:oracle:thin:@{target}</jdbc-url></data-source>"
+            );
+            let parsed = parse(&xml, SourceFormat::DataGrip).unwrap();
+            let connection = &parsed.connections[0];
+            assert_eq!(connection.options["oracle.connect_type"], "connect_string");
+            assert_eq!(
+                connection.options["oracle.connect_string"],
+                "tcp://db:1522/app"
+            );
+        }
     }
 
     #[test]
