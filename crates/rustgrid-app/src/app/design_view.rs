@@ -2,6 +2,8 @@ use super::design::*;
 use super::*;
 
 use gpui::HitboxBehavior;
+use gpui_kit::component::Size;
+use gpui_kit::component::tab::{Tab as KitTab, TabBar as KitTabBar, TabVariant};
 use rustgrid_core::{
     ColumnDef, DesignerColumnOption, DesignerFieldColumn, DesignerIndexColumn, DesignerOptionField,
     DesignerTab, TriggerDefinition, is_member_list_type, is_numeric_type,
@@ -448,60 +450,46 @@ impl TableDesignView {
         bar
     }
 
-    fn render_subtabs(&self, cx: &mut Context<'_, Self>) -> Div {
+    /// The designer's sub-tabs, as gpui-kit's pill [`KitTabBar`].
+    ///
+    /// The strip's leading padding plus a pill's own inner padding (`Size::XSmall`, 8px) is
+    /// [`DESIGN_LABEL_INSET`], so the first tab's label (字段) stays on the same x as the grid's
+    /// first column header (列名) and its values below. Change one, check the constant.
+    fn render_subtabs(&self, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
-        // The bar's leading padding is part of `DESIGN_LABEL_INSET`: 8 (here) + a tab's 1px left
-        // border + its `px_4` padding is what puts the first tab's label (字段) on the same line as
-        // the grid's first header (列名) below it. Change one, check the constant.
-        let mut bar = div()
+        let selected = self.designer.tabs.iter().position(|tab| *tab == self.tab);
+        let tabs = self
+            .designer
+            .tabs
+            .iter()
+            .copied()
+            .map(|tab| KitTab::new().label(t!(tab.label_key()).to_string()));
+        div()
             .flex()
             .flex_row()
-            .items_end()
-            .gap_1()
+            .items_center()
             .h(px(26.0))
             .flex_none()
-            .px_2()
+            .pl(px(DESIGN_TAB_STRIP_INSET))
+            .pr_1()
             .bg(rgb(theme.toolbar_bg))
             .border_b_1()
-            .border_color(rgb(theme.border));
-        for tab in self.designer.tabs.iter().copied() {
-            let active = self.tab == tab;
-            bar = bar.child(
-                div()
-                    .id(tab.id())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .px_4()
-                    .h(px(24.0))
-                    .text_size(px(12.0))
-                    .cursor_pointer()
-                    .when(active, move |style| {
-                        style
-                            .bg(rgb(theme.editor_bg))
-                            .border_t_1()
-                            .border_l_1()
-                            .border_r_1()
-                            .border_color(rgb(theme.border))
-                            .text_color(rgb(theme.text))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .mb(px(-1.0))
-                    })
-                    .when(!active, move |style| {
-                        style
-                            .bg(rgb(theme.button_bg))
-                            .border_1()
-                            .border_color(rgb(theme.border))
-                            .text_color(rgb(theme.text_muted))
-                            .hover(move |style| style.text_color(rgb(theme.text)))
-                    })
-                    .on_click(
-                        cx.listener(move |this, _event, _window, cx| this.select_tab(tab, cx)),
-                    )
-                    .child(t!(tab.label_key()).to_string()),
-            );
-        }
-        bar
+            .border_color(rgb(theme.border))
+            .child(
+                KitTabBar::new(("designer-tabs", self.id))
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .with_variant(TabVariant::Pill)
+                    .with_size(Size::XSmall)
+                    .when_some(selected, |bar, index| bar.selected_index(index))
+                    .on_click(cx.listener(|this, index: &usize, _window, cx| {
+                        if let Some(tab) = this.designer.tabs.get(*index).copied() {
+                            this.select_tab(tab, cx);
+                        }
+                    }))
+                    .children(tabs),
+            )
+            .into_any_element()
     }
 
     fn render_body(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
