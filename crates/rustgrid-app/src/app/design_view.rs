@@ -95,15 +95,15 @@ impl TableDesignView {
             .bg(rgb(theme.editor_bg))
             .text_size(px(12.0))
             .text_color(rgb(theme.text))
-            .child(self.render_toolbar(cx))
-            .child(self.render_subtabs(cx));
+            .child(self.render_subtabs(cx))
+            .child(self.render_toolbar(cx));
 
         root = root.child(self.render_body(cx));
 
         // The view's own origin in window space, so a popup's prepaint anchor (also window space)
         // can be converted into view-local coordinates. Only the origin: `on_children_prepainted`
-        // reports the children, and the toolbar is the one sitting in the root's corner — the body
-        // (which knows the bottom edge) records the size.
+        // reports the children, and the sub-tab strip is the one sitting in the root's corner — the
+        // body (which knows the bottom edge) records the size.
         let root_bounds = self.root_bounds.clone();
         root = root.on_children_prepainted(move |bounds, _window, _cx| {
             if let Some(first) = bounds.first() {
@@ -450,11 +450,13 @@ impl TableDesignView {
         bar
     }
 
-    /// The designer's sub-tabs, as gpui-kit's pill [`KitTabBar`].
+    /// The designer's sub-tabs, as gpui-kit's segmented [`KitTabBar`], on the strip above the
+    /// toolbar.
     ///
-    /// The strip's leading padding plus a pill's own inner padding (`Size::XSmall`, 8px) is
-    /// [`DESIGN_LABEL_INSET`], so the first tab's label (字段) stays on the same x as the grid's
-    /// first column header (列名) and its values below. Change one, check the constant.
+    /// The strip's leading padding plus the segmented bar's own padding (2px) and a tab's inner
+    /// padding (`Size::XSmall`, 8px) is [`DESIGN_LABEL_INSET`], so the first tab's label (字段)
+    /// stays on the same x as the grid's first column header (列名) and its values below. Change
+    /// one, check the constant.
     fn render_subtabs(&self, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
         let selected = self.designer.tabs.iter().position(|tab| *tab == self.tab);
@@ -468,18 +470,15 @@ impl TableDesignView {
             .flex()
             .flex_row()
             .items_center()
-            .h(px(26.0))
+            .h(px(30.0))
             .flex_none()
-            .pl(px(DESIGN_TAB_STRIP_INSET))
-            .pr_1()
+            .px(px(DESIGN_TAB_STRIP_INSET))
             .bg(rgb(theme.toolbar_bg))
-            .border_b_1()
-            .border_color(rgb(theme.border))
             .child(
                 KitTabBar::new(("designer-tabs", self.id))
                     .flex_1()
                     .min_w(px(0.0))
-                    .with_variant(TabVariant::Pill)
+                    .with_variant(TabVariant::Segmented)
                     .with_size(Size::XSmall)
                     .when_some(selected, |bar, index| bar.selected_index(index))
                     .on_click(cx.listener(|this, index: &usize, _window, cx| {

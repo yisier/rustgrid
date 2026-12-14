@@ -21,14 +21,14 @@ pub(super) const DESIGN_GUTTER_WIDTH: f32 = 16.0;
 /// The x every designer label starts on: the sub-tab strip's first tab (字段) and the grid's first
 /// column — its header (列名), its values and the in-place editor a cell swaps in.
 ///
-/// The tab reaches it through the strip's leading padding plus a pill tab's own inner padding
-/// (`DESIGN_TAB_STRIP_INSET` + 8, the kit's `Size::XSmall` pill, see `render_subtabs`); the grid
-/// through the row-header gutter plus [`DESIGN_CELL_INSET`]. Both sides derive from this one number
-/// so they cannot drift apart.
+/// The tab reaches it through the strip's leading padding plus the segmented bar's own padding
+/// (2px) and a tab's inner padding (`DESIGN_TAB_STRIP_INSET` + 10, the kit's `Size::XSmall`
+/// segmented tab, see `render_subtabs`); the grid through the row-header gutter plus
+/// [`DESIGN_CELL_INSET`]. Both sides derive from this one number so they cannot drift apart.
 pub(super) const DESIGN_LABEL_INSET: f32 = 25.0;
-/// The padding before the sub-tab strip's first pill: [`DESIGN_LABEL_INSET`] less the 8px inner
-/// padding of the kit's `Size::XSmall` pill, so the first tab's label sits on the grid's label x.
-pub(super) const DESIGN_TAB_STRIP_INSET: f32 = DESIGN_LABEL_INSET - 8.0;
+/// The padding around the sub-tab strip's segmented bar: [`DESIGN_LABEL_INSET`] less the bar's 2px
+/// padding and a tab's 8px inner padding, so the first tab's label sits on the grid's label x.
+pub(super) const DESIGN_TAB_STRIP_INSET: f32 = DESIGN_LABEL_INSET - 10.0;
 /// The left inset of a designer grid's cells *and* their header labels: the room
 /// [`DESIGN_LABEL_INSET`] leaves after the row-header gutter. A column's header, its value and the
 /// in-place editor that replaces the value all start on this inset — one constant, so a cell's
@@ -6331,9 +6331,10 @@ mod tests {
     /// grid's first column — its header (列名), its values and the in-place editor a cell swaps in.
     ///
     /// The elements hereby mirror the two chains that build them, `render_subtabs` (the strip's
-    /// leading padding plus gpui-kit's pill tab, here the real `TabBar`/`Tab` at `Size::XSmall`)
-    /// and the grid's header/value cells (the row-header gutter plus `DESIGN_CELL_INSET`), so a
-    /// change on either side that forgets `DESIGN_LABEL_INSET` fails here.
+    /// leading padding plus gpui-kit's segmented tab, here the real `TabBar`/`Tab` at
+    /// `Size::XSmall`) and the grid's header/value cells (the row-header gutter plus
+    /// `DESIGN_CELL_INSET`), so a change on either side that forgets `DESIGN_LABEL_INSET` fails
+    /// here.
     #[gpui_kit::test]
     fn the_sub_tab_label_and_the_grid_labels_share_one_left_edge(cx: &mut gpui::TestAppContext) {
         use gpui::prelude::*;
@@ -6367,7 +6368,7 @@ mod tests {
                                 // The kit lays a tab's label out first in this content box, so a
                                 // probe child with no label measures where the label starts.
                                 KitTabBar::new("probe-tabs")
-                                    .pill()
+                                    .segmented()
                                     .xsmall()
                                     .selected_index(0)
                                     .child(
