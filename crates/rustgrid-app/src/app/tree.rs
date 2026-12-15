@@ -189,14 +189,15 @@ impl AppView {
         _window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let descriptor = self
-            .registry
-            .get(&form.driver)
-            .map(|driver| driver.descriptor());
+        let driver = self.registry.get(&form.driver);
+        let descriptor = driver.as_ref().map(|driver| driver.descriptor());
         // The driver's spec decides the tabs, the 常规 page's shape, the standard-field renames and
         // where the engine's own option fields go.
         if let Some(descriptor) = descriptor.as_ref() {
             form.apply_spec(&descriptor.connection_form);
+        }
+        if let Some(driver) = driver.as_ref() {
+            form.engine_name = driver.display_name();
         }
         let weak = cx.weak_entity();
         let theme = self.theme;
@@ -297,7 +298,7 @@ impl AppView {
         self.form_initial = Some(form.clone());
         self.form_inputs = Some(inputs);
         self.form = Some(form);
-        self.test_status = TestStatus::Idle;
+        self.cancel_test_attempt();
         self.context_menu = None;
         self.rebuild_form_extra_inputs(cx);
         self.rebuild_form_engine_inputs(cx);

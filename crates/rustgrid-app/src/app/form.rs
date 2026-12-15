@@ -62,7 +62,7 @@ impl AppView {
             self.form_tunnel_errors.clear();
             return false;
         }
-        self.test_status = TestStatus::Idle;
+        self.cancel_test_attempt();
         let general_has_error = !missing.is_empty();
         let tunnel_has_error = !tunnel_missing.is_empty();
         self.form_errors = missing.into_iter().collect();
@@ -94,7 +94,35 @@ impl AppView {
         true
     }
 
+    /// Abort any in-flight 测试连接 / 保存并连接 attempt and return the form to idle.
+    pub(super) fn cancel_test_attempt(&mut self) {
+        if let Some(handle) = self.test_abort.take() {
+            handle.abort();
+        }
+        self.test_generation = self.test_generation.wrapping_add(1);
+        self.test_status = TestStatus::Idle;
+    }
+
+    /// Mark the start of a new connect attempt and return the token its completion must match.
+    fn begin_test_attempt(&mut self) -> u64 {
+        if let Some(handle) = self.test_abort.take() {
+            handle.abort();
+        }
+        self.test_generation = self.test_generation.wrapping_add(1);
+        self.test_status = TestStatus::Testing;
+        self.test_generation
+    }
+
+    /// The footer's 停止 button: stop waiting for a hanging connection attempt.
+    pub(super) fn stop_test(&mut self, cx: &mut Context<'_, Self>) {
+        self.cancel_test_attempt();
+        cx.notify();
+    }
+
     pub(super) fn save_form(&mut self, cx: &mut Context<'_, Self>) {
+        if matches!(self.test_status, TestStatus::Testing) {
+            return;
+        }
         if self.validate_form(cx) {
             return;
         }
@@ -181,55 +209,67 @@ impl AppView {
             return;
         };
 
-        self.test_status = TestStatus::Testing;
+        let generation = self.begin_test_attempt();
         cx.notify();
 
+        let config = ConnectionConfig {
+            driver: profile.driver.clone(),
+            host: profile.host.clone(),
+            port: profile.port,
+            username: profile.username.clone(),
+            password: password.clone(),
+            database: profile.database.clone(),
+            options: profile.options.clone(),
+            settings: profile.settings.clone(),
+        };
         let runtime = self.runtime.clone();
+        let join = runtime.spawn(async move { driver.connect(&config).await });
+        self.test_abort = Some(join.abort_handle());
         cx.spawn(async move |this, cx| {
-            let config = ConnectionConfig {
-                driver: profile.driver.clone(),
-                host: profile.host.clone(),
-                port: profile.port,
-                username: profile.username.clone(),
-                password: password.clone(),
-                database: profile.database.clone(),
-                options: profile.options.clone(),
-                settings: profile.settings.clone(),
-            };
-
-            let result = match runtime
-                .spawn(async move { driver.connect(&config).await })
-                .await
-            {
+            let result = match join.await {
                 Ok(inner) => inner,
+                Err(error) if error.is_cancelled() => return,
                 Err(error) => Err(Error::other(error)),
             };
 
-            let _ = this.update(cx, |view, cx| match result {
-                Ok(connection) => {
-                    let profile_id = profile.id.clone();
-                    view.connections.push(ConnectionNode {
-                        profile,
-                        password,
-                        password_saved,
-                        status: ConnectionStatus::Connected(Arc::from(connection)),
-                        databases: Loadable::Idle,
-                        expanded: true,
-                    });
-                    let index = view.connections.len() - 1;
-
-                    let target_group = view.pending_group.take();
-                    view.add_connection_to_tree(profile_id, target_group);
-
-                    view.persist_profiles(cx);
-                    view.persist_secrets(cx);
-                    view.persist_settings();
-
-                    view.close_connection_window(cx);
-                    view.load_databases(index, cx);
+            let _ = this.update(cx, |view, cx| {
+                if view.test_generation != generation {
+                    if let Ok(connection) = result {
+                        let runtime = view.runtime.clone();
+                        runtime.spawn(async move {
+                            let _ = connection.close().await;
+                        });
+                    }
+                    return;
                 }
-                Err(error) => {
-                    view.test_status = TestStatus::Failed(super::widgets::error_text(&error));
+                view.test_abort = None;
+                match result {
+                    Ok(connection) => {
+                        let profile_id = profile.id.clone();
+                        view.connections.push(ConnectionNode {
+                            profile,
+                            password,
+                            password_saved,
+                            status: ConnectionStatus::Connected(Arc::from(connection)),
+                            databases: Loadable::Idle,
+                            expanded: true,
+                        });
+                        let index = view.connections.len() - 1;
+
+                        let target_group = view.pending_group.take();
+                        view.add_connection_to_tree(profile_id, target_group);
+
+                        view.persist_profiles(cx);
+                        view.persist_secrets(cx);
+                        view.persist_settings();
+
+                        view.close_connection_window(cx);
+                        view.load_databases(index, cx);
+                    }
+                    Err(error) => {
+                        view.test_status = TestStatus::Failed(super::widgets::error_text(&error));
+                        cx.notify();
+                    }
                 }
             });
         })
@@ -237,6 +277,9 @@ impl AppView {
     }
 
     pub(super) fn test_form(&mut self, cx: &mut Context<'_, Self>) {
+        if matches!(self.test_status, TestStatus::Testing) {
+            return;
+        }
         if self.validate_form(cx) {
             return;
         }
@@ -257,37 +300,40 @@ impl AppView {
             return;
         };
 
-        self.test_status = TestStatus::Testing;
+        let generation = self.begin_test_attempt();
         self.db_sql_anchor = 0;
         self.db_sql_cursor = 0;
         cx.notify();
 
+        let config = ConnectionConfig {
+            driver: profile.driver.clone(),
+            host: profile.host.clone(),
+            port: profile.port,
+            username: profile.username.clone(),
+            password,
+            database: profile.database.clone(),
+            options: profile.options.clone(),
+            settings: profile.settings.clone(),
+        };
         let runtime = self.runtime.clone();
+        let join = runtime.spawn(async move { driver.connect(&config).await });
+        self.test_abort = Some(join.abort_handle());
         cx.spawn(async move |this, cx| {
-            let config = ConnectionConfig {
-                driver: profile.driver.clone(),
-                host: profile.host.clone(),
-                port: profile.port,
-                username: profile.username.clone(),
-                password,
-                database: profile.database.clone(),
-                options: profile.options.clone(),
-                settings: profile.settings.clone(),
-            };
-
-            let status = match runtime
-                .spawn(async move { driver.connect(&config).await })
-                .await
-            {
+            let status = match join.await {
                 Ok(Ok(connection)) => {
                     let _ = runtime.spawn(async move { connection.close().await }).await;
                     TestStatus::Success
                 }
                 Ok(Err(error)) => TestStatus::Failed(super::widgets::error_text(&error)),
+                Err(error) if error.is_cancelled() => return,
                 Err(error) => TestStatus::Failed(super::widgets::error_text(&Error::other(error))),
             };
 
             let _ = this.update(cx, |view, cx| {
+                if view.test_generation != generation {
+                    return;
+                }
+                view.test_abort = None;
                 view.test_status = status;
                 cx.notify();
             });

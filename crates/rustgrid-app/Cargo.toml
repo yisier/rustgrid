@@ -37,6 +37,7 @@ sqlparser.workspace = true
 sqlformat.workspace = true
 chrono.workspace = true
 jiff.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 dtparse.workspace = true
 encoding_rs.workspace = true
 base64.workspace = true

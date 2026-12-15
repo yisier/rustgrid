@@ -2704,6 +2704,12 @@ pub struct AppView {
     form: Option<ConnectionForm>,
     editing: Option<usize>,
     test_status: TestStatus,
+    /// Abort handle of the tokio task running the current 测试连接 / 保存并连接 attempt, so the
+    /// footer's 停止 button can cancel a hanging connect immediately.
+    test_abort: Option<tokio::task::AbortHandle>,
+    /// Bumped whenever a connect attempt starts, stops or the form resets. A completion from an
+    /// older attempt is ignored instead of overwriting the current status or adding a connection.
+    test_generation: u64,
     context_menu: Option<ContextMenu>,
     /// The target the cached `context_menu_view` was built for, so opening another target rebuilds
     /// it even if the old entity was not dismissed yet.
@@ -3760,6 +3766,8 @@ impl AppView {
             form: None,
             editing: None,
             test_status: TestStatus::Idle,
+            test_abort: None,
+            test_generation: 0,
             context_menu: None,
             context_menu_key: None,
             context_menu_view: None,

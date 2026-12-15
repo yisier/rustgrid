@@ -208,7 +208,7 @@ impl AppView {
         self.form_engine_select_open = None;
         self.form_db_picker.clear();
         self.editing = None;
-        self.test_status = TestStatus::Idle;
+        self.cancel_test_attempt();
     }
 
     /// Close the connection window (from a footer button or a successful save) and drop its state.
@@ -532,8 +532,8 @@ impl AppView {
                 page = page
                     .child(form_field(
                         label(ConnectionStandardField::Name, "form.alias"),
-                        true,
-                        error_hint(FormField::Name),
+                        false,
+                        None,
                         input(FormField::Name),
                         theme,
                     ))
@@ -560,8 +560,8 @@ impl AppView {
                 page = page
                     .child(form_field(
                         label(ConnectionStandardField::Name, "form.alias"),
-                        true,
-                        error_hint(FormField::Name),
+                        false,
+                        None,
                         input(FormField::Name),
                         theme,
                     ))
@@ -664,8 +664,8 @@ impl AppView {
                 page = page
                     .child(form_field(
                         label(ConnectionStandardField::Name, "form.alias"),
-                        true,
-                        error_hint(FormField::Name),
+                        false,
+                        None,
                         input(FormField::Name),
                         theme,
                     ))
@@ -2761,17 +2761,24 @@ impl AppView {
                     .items_center()
                     .gap_3()
                     .child(status)
-                    .child(outline_icon_button(
-                        "form-test",
-                        "icons/activity.svg",
-                        t!("form.test_connection").to_string(),
-                        theme,
-                        cx.listener(|this, _event, _window, cx| {
-                            if !matches!(this.test_status, TestStatus::Testing) {
-                                this.test_form(cx);
-                            }
-                        }),
-                    ))
+                    .when(busy, |row| {
+                        row.child(outline_icon_button(
+                            "form-test-stop",
+                            "icons/stop.svg",
+                            t!("form.stop_test").to_string(),
+                            theme,
+                            cx.listener(|this, _event, _window, cx| this.stop_test(cx)),
+                        ))
+                    })
+                    .when(!busy, |row| {
+                        row.child(outline_icon_button(
+                            "form-test",
+                            "icons/activity.svg",
+                            t!("form.test_connection").to_string(),
+                            theme,
+                            cx.listener(|this, _event, _window, cx| this.test_form(cx)),
+                        ))
+                    })
                     .child(primary_icon_button(
                         "form-save",
                         "icons/play.svg",
@@ -2796,7 +2803,7 @@ impl AppView {
             return;
         };
         self.form = Some(initial);
-        self.test_status = TestStatus::Idle;
+        self.cancel_test_attempt();
         self.form_errors.clear();
         self.form_tunnel_errors.clear();
         self.form_select_open = false;

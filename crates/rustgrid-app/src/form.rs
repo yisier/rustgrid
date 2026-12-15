@@ -46,6 +46,9 @@ pub struct ConnectionForm {
     /// path instead of host/port/username/password. Derived from the driver's home page.
     pub file_based: bool,
     pub name: String,
+    /// The engine's display name (PostgreSQL, MySQL, ...), used as the base of a generated
+    /// connection name when the alias field is left blank.
+    pub engine_name: String,
     pub host: String,
     pub port: String,
     pub username: String,
@@ -91,6 +94,7 @@ impl Default for ConnectionForm {
             driver: DriverId::new("mysql"),
             file_based: false,
             name: String::new(),
+            engine_name: String::new(),
             host: "127.0.0.1".to_string(),
             port: "3306".to_string(),
             username: "root".to_string(),
@@ -161,6 +165,7 @@ impl ConnectionForm {
             driver: profile.driver.clone(),
             file_based: false,
             name: profile.name.clone(),
+            engine_name: String::new(),
             host: profile.host.clone(),
             port: profile.port.to_string(),
             username: profile.username.clone(),
@@ -351,9 +356,6 @@ impl ConnectionForm {
         self.extra.insert(key.to_string(), value);
     }
 
-    /// The required general-page fields that are currently empty. A network engine needs alias,
-    /// host, port and username; a file-based engine (SQLite) needs the alias and its file path.
-    /// Password and default database stay optional.
     /// Whether a standard field is required by this engine. Fields the driver lists in
     /// [`ConnectionFormSpec::optional_fields`](rustgrid_core::ConnectionFormSpec::optional_fields)
     /// are optional even when another engine requires them (Redis user names).
@@ -361,21 +363,22 @@ impl ConnectionForm {
         !self.optional_fields.contains(&field)
     }
 
+    /// The required general-page fields that are currently empty. A network engine needs host,
+    /// port and username; a file-based engine (SQLite) needs its file path. The connection alias,
+    /// password and default database stay optional.
     pub fn missing_required(&self) -> Vec<FormField> {
-        self.missing_fields(true)
+        self.missing_fields()
     }
 
-    /// Required connection fields excluding the display alias (`Name`), used when loading
-    /// server metadata (such as databases) before the user names the connection.
+    /// Required connection fields, used when loading server metadata (such as databases)
+    /// before the connection is saved. The alias is generated on save when left blank, so it is
+    /// never required here either.
     pub fn missing_for_connect(&self) -> Vec<FormField> {
-        self.missing_fields(false)
+        self.missing_fields()
     }
 
-    fn missing_fields(&self, require_name: bool) -> Vec<FormField> {
+    fn missing_fields(&self) -> Vec<FormField> {
         let mut missing = Vec::new();
-        if require_name && self.name.trim().is_empty() {
-            missing.push(FormField::Name);
-        }
         if self.file_based {
             if self.database.trim().is_empty() {
                 missing.push(FormField::Database);
@@ -461,6 +464,23 @@ impl ConnectionForm {
         self.settings.visible_databases.retain(|db| db != name);
     }
 
+    /// The fallback connection name when the alias field is blank: `<engine>-<4 random hex>`,
+    /// e.g. `PostgreSQL-3f9a`.
+    pub fn generated_name(&self) -> String {
+        let engine = if self.engine_name.trim().is_empty() {
+            self.driver.0.trim()
+        } else {
+            self.engine_name.trim()
+        };
+        let base = if engine.is_empty() {
+            "connection"
+        } else {
+            engine
+        };
+        let uuid = uuid::Uuid::new_v4().simple().to_string();
+        format!("{base}-{}", &uuid[..4])
+    }
+
     pub fn to_profile(&self) -> ConnectionProfile {
         let name = self.name.trim();
         let database = self.database.trim();
@@ -525,12 +545,7 @@ impl ConnectionForm {
         ConnectionProfile {
             id: format!("conn-{}", now_nanos()),
             name: if name.is_empty() {
-                let fallback = self.host.trim();
-                if fallback.is_empty() {
-                    self.database.trim().to_string()
-                } else {
-                    fallback.to_string()
-                }
+                self.generated_name()
             } else {
                 name.to_string()
             },
@@ -973,10 +988,23 @@ mod tests {
     }
 
     #[test]
-    fn missing_for_connect_allows_blank_alias() {
+    fn blank_alias_is_optional_and_generated() {
         let mut form = ConnectionForm::default();
-        assert_eq!(form.missing_required(), vec![FormField::Name]);
+        form.engine_name = "PostgreSQL".to_string();
+        assert!(form.missing_required().is_empty());
         assert!(form.missing_for_connect().is_empty());
+
+        let profile = form.to_profile();
+        let suffix = profile
+            .name
+            .strip_prefix("PostgreSQL-")
+            .expect("generated alias starts with the engine name");
+        assert_eq!(suffix.len(), 4);
+        assert!(
+            suffix
+                .chars()
+                .all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase())
+        );
 
         form.host.clear();
         assert_eq!(form.missing_for_connect(), vec![FormField::Host]);
