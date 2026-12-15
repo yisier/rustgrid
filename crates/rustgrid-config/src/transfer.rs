@@ -1789,7 +1789,11 @@ fn truthy_param(value: Option<&String>) -> bool {
     )
 }
 
-/// Expand known DataGrip path macros using the import's filesystem context.
+/// Expand known DataGrip path macros using the import's filesystem context. Any `$NAME$` token
+/// still left afterward — an IntelliJ macro this importer does not know (`$MODULE_DIR$`,
+/// `$APPLICATION_HOME_DIR$`, ...), or `$USER_HOME$` when the home directory could not be
+/// resolved — fails the import instead of silently keeping the literal macro text as a bogus
+/// path that only breaks later, at connect time.
 fn expand_datagrip_macros(
     value: &str,
     project_dir: Option<&Path>,
@@ -1801,10 +1805,36 @@ fn expand_datagrip_macros(
         })?;
         expanded = expanded.replace("$ProjectFileDir$", project_dir);
     }
-    if let Some(dirs) = directories::BaseDirs::new() {
-        expanded = expanded.replace("$USER_HOME$", &dirs.home_dir().display().to_string());
+    if expanded.contains("$USER_HOME$") {
+        let home = directories::BaseDirs::new()
+            .map(|dirs| dirs.home_dir().display().to_string())
+            .ok_or_else(|| {
+                TransferError::Parse("Could not resolve the $USER_HOME$ path macro.".to_string())
+            })?;
+        expanded = expanded.replace("$USER_HOME$", &home);
+    }
+    if let Some(unknown) = unresolved_macro(&expanded) {
+        return Err(TransferError::Parse(format!(
+            "Could not resolve the {unknown} path macro."
+        )));
     }
     Ok(expanded)
+}
+
+/// Finds a `$NAME$` token still left in a DataGrip path after the known macros were expanded.
+/// A macro name is a short identifier, so this only flags a `$...$` span that looks like one —
+/// a literal `$` elsewhere in the value (a password, an escaped character) does not match.
+fn unresolved_macro(value: &str) -> Option<&str> {
+    let start = value.find('$')?;
+    let rest = &value[start + 1..];
+    let end = rest.find('$')?;
+    let name = &rest[..end];
+    let looks_like_macro = !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_');
+    looks_like_macro.then(|| &value[start..start + end + 2])
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2830,6 +2860,15 @@ mod tests {
                 "tcp://db:1522/app"
             );
         }
+    }
+
+    #[test]
+    fn datagrip_rejects_an_unknown_path_macro() {
+        let xml =
+            "<data-source><jdbc-url>jdbc:sqlite:$MODULE_DIR$/data/app.db</jdbc-url></data-source>";
+        let parsed = parse(xml, SourceFormat::DataGrip).unwrap();
+        assert!(parsed.connections.is_empty());
+        assert!(parsed.source_errors[0].contains("$MODULE_DIR$"));
     }
 
     #[test]
