@@ -1570,6 +1570,18 @@ make more engines cheap later — do not build those features early.
   A **real** DBProxy lab (`tools/udal-lab/`, built from `gitee.com/teledb/teledb-dbproxy`) and the
   ignored `crates/rustgrid-mysql/tests/live_udal.rs` cover the proactive path against the actual
   server; the open-source DBProxy forbids every `CREATE`/`DROP` (`UDAL - CREATE command denied`).
+- **A MySQL-compatible server or account may have no usable `INFORMATION_SCHEMA`** (OceanBase/MyCat
+  style middlewares, some restricted cloud accounts). Such a server answers the catalog query with
+  `1049 Unknown database 'information_schema'` (or `1044`/`1109` naming it), and every table/view
+  list then failed (issue #91). `MysqlConnection` keeps a `catalog_via_show` flag, set by the first
+  such error, and reads the catalog with the classic `SHOW FULL TABLES` / `SHOW FULL COLUMNS` /
+  `SHOW TABLE STATUS` / `SHOW … STATUS` / `SHOW CREATE DATABASE` statements instead — the same
+  statements Navicat uses. It is independent of `text_protocol` (such a server still prepares user
+  tables), and `crates/rustgrid-mysql/tests/mysql_compatibility.rs` has a fixture for it. The
+  routine/view designers keep `SHOW CREATE`, and their optional `information_schema` metadata
+  lookups no longer fail the whole editor. `tools/information-schema-proxy/proxy.js` forwards a
+  real MySQL but answers every `information_schema` statement with `1049`, so the UI can be
+  exercised against it.
 - Grid writes identify a row by its primary key, falling back to **every column** when the table
   has no primary key (`GridState` column `primary_key` flags). Key values are
   `Option<String>` (`CellValue::as_edit_value`): `None` is SQL `NULL` and must render `IS NULL`,

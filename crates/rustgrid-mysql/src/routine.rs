@@ -42,6 +42,30 @@ pub(crate) async fn list_routine_infos(
     Ok(rows.iter().map(read_routine_info).collect())
 }
 
+/// Every routine of a database through the `SHOW FUNCTION STATUS` / `SHOW PROCEDURE STATUS`
+/// commands, for a server (or account) without a usable `INFORMATION_SCHEMA` (issue #91). Those
+/// commands carry the name, kind, definer, comment and timestamps; the data type, determinism and
+/// data access are not reported and stay empty.
+pub(crate) async fn list_routine_infos_via_show(
+    pool: &MySqlPool,
+    database: &str,
+) -> Result<Vec<RoutineInfo>> {
+    let mut routines = Vec::new();
+    for kind in [RoutineKind::Function, RoutineKind::Procedure] {
+        let sql = text_statement(
+            &format!("SHOW {} STATUS WHERE Db = ?", kind.sql_name()),
+            &[BoundValue::Text(database)],
+        );
+        let rows = sqlx::raw_sql(AssertSqlSafe(sql))
+            .fetch_all(pool)
+            .await
+            .map_err(map_query_error)?;
+        routines.extend(rows.iter().map(|row| read_show_routine_info(row, kind)));
+    }
+    routines.sort_by_key(|routine| routine.name.to_lowercase());
+    Ok(routines)
+}
+
 /// One routine's metadata.
 async fn routine_info(
     pool: &MySqlPool,
@@ -102,8 +126,12 @@ pub(crate) async fn routine_details(
 
     let definition =
         column_text(&row, &["Create Function", "Create Procedure", "Create"]).unwrap_or_default();
+    // The metadata lookup is optional: a server that hides `INFORMATION_SCHEMA` still answers
+    // `SHOW CREATE`, and the definition is what the designer edits (issue #91).
     let info = routine_info(pool, database, kind, name, text)
-        .await?
+        .await
+        .ok()
+        .flatten()
         .unwrap_or_else(|| RoutineInfo {
             name: name.to_string(),
             kind,
@@ -202,6 +230,21 @@ fn read_routine_info(row: &MySqlRow) -> RoutineInfo {
         security_type: column_text(row, &["security_type"]).unwrap_or_default(),
         created: column_text(row, &["created"]),
         modified: column_text(row, &["last_altered", "modified"]),
+    }
+}
+
+/// One `SHOW FUNCTION STATUS` / `SHOW PROCEDURE STATUS` row. The server's column names are
+/// `Name`, `Type`, `Definer`, `Modified`, `Created`, `Security_type` and `Comment`.
+fn read_show_routine_info(row: &MySqlRow, kind: RoutineKind) -> RoutineInfo {
+    RoutineInfo {
+        name: column_text(row, &["Name"]).unwrap_or_default(),
+        kind,
+        comment: column_text(row, &["Comment"]).unwrap_or_default(),
+        definer: column_text(row, &["Definer"]).unwrap_or_default(),
+        security_type: column_text(row, &["Security_type"]).unwrap_or_default(),
+        created: column_text(row, &["Created"]),
+        modified: column_text(row, &["Modified"]),
+        ..RoutineInfo::default()
     }
 }
 

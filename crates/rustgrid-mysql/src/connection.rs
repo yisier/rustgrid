@@ -46,6 +46,13 @@ pub struct MysqlConnection {
     /// `information_schema` query. Once seen, every database-scoped statement selects its
     /// database on the session first (`USE`).
     needs_database: Arc<AtomicBool>,
+    /// `true` once a catalog query was rejected because the server (or the account) has no usable
+    /// `INFORMATION_SCHEMA`: MySQL-compatible middlewares such as OceanBase/MyCat and a few
+    /// restricted cloud accounts answer `1049 Unknown database 'information_schema'` (issue #91).
+    /// Every catalog read then uses the classic `SHOW` statements, exactly as Navicat browses the
+    /// same server. It is independent of [`Self::text_protocol`]: such a server still accepts
+    /// prepared statements for user tables.
+    catalog_via_show: AtomicBool,
     /// The tunnel forwarding this connection, kept alive for as long as the connection is.
     _tunnel: Option<rustgrid_tunnel::Tunnel>,
 }
@@ -65,6 +72,7 @@ impl MysqlConnection {
             referential_constraints: AtomicBool::new(true),
             text_protocol,
             needs_database,
+            catalog_via_show: AtomicBool::new(false),
             _tunnel: tunnel,
         }
     }
@@ -95,6 +103,27 @@ impl MysqlConnection {
 
     fn mark_needs_database(&self) {
         self.needs_database.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether this session already met a server that cannot read `INFORMATION_SCHEMA` for the
+    /// logged-in account: every catalog read then uses `SHOW` (issue #91).
+    fn catalog_via_show(&self) -> bool {
+        self.catalog_via_show.load(Ordering::Relaxed)
+    }
+
+    fn mark_catalog_via_show(&self) {
+        self.catalog_via_show.store(true, Ordering::Relaxed);
+    }
+
+    /// Remember a rejected `information_schema` catalog query and report whether the caller should
+    /// retry it with a `SHOW` statement.
+    fn note_information_schema_error(&self, error: &sqlx::Error) -> bool {
+        if is_information_schema_error(error) {
+            self.mark_catalog_via_show();
+            true
+        } else {
+            false
+        }
     }
 
     /// Acquire one pooled connection for an operation on `database`, selecting the database first
@@ -750,6 +779,15 @@ impl MysqlConnection {
             });
         }
 
+        self.database_options_via_show(connection, name).await
+    }
+
+    /// The settings through `SHOW CREATE DATABASE`, the only catalog-free source for them.
+    async fn database_options_via_show(
+        &self,
+        connection: &mut MySqlConnection,
+        name: &str,
+    ) -> Result<DatabaseOptions> {
         let sql = format!("SHOW CREATE DATABASE {}", quote_identifier(name));
         let rows = self.text_rows(connection, name, sql).await?;
         let Some(row) = rows.first() else {
@@ -757,6 +795,71 @@ impl MysqlConnection {
         };
         let ddl = column_text(row, &["Create Database", "Create database"]).unwrap_or_default();
         Ok(database_options_from_ddl(&ddl))
+    }
+
+    /// The session count through `SHOW PROCESSLIST`, which a server without a usable
+    /// `INFORMATION_SCHEMA` still answers.
+    async fn session_count_via_show(&self, connection: &mut MySqlConnection) -> Result<u64> {
+        let rows = sqlx::raw_sql("SHOW PROCESSLIST")
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(map_query_error)?;
+        Ok(rows.len() as u64)
+    }
+
+    /// The character-set names through `SHOW CHARACTER SET` (no `INFORMATION_SCHEMA` needed).
+    async fn character_sets_via_show(&self) -> Result<Vec<String>> {
+        let rows = sqlx::raw_sql("SHOW CHARACTER SET")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_query_error)?;
+        let mut names: Vec<String> = rows
+            .iter()
+            .filter_map(|row| row.try_get::<String, _>(0).ok())
+            .collect();
+        names.sort_by_key(|name| name.to_lowercase());
+        Ok(names)
+    }
+
+    /// The collation names through `SHOW COLLATION` (no `INFORMATION_SCHEMA` needed).
+    async fn collations_via_show(&self) -> Result<Vec<String>> {
+        let rows = sqlx::raw_sql("SHOW COLLATION")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_query_error)?;
+        let mut names: Vec<String> = rows
+            .iter()
+            .filter_map(|row| row.try_get::<String, _>(0).ok())
+            .collect();
+        names.sort_by_key(|name| name.to_lowercase());
+        Ok(names)
+    }
+
+    /// Routine names through the `SHOW ... STATUS` commands, which proxies and servers without a
+    /// usable `INFORMATION_SCHEMA` still answer (Navicat's identifier cache uses them too).
+    async fn routine_names_via_show(&self, database: &str) -> Result<Vec<String>> {
+        let mut names = self
+            .show_status_names(
+                &format!(
+                    "SHOW FUNCTION STATUS WHERE Db = {}",
+                    quote_literal(database)
+                ),
+                database,
+            )
+            .await?;
+        names.extend(
+            self.show_status_names(
+                &format!(
+                    "SHOW PROCEDURE STATUS WHERE Db = {}",
+                    quote_literal(database)
+                ),
+                database,
+            )
+            .await?,
+        );
+        names.sort_by_key(|name| name.to_lowercase());
+        names.dedup();
+        Ok(names)
     }
 }
 
@@ -823,7 +926,7 @@ impl Connection for MysqlConnection {
 
     async fn list_tables(&self, database: &str) -> Result<Vec<TableInfo>> {
         let mut connection = self.database_connection(database).await?;
-        if self.text_protocol() {
+        if self.text_protocol() || self.catalog_via_show() {
             return self.list_tables_via_show(&mut connection, database).await;
         }
 
@@ -843,6 +946,9 @@ impl Connection for MysqlConnection {
             .await;
         let rows = match rows {
             Ok(rows) => rows,
+            Err(error) if self.note_information_schema_error(&error) => {
+                return self.list_tables_via_show(&mut connection, database).await;
+            }
             Err(error) if is_prepare_fallback_error(&error) => {
                 self.mark_text_protocol_for(&error);
                 connection
@@ -875,7 +981,7 @@ impl Connection for MysqlConnection {
 
     async fn columns(&self, database: &str, table: &str) -> Result<Vec<ColumnInfo>> {
         let mut connection = self.database_connection(database).await?;
-        if self.text_protocol() {
+        if self.text_protocol() || self.catalog_via_show() {
             return self
                 .columns_via_show(&mut connection, database, table)
                 .await;
@@ -900,6 +1006,11 @@ impl Connection for MysqlConnection {
             .await;
         let rows = match rows {
             Ok(rows) => rows,
+            Err(error) if self.note_information_schema_error(&error) => {
+                return self
+                    .columns_via_show(&mut connection, database, table)
+                    .await;
+            }
             Err(error) if is_prepare_fallback_error(&error) => {
                 self.mark_text_protocol_for(&error);
                 connection
@@ -1412,6 +1523,9 @@ impl Connection for MysqlConnection {
         if self.needs_database() {
             return self.database_options_via_text(&mut connection, name).await;
         }
+        if self.catalog_via_show() {
+            return self.database_options_via_show(&mut connection, name).await;
+        }
         let row = if self.text_protocol() {
             let sql = text_statement(
                 "SELECT default_character_set_name, default_collation_name \
@@ -1419,7 +1533,14 @@ impl Connection for MysqlConnection {
                  WHERE schema_name = ?",
                 &[BoundValue::Text(name)],
             );
-            self.text_rows(&mut connection, name, sql).await?
+            match self.text_rows(&mut connection, name, sql).await {
+                Ok(rows) => rows,
+                Err(error) if is_information_schema_text_error(&error) => {
+                    self.mark_catalog_via_show();
+                    return self.database_options_via_show(&mut connection, name).await;
+                }
+                Err(error) => return Err(error),
+            }
         } else {
             match self
                 .prepared_rows(
@@ -1434,6 +1555,9 @@ impl Connection for MysqlConnection {
                 .await
             {
                 Ok(rows) => rows,
+                Err(error) if self.note_information_schema_error(&error) => {
+                    return self.database_options_via_show(&mut connection, name).await;
+                }
                 Err(error) if is_prepare_fallback_error(&error) => {
                     self.mark_text_protocol_for(&error);
                     return self.database_options_via_text(&mut connection, name).await;
@@ -1465,12 +1589,24 @@ impl Connection for MysqlConnection {
 
     async fn session_count(&self) -> Result<u64> {
         let mut connection = self.pool.acquire().await.map_err(map_query_error)?;
-        self.scalar_u64(
-            &mut connection,
-            "SELECT COUNT(*) FROM information_schema.PROCESSLIST".to_string(),
-            &[],
-        )
-        .await
+        if self.catalog_via_show() {
+            return self.session_count_via_show(&mut connection).await;
+        }
+        let count = self
+            .scalar_u64(
+                &mut connection,
+                "SELECT COUNT(*) FROM information_schema.PROCESSLIST".to_string(),
+                &[],
+            )
+            .await;
+        match count {
+            Ok(count) => Ok(count),
+            Err(error) if is_information_schema_text_error(&error) => {
+                self.mark_catalog_via_show();
+                self.session_count_via_show(&mut connection).await
+            }
+            Err(error) => Err(error),
+        }
     }
 
     async fn table_status(&self, database: &str, table: &str) -> Result<TableStatus> {
@@ -1492,7 +1628,7 @@ impl Connection for MysqlConnection {
 
     async fn table_statuses(&self, database: &str) -> Result<Vec<(String, TableStatus)>> {
         let mut connection = self.database_connection(database).await?;
-        let mut statuses = if self.text_protocol() {
+        let mut statuses = if self.text_protocol() || self.catalog_via_show() {
             self.table_statuses_via_show(&mut connection, database)
                 .await?
         } else {
@@ -1501,6 +1637,10 @@ impl Connection for MysqlConnection {
                 .await
             {
                 Ok(statuses) => statuses,
+                Err(error) if self.note_information_schema_error(&error) => {
+                    self.table_statuses_via_show(&mut connection, database)
+                        .await?
+                }
                 Err(error) if is_prepare_fallback_error(&error) => {
                     self.mark_text_protocol_for(&error);
                     connection
@@ -1567,6 +1707,9 @@ impl Connection for MysqlConnection {
     }
 
     async fn character_sets(&self) -> Result<Vec<String>> {
+        if self.catalog_via_show() {
+            return self.character_sets_via_show().await;
+        }
         // No parameters: use the text protocol. `sqlx::query` intends to prepare even when
         // nothing is bound, and OceanBase 3.x refuses server-side prepares by default
         // (issue #62).
@@ -1576,7 +1719,16 @@ impl Connection for MysqlConnection {
         )
         .fetch_all(&self.pool)
         .await
-        .map_err(map_query_error)?;
+        .map_err(map_query_error);
+
+        let rows = match rows {
+            Ok(rows) => rows,
+            Err(error) if is_information_schema_text_error(&error) => {
+                self.mark_catalog_via_show();
+                return self.character_sets_via_show().await;
+            }
+            Err(error) => return Err(error),
+        };
 
         rows.iter()
             .map(|row| row.try_get(0).map_err(map_query_error))
@@ -1584,6 +1736,9 @@ impl Connection for MysqlConnection {
     }
 
     async fn collations(&self) -> Result<Vec<String>> {
+        if self.catalog_via_show() {
+            return self.collations_via_show().await;
+        }
         // No parameters: use the text protocol, like `character_sets` (issue #62).
         let rows = sqlx::raw_sql(
             "SELECT collation_name FROM information_schema.collations \
@@ -1591,7 +1746,16 @@ impl Connection for MysqlConnection {
         )
         .fetch_all(&self.pool)
         .await
-        .map_err(map_query_error)?;
+        .map_err(map_query_error);
+
+        let rows = match rows {
+            Ok(rows) => rows,
+            Err(error) if is_information_schema_text_error(&error) => {
+                self.mark_catalog_via_show();
+                return self.collations_via_show().await;
+            }
+            Err(error) => return Err(error),
+        };
 
         rows.iter()
             .map(|row| row.try_get(0).map_err(map_query_error))
@@ -1633,42 +1797,28 @@ impl Connection for MysqlConnection {
     }
 
     async fn list_routines(&self, database: &str) -> Result<Vec<String>> {
-        if self.needs_database() {
-            // Navicat's identifier cache uses the status commands for routines on a proxy; the
-            // `information_schema` path can be rewritten to `<database>.routines` (3013).
-            let mut names = self
-                .show_status_names(
-                    &format!(
-                        "SHOW FUNCTION STATUS WHERE Db = {}",
-                        quote_literal(database)
-                    ),
-                    database,
-                )
-                .await?;
-            names.extend(
-                self.show_status_names(
-                    &format!(
-                        "SHOW PROCEDURE STATUS WHERE Db = {}",
-                        quote_literal(database)
-                    ),
-                    database,
-                )
-                .await?,
-            );
-            names.sort_by_key(|name| name.to_lowercase());
-            names.dedup();
-            return Ok(names);
+        if self.needs_database() || self.catalog_via_show() {
+            return self.routine_names_via_show(database).await;
         }
-        self.catalog_names(
-            "SELECT routine_name FROM information_schema.routines WHERE routine_schema = ?",
-            "routine_name",
-            database,
-        )
-        .await
+        match self
+            .catalog_names(
+                "SELECT routine_name FROM information_schema.routines WHERE routine_schema = ?",
+                "routine_name",
+                database,
+            )
+            .await
+        {
+            Ok(names) => Ok(names),
+            Err(error) if is_information_schema_text_error(&error) => {
+                self.mark_catalog_via_show();
+                self.routine_names_via_show(database).await
+            }
+            Err(error) => Err(error),
+        }
     }
 
     async fn list_events(&self, database: &str) -> Result<Vec<String>> {
-        if self.needs_database() {
+        if self.needs_database() || self.catalog_via_show() {
             return self
                 .show_status_names(
                     &format!("SHOW EVENTS WHERE Db = {}", quote_literal(database)),
@@ -1676,12 +1826,25 @@ impl Connection for MysqlConnection {
                 )
                 .await;
         }
-        self.catalog_names(
-            "SELECT event_name FROM information_schema.events WHERE event_schema = ?",
-            "event_name",
-            database,
-        )
-        .await
+        match self
+            .catalog_names(
+                "SELECT event_name FROM information_schema.events WHERE event_schema = ?",
+                "event_name",
+                database,
+            )
+            .await
+        {
+            Ok(names) => Ok(names),
+            Err(error) if is_information_schema_text_error(&error) => {
+                self.mark_catalog_via_show();
+                self.show_status_names(
+                    &format!("SHOW EVENTS WHERE Db = {}", quote_literal(database)),
+                    database,
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        }
     }
 
     async fn backup_object_metadata(
@@ -1697,31 +1860,19 @@ impl Connection for MysqlConnection {
                 format!("DROP VIEW IF EXISTS {}", quote_identifier(name)),
             ),
             BackupObjectKind::Function => {
-                let mut connection = self.database_connection(database).await?;
-                let routine_type: Option<String> = self
-                    .prepared_rows(
-                        &mut connection,
-                        database,
-                        "SELECT routine_type FROM information_schema.routines \
-                         WHERE routine_schema = ? AND routine_name = ?",
-                        &[database, name],
-                        true,
-                    )
-                    .await
-                    .map_err(map_query_error)?
-                    .into_iter()
-                    .next()
-                    .and_then(|row| row.try_get(0).ok());
-                let verb = if routine_type
-                    .as_deref()
-                    .is_some_and(|value| value.eq_ignore_ascii_case("PROCEDURE"))
-                {
-                    "PROCEDURE"
-                } else {
-                    "FUNCTION"
+                // `SHOW CREATE FUNCTION` names a procedure with 1305, so probing it first also
+                // works on a server without a usable `INFORMATION_SCHEMA` (issue #91).
+                let (verb, ddl) = match self.show_create(database, name, "FUNCTION").await {
+                    Ok(ddl) => ("FUNCTION", ddl),
+                    Err(function_error) => {
+                        match self.show_create(database, name, "PROCEDURE").await {
+                            Ok(ddl) => ("PROCEDURE", ddl),
+                            Err(_) => return Err(function_error),
+                        }
+                    }
                 };
                 (
-                    self.show_create(database, name, verb).await?,
+                    ddl,
                     format!("DROP {verb} IF EXISTS {}", quote_identifier(name)),
                 )
             }
@@ -1803,7 +1954,7 @@ impl Connection for MysqlConnection {
     }
 
     async fn table_schema(&self, database: &str, table: &str) -> Result<TableSchema> {
-        if self.needs_database() {
+        if self.needs_database() || self.catalog_via_show() {
             return self.table_schema_via_show(database, table).await;
         }
         let mut connection = self.database_connection(database).await?;
@@ -1826,8 +1977,18 @@ impl Connection for MysqlConnection {
                     self.generation_expression.store(false, Ordering::Relaxed);
                     rows
                 }
+                Err(error) if is_information_schema_text_error(&error) => {
+                    self.mark_catalog_via_show();
+                    return self.table_schema_via_show(database, table).await;
+                }
                 Err(_) => return Err(error),
             },
+            // Some servers expose no usable `INFORMATION_SCHEMA` at all: read the schema through
+            // `SHOW FULL COLUMNS` / `SHOW INDEX` / `SHOW TABLE STATUS` instead (issue #91).
+            Err(error) if is_information_schema_text_error(&error) => {
+                self.mark_catalog_via_show();
+                return self.table_schema_via_show(database, table).await;
+            }
             Err(error) => return Err(error),
         };
 
@@ -2318,7 +2479,17 @@ impl Connection for MysqlConnection {
     }
 
     async fn list_routine_infos(&self, database: &str) -> Result<Vec<RoutineInfo>> {
-        crate::routine::list_routine_infos(&self.pool, database, self.text_protocol()).await
+        if self.catalog_via_show() {
+            return crate::routine::list_routine_infos_via_show(&self.pool, database).await;
+        }
+        match crate::routine::list_routine_infos(&self.pool, database, self.text_protocol()).await {
+            Ok(infos) => Ok(infos),
+            Err(error) if is_information_schema_text_error(&error) => {
+                self.mark_catalog_via_show();
+                crate::routine::list_routine_infos_via_show(&self.pool, database).await
+            }
+            Err(error) => Err(error),
+        }
     }
 
     async fn routine_details(
@@ -3853,6 +4024,35 @@ fn is_unknown_table_text_error(error: &Error) -> bool {
     error.to_string().starts_with("1109 -")
 }
 
+/// Whether a catalog query failed because the server (or the logged-in account) has no usable
+/// `INFORMATION_SCHEMA`. MySQL-compatible middlewares (OceanBase, MyCat, ...) and a few restricted
+/// cloud accounts answer `1049 Unknown database 'information_schema'`, `1044 Access denied ... to
+/// database 'information_schema'` or `1109 Unknown table ... in information_schema`; every catalog
+/// read then has to use the classic `SHOW` statements (issue #91).
+fn is_information_schema_error(error: &sqlx::Error) -> bool {
+    if let sqlx::Error::Database(database_error) = error
+        && let Some(mysql_error) =
+            database_error.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
+        && matches!(mysql_error.number(), 1044 | 1049 | 1109)
+    {
+        return mysql_error
+            .message()
+            .to_ascii_lowercase()
+            .contains("information_schema");
+    }
+    false
+}
+
+/// The same test on an error already rendered by [`map_query_error`] (`"1049 - ..."`).
+fn is_information_schema_text_error(error: &Error) -> bool {
+    let message = error.to_string();
+    let lower = message.to_ascii_lowercase();
+    lower.contains("information_schema")
+        && ["1044 - ", "1049 - ", "1109 - "]
+            .iter()
+            .any(|prefix| lower.starts_with(prefix))
+}
+
 /// Whether a MySQL-protocol middleware rejected the statement with
 /// `1047 ER_UNKNOWN_COM_ERROR` ("Unknown command"). Proxies such as UDAL/TeleDB's DBProxy answer
 /// statements their own parser cannot route with this generic error, which `map_query_error`
@@ -4474,14 +4674,36 @@ mod foreign_key_rule_tests {
 mod tests {
     use super::{
         CellKind, Engine, column_sql, default_order_clause, filter_clause, format_default,
-        index_sql, is_fractional_type, order_clause, parse_show_column_type, returns_result_set,
-        schema_sql, split_statements, table_options_sql, trigger_sql,
+        index_sql, is_fractional_type, is_information_schema_text_error, order_clause,
+        parse_show_column_type, returns_result_set, schema_sql, split_statements,
+        table_options_sql, trigger_sql,
     };
     use rustgrid_core::{
-        CheckDef, ColumnDef, ColumnInfo, FilterCondition, FilterConjunction, FilterGroup,
+        CheckDef, ColumnDef, ColumnInfo, Error, FilterCondition, FilterConjunction, FilterGroup,
         FilterNode, FilterOperator, IndexColumnDef, IndexDef, PageRequest, SortColumn,
         TableOptions, TableSchema, TriggerDef,
     };
+
+    #[test]
+    fn recognises_a_catalog_the_account_cannot_read() {
+        for message in [
+            "1049 - Unknown database 'information_schema'",
+            "1044 - Access denied for user 'limited'@'%' to database 'information_schema'",
+            "1109 - Unknown table 'ROUTINES' in information_schema",
+        ] {
+            assert!(
+                is_information_schema_text_error(&Error::Query(message.to_string())),
+                "{message}"
+            );
+        }
+        // A denied user database is not a hidden catalog: it must keep its own error.
+        assert!(!is_information_schema_text_error(&Error::Query(
+            "1044 - Access denied for user 'limited'@'%' to database 'shop'".to_string()
+        )));
+        assert!(!is_information_schema_text_error(&Error::Query(
+            "1049 - Unknown database 'shop'".to_string()
+        )));
+    }
 
     #[test]
     fn chooses_one_decoder_from_each_column_type() {

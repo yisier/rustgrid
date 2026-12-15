@@ -34,8 +34,12 @@ pub(crate) async fn view_details(
     drop(connection);
 
     let definition = column_text(&row, &["Create View", "Create"]).unwrap_or_default();
+    // The metadata lookup is optional: a server that hides `INFORMATION_SCHEMA` still answers
+    // `SHOW CREATE VIEW`, and the definition is what the designer edits (issue #91).
     let mut info = view_info(pool, database, name, text)
-        .await?
+        .await
+        .ok()
+        .flatten()
         .unwrap_or_else(|| ViewInfo {
             name: name.to_string(),
             ..ViewInfo::default()

@@ -377,6 +377,19 @@ fn respond(stream: &mut TcpStream, sql: &str, deprecate_eof: bool) {
             ]],
             deprecate_eof,
         );
+    } else if sql.starts_with("SHOW CREATE DATABASE") {
+        write_result_set(
+            stream,
+            &["Database", "Create Database"],
+            &[vec![
+                Some("shop"),
+                Some(
+                    "CREATE DATABASE `shop` /*!40100 DEFAULT CHARACTER SET utf8mb4 \
+                     COLLATE utf8mb4_0900_ai_ci */",
+                ),
+            ]],
+            deprecate_eof,
+        );
     } else if sql.starts_with("SHOW FUNCTION STATUS") {
         write_result_set(
             stream,
@@ -441,6 +454,7 @@ fn serve_connection(
     mut stream: TcpStream,
     queries: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     version: &'static str,
+    deny_information_schema: bool,
 ) {
     // Windows may hand an accepted socket the listener's non-blocking mode down to it.
     stream.set_nonblocking(false).unwrap();
@@ -495,7 +509,16 @@ fn serve_connection(
                 if let Some(database) = sql.strip_prefix("USE ") {
                     current_database = Some(database.trim().trim_matches('`').to_string());
                     write_packet(&mut stream, 1, OK);
-                } else if current_database.is_none() && requires_database(&sql) {
+                } else if deny_information_schema && sql.contains("information_schema") {
+                    write_packet(
+                        &mut stream,
+                        1,
+                        &error_packet(1049, "42000", "Unknown database 'information_schema'"),
+                    );
+                } else if !deny_information_schema
+                    && current_database.is_none()
+                    && requires_database(&sql)
+                {
                     write_packet(
                         &mut stream,
                         1,
@@ -512,7 +535,11 @@ fn serve_connection(
             }
             0x16 => {
                 let sql = String::from_utf8(packet[1..].to_vec()).unwrap();
-                let error = if current_database.is_none() {
+                let error = if deny_information_schema && sql.contains("information_schema") {
+                    // A MySQL-compatible middleware (OceanBase/MyCat) or a restricted cloud
+                    // account that has no information_schema catalog at all (issue #91).
+                    error_packet(1049, "42000", "Unknown database 'information_schema'")
+                } else if current_database.is_none() {
                     error_packet(
                         1046,
                         "HY000",
@@ -567,7 +594,15 @@ impl Proxy {
         Self::start_with_version("8.0.33-fixture")
     }
 
+    fn start_denying_information_schema() -> Self {
+        Self::start_with("8.0.33-fixture", true)
+    }
+
     fn start_with_version(version: &'static str) -> Self {
+        Self::start_with(version, false)
+    }
+
+    fn start_with(version: &'static str, deny_information_schema: bool) -> Self {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Arc, Mutex};
 
@@ -585,7 +620,7 @@ impl Proxy {
                     Ok((stream, _)) => {
                         let queries = Arc::clone(&accept_queries);
                         workers.push(thread::spawn(move || {
-                            serve_connection(stream, queries, version)
+                            serve_connection(stream, queries, version, deny_information_schema)
                         }));
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -636,6 +671,89 @@ async fn proxy_connection(port: u16) -> Box<dyn rustgrid_core::Connection> {
         .connect(&config)
         .await
         .expect("connect to the proxy fixture")
+}
+
+/// A server or account with no usable `INFORMATION_SCHEMA` — OceanBase/MyCat style MySQL-protocol
+/// middlewares, a few restricted cloud accounts — answers `1049 Unknown database
+/// 'information_schema'`. The catalog must then use the classic `SHOW` statements, exactly as
+/// Navicat browses the same server, instead of failing the table/view list (issue #91).
+#[tokio::test]
+async fn catalog_falls_back_to_show_when_information_schema_is_hidden() {
+    let proxy = Proxy::start_denying_information_schema();
+    let connection = proxy_connection(proxy.port).await;
+
+    let tables = connection.list_tables("shop").await.expect("list tables");
+    assert_eq!(tables.len(), 2);
+    assert_eq!(tables[0].name, "users");
+    assert_eq!(tables[1].name, "v");
+    assert_eq!(tables[1].kind, ObjectKind::View);
+
+    let columns = connection.columns("shop", "users").await.expect("columns");
+    assert_eq!(columns.len(), 2);
+    assert_eq!(columns[0].name, "id");
+    assert_eq!(columns[0].data_type, "int(11)");
+    assert!(columns[0].primary_key);
+
+    let statuses = connection
+        .table_statuses("shop")
+        .await
+        .expect("table statuses");
+    assert_eq!(statuses.len(), 1);
+    assert_eq!(statuses[0].0, "users");
+    assert_eq!(statuses[0].1.engine.as_deref(), Some("InnoDB"));
+
+    let routines = connection.list_routines("shop").await.expect("routines");
+    assert_eq!(routines, ["calc_total"]);
+    let events = connection.list_events("shop").await.expect("events");
+    assert_eq!(events, ["nightly_cleanup"]);
+    let infos = connection
+        .list_routine_infos("shop")
+        .await
+        .expect("routine infos");
+    assert_eq!(infos.len(), 1);
+    assert_eq!(infos[0].name, "calc_total");
+
+    let options = connection
+        .database_options("shop")
+        .await
+        .expect("database options");
+    assert_eq!(options.charset, "utf8mb4");
+    assert_eq!(options.collation, "utf8mb4_0900_ai_ci");
+
+    connection.close().await.unwrap();
+    let queries = proxy.stop();
+    assert!(
+        queries
+            .iter()
+            .any(|sql| sql == "SHOW FULL TABLES FROM `shop`"),
+        "the table list must fall back to the qualified SHOW: {queries:#?}"
+    );
+    assert!(
+        queries
+            .iter()
+            .any(|sql| sql == "SHOW FULL COLUMNS FROM `shop`.`users`"),
+        "the columns must fall back to SHOW FULL COLUMNS: {queries:#?}"
+    );
+    assert!(
+        queries
+            .iter()
+            .any(|sql| sql == "SHOW TABLE STATUS FROM `shop`"),
+        "the overview must fall back to SHOW TABLE STATUS: {queries:#?}"
+    );
+    assert!(
+        queries
+            .iter()
+            .any(|sql| sql == "SHOW CREATE DATABASE `shop`"),
+        "the database settings must fall back to SHOW CREATE DATABASE: {queries:#?}"
+    );
+    assert_eq!(
+        queries
+            .iter()
+            .filter(|sql| sql.starts_with("PREPARE") && sql.contains("information_schema"))
+            .count(),
+        1,
+        "only the first catalog read tries INFORMATION_SCHEMA: {queries:#?}"
+    );
 }
 
 #[tokio::test]
