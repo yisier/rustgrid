@@ -9,6 +9,7 @@ pub mod options;
 pub mod portable;
 pub mod registry;
 pub mod routine;
+pub mod spatial;
 pub mod split;
 pub mod sync;
 pub mod user;

@@ -2714,7 +2714,7 @@ fn duplicate_values(
         let Some(cell) = cells.get(column_order.get(col).copied().unwrap_or(col)) else {
             continue;
         };
-        if matches!(cell, CellValue::Bytes(_)) {
+        if matches!(cell, CellValue::Bytes(_) | CellValue::Geometry { .. }) {
             continue;
         }
         values.insert(col, cell.as_edit_value());

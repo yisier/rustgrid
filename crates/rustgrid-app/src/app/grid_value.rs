@@ -45,10 +45,13 @@ impl GridView {
             self.commit_editor(cx);
         }
         let (value, column) = self.cell_value_and_column(row, col);
+        let geometry = self.cell_is_geometry(row, col);
         let options = ui::SqlEditorOptions {
             language: "text".into(),
             line_number: false,
-            readonly: !self.state.editable,
+            // A geometry cell shows its WKT here for reading/copying; edits are refused because a
+            // plain WKT string is not a valid bind value for a spatial column.
+            readonly: !self.state.editable || geometry,
             ..Default::default()
         };
         let editor = cx.new(|cx| ui::SqlEditor::new(cx).options(options));

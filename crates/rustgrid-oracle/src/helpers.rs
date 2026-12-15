@@ -820,6 +820,9 @@ pub(crate) fn render_literal(value: &CellValue) -> String {
             hex.push_str("')");
             hex
         }
+        CellValue::Geometry { wkt, .. } => {
+            format!("SDO_UTIL.FROM_WKTGEOMETRY({})", quote_literal(wkt))
+        }
     }
 }
 

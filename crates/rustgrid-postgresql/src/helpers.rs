@@ -554,8 +554,21 @@ pub(crate) fn cell_from_text(type_name: &str, text: String) -> CellValue {
             Err(_) => CellValue::Text(text),
         },
         "BYTEA" => decode_bytea_text(&text),
+        "GEOMETRY" | "GEOGRAPHY" => cell_from_spatial_text(&text, type_name == "GEOGRAPHY"),
+        // sqlx reports a custom type OID it cannot resolve as `?`; PostGIS geometry/geography
+        // columns land here in the query editor. A value that is valid hex EWKB is a geometry.
+        "?" | "UNKNOWN" if is_hex_ewkb(&text) => cell_from_spatial_text(&text, false),
         _ => CellValue::Text(text),
     }
+}
+
+/// Whether `text` is a bare hex-encoded EWKB string (no `0x` prefix). Restricting the unknown-type
+/// fallback to this shape keeps arbitrary text and hex ids untouched.
+fn is_hex_ewkb(text: &str) -> bool {
+    let text = text.trim();
+    text.len() >= 10
+        && text.len().is_multiple_of(2)
+        && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// Map a value read from a `::text` projection to a [`CellValue`], using the column's
@@ -563,6 +576,7 @@ pub(crate) fn cell_from_text(type_name: &str, text: String) -> CellValue {
 pub(crate) fn cell_from_format_type(format_type: &str, text: String) -> CellValue {
     let base = format_type.trim();
     let base = base.split('(').next().unwrap_or(base).trim();
+    let base = base.rsplit('.').next().unwrap_or(base).trim();
     match base {
         "boolean" => CellValue::Bool(text == "t" || text.eq_ignore_ascii_case("true")),
         "smallint" | "integer" | "bigint" => match text.trim().parse::<i64>() {
@@ -578,7 +592,22 @@ pub(crate) fn cell_from_format_type(format_type: &str, text: String) -> CellValu
             Err(_) => CellValue::Text(text),
         },
         "bytea" => decode_bytea_text(&text),
+        "geometry" | "geography" => cell_from_spatial_text(&text, base == "geography"),
         _ => CellValue::Text(text),
+    }
+}
+
+/// Decode a PostGIS geometry/geography text value (hex EWKB or EWKT) into readable WKT.
+/// Geography values without an explicit SRID default to 4326, like the type itself.
+fn cell_from_spatial_text(text: &str, geography: bool) -> CellValue {
+    match rustgrid_core::spatial::decode_geometry_text(text) {
+        Some(mut geometry) => {
+            if geography && geometry.srid.is_none() {
+                geometry.srid = Some(4326);
+            }
+            CellValue::geometry(geometry.to_wkt(), geometry.srid)
+        }
+        None => CellValue::Text(text.to_string()),
     }
 }
 
@@ -636,6 +665,13 @@ pub(crate) fn render_literal(value: &CellValue) -> String {
             }
             hex.push('\'');
             hex
+        }
+        CellValue::Geometry { wkt, srid } => {
+            let ewkt = match srid {
+                Some(srid) => format!("SRID={srid};{wkt}"),
+                None => wkt.clone(),
+            };
+            format!("ST_GeomFromEWKT({})", quote_literal(&ewkt))
         }
     }
 }
@@ -938,6 +974,20 @@ mod tests {
         assert!(matches!(
             cell_from_format_type("integer", "7".into()),
             CellValue::Int(7)
+        ));
+        assert!(matches!(
+            cell_from_format_type(
+                "geometry",
+                "0101000020E61000008CDB68006F195D4007F0164850F44340".into()
+            ),
+            CellValue::Geometry { .. }
+        ));
+        assert!(matches!(
+            cell_from_text(
+                "GEOMETRY",
+                "0101000020E61000008CDB68006F195D4007F0164850F44340".into()
+            ),
+            CellValue::Geometry { .. }
         ));
     }
 

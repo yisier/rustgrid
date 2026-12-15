@@ -639,6 +639,12 @@ pub(crate) fn cell_from_json(data_type: &str, value: &serde_json::Value) -> Cell
         "String" | "FixedString" | "UUID" | "IPv4" | "IPv6" | "Enum8" | "Enum16" => {
             CellValue::Text(json_text(value))
         }
+        // ClickHouse's geo types arrive as nested JSON arrays; show them as WKT.
+        "Point" | "LineString" | "Ring" | "Polygon" | "MultiPoint" | "MultiLineString"
+        | "MultiPolygon" => match clickhouse_geometry_wkt(base, value) {
+            Some(wkt) => CellValue::geometry(wkt, None),
+            None => CellValue::Text(json_text(value)),
+        },
         // Nested containers are shown as compact JSON, which is exact and readable.
         _ => match value {
             serde_json::Value::String(text) => CellValue::Text(text.clone()),
@@ -689,6 +695,149 @@ fn json_text(value: &serde_json::Value) -> String {
         serde_json::Value::Null => String::new(),
         other => serde_json::to_string(other).unwrap_or_default(),
     }
+}
+
+/// Convert one JSON value of a ClickHouse geo type into WKT. The arrays mirror the OGC structure:
+/// `Point` = `[x, y]`, `LineString`/`Ring` = `[point, ...]`, `Polygon` = `[ring, ...]`, and the
+/// `Multi*` types add one array level.
+fn clickhouse_geometry_wkt(base: &str, value: &serde_json::Value) -> Option<String> {
+    match base {
+        "Point" => {
+            let point = json_point(value)?;
+            Some(format!(
+                "POINT({} {})",
+                number_text(point.0),
+                number_text(point.1)
+            ))
+        }
+        "LineString" | "Ring" => {
+            let points = json_line(value)?;
+            if points.is_empty() {
+                Some("LINESTRING EMPTY".to_string())
+            } else {
+                Some(format!("LINESTRING({})", wkt_point_list(&points)))
+            }
+        }
+        "Polygon" => {
+            let rings = json_rings(value)?;
+            if rings.iter().all(Vec::is_empty) {
+                Some("POLYGON EMPTY".to_string())
+            } else {
+                let body = rings
+                    .iter()
+                    .map(|ring| format!("({})", wkt_point_list(ring)))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                Some(format!("POLYGON({body})"))
+            }
+        }
+        "MultiPoint" => {
+            let points = json_line(value)?;
+            if points.is_empty() {
+                Some("MULTIPOINT EMPTY".to_string())
+            } else {
+                let body = points
+                    .iter()
+                    .map(|(x, y)| format!("({} {})", number_text(*x), number_text(*y)))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                Some(format!("MULTIPOINT({body})"))
+            }
+        }
+        "MultiLineString" => {
+            let lines = json_lines(value)?;
+            if lines.iter().all(Vec::is_empty) {
+                Some("MULTILINESTRING EMPTY".to_string())
+            } else {
+                let body = lines
+                    .iter()
+                    .map(|line| {
+                        if line.is_empty() {
+                            "EMPTY".to_string()
+                        } else {
+                            format!("({})", wkt_point_list(line))
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                Some(format!("MULTILINESTRING({body})"))
+            }
+        }
+        "MultiPolygon" => {
+            let polygons = json_polygons(value)?;
+            if polygons.iter().all(|rings| rings.iter().all(Vec::is_empty)) {
+                Some("MULTIPOLYGON EMPTY".to_string())
+            } else {
+                let body = polygons
+                    .iter()
+                    .map(|rings| {
+                        let rings = rings
+                            .iter()
+                            .map(|ring| format!("({})", wkt_point_list(ring)))
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        format!("({rings})")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                Some(format!("MULTIPOLYGON({body})"))
+            }
+        }
+        _ => None,
+    }
+}
+
+type GeoPoint = (f64, f64);
+type GeoLine = Vec<GeoPoint>;
+type GeoRings = Vec<GeoLine>;
+
+fn json_point(value: &serde_json::Value) -> Option<GeoPoint> {
+    let items = value.as_array()?;
+    if items.len() < 2 {
+        return None;
+    }
+    Some((items[0].as_f64()?, items[1].as_f64()?))
+}
+
+fn json_line(value: &serde_json::Value) -> Option<GeoLine> {
+    value
+        .as_array()?
+        .iter()
+        .map(json_point)
+        .collect::<Option<GeoLine>>()
+}
+
+fn json_rings(value: &serde_json::Value) -> Option<GeoRings> {
+    value
+        .as_array()?
+        .iter()
+        .map(json_line)
+        .collect::<Option<GeoRings>>()
+}
+
+fn json_lines(value: &serde_json::Value) -> Option<GeoRings> {
+    json_rings(value)
+}
+
+fn json_polygons(value: &serde_json::Value) -> Option<Vec<GeoRings>> {
+    value
+        .as_array()?
+        .iter()
+        .map(json_rings)
+        .collect::<Option<Vec<GeoRings>>>()
+}
+
+fn wkt_point_list(points: &[GeoPoint]) -> String {
+    points
+        .iter()
+        .map(|(x, y)| format!("{} {}", number_text(*x), number_text(*y)))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn number_text(value: f64) -> String {
+    let value = if value == 0.0 { 0.0 } else { value };
+    value.to_string()
 }
 
 /// The ClickHouse type to create for a designer/import column. Types that already look like

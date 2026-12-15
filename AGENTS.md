@@ -1343,6 +1343,27 @@ shadcn chrome described above. Implemented today:
     files; the ignored `manages_extensions_on_a_live_postgresql` test covers install, comment,
     schema relocation, dependency install, update where supported, drop and errors.
 
+24. Spatial fields (`crates/rustgrid-core/src/spatial.rs` + `app/geometry_preview.rs`): drivers
+    decode geometry columns into readable WKT instead of raw bytes. `CellValue::Geometry { wkt,
+    srid }` carries the value; the grid shows its WKT, and double-click / Enter opens 几何预览,
+    while the grid context menu adds 几何预览 and 图层预览 (the current page or a multi-row
+    selection, one colour per field). The preview is drawn natively with GPUI paths (point,
+    line, polygon with holes, every Multi* and collections; no map tiles or WebView), auto-fits
+    the coordinates, shows the column/type/SRID, copies the WKT, and offers a 交换 X/Y switch —
+    turned on automatically when a geographic SRID's coordinates clearly use MySQL/MariaDB's
+    latitude/longitude order. Geometry cells do not enter the in-place editor or a writable value
+    editor, so a plain WKT string is never bound to a spatial column. Supported decoders:
+    MySQL/MariaDB's 4-byte SRID + WKB (5.7, 8.x, MariaDB 10/11), PostGIS EWKB (binary/hex text;
+    sqlx's `?` custom type OID falls back to hex EWKB), SQL Server's CLR `geometry`/`geography`
+    UDT bytes (version 1/2, Z/M, direct query results use `sys.dm_exec_describe_first_result_set`
+    to tell geometry from geography), and ClickHouse's JSON geo types. Any spatial-typed column
+    holding WKT/EWKT/hex EWKB text is previewable too, which covers SQLite WKT columns and ODBC
+    engines that return WKT text. `.sql` export and backup literals use the engine's constructor
+    (`ST_GeomFromText`, `ST_GeomFromEWKT`, `geometry::STGeomFromText`); SQLite blobs and Oracle
+    object types are not decoded. The ignored `live_spatial` tests exercise the matrix
+    (MySQL 5.7/8.0/8.4, MariaDB 10.6/11.4, PostGIS 12/15/17, SQL Server 2017/2019/2022,
+    ClickHouse 23.8/24.8/26.x).
+
 Still out of scope: engines other than MySQL, MariaDB, SQLite, SQL Server, PostgreSQL, Oracle,
 ClickHouse and Redis, and the disabled placeholder UI
 (the `Design/New/Delete Table` toolbar buttons and the query editor's `Query Builder`/`Snippets`

@@ -69,6 +69,13 @@ pub(crate) fn render_literal(value: &CellValue) -> String {
             }
             hex
         }
+        CellValue::Geometry { wkt, srid } => {
+            format!(
+                "geometry::STGeomFromText({}, {})",
+                quote_literal(wkt),
+                srid.unwrap_or(0)
+            )
+        }
     }
 }
 

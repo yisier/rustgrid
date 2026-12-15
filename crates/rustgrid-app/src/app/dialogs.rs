@@ -59,6 +59,8 @@ impl AppView {
             Some(DialogKind::NewKey)
         } else if self.key_ttl_dialog.is_some() {
             Some(DialogKind::KeyTtl)
+        } else if self.geometry_preview.is_some() {
+            Some(DialogKind::GeometryPreview)
         } else if self.error_dialog.is_some() {
             Some(DialogKind::Error)
         } else if self.delete_confirm.is_some() {
@@ -91,6 +93,7 @@ impl AppView {
             Some(DialogKind::ExportChoice) => self.open_export_choice_dialog(window, cx),
             Some(DialogKind::NewKey) => self.open_new_key_dialog(window, cx),
             Some(DialogKind::KeyTtl) => self.open_key_ttl_dialog(window, cx),
+            Some(DialogKind::GeometryPreview) => self.open_geometry_preview_dialog(window, cx),
             None => {}
         }
     }

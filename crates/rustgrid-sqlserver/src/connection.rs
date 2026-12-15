@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 
 use async_trait::async_trait;
 use futures_util::TryStreamExt;
+use rustgrid_core::spatial::decode_sqlserver_spatial;
 use rustgrid_core::{
     BackupObjectKind, CellValue, CheckDef, ColumnDef, ColumnInfo, Connection, DatabaseInfo,
     DatabaseOptions, DriverId, Error, FilterNode, ForeignKeyDef, IndexColumnDef, IndexDef,
@@ -519,10 +520,18 @@ impl Connection for SqlServerConnection {
             page.page_size
         );
         let result = self.run(None, &sql, &filter_params).await?;
+        let spatial_kinds: Vec<Option<bool>> = columns
+            .iter()
+            .map(|column| spatial_kind(&column.data_type))
+            .collect();
+        let mut rows = result.rows;
+        if spatial_kinds.iter().any(Option::is_some) {
+            decode_spatial_cells(&mut rows, &spatial_kinds);
+        }
 
         Ok(TablePage {
             columns,
-            rows: result.rows,
+            rows,
             page: page.page,
             page_size: page.page_size,
             total_rows,
@@ -1199,6 +1208,11 @@ impl Connection for SqlServerConnection {
         table: &str,
         on_row: &mut (dyn for<'a> FnMut(&'a str) -> Result<()> + Send),
     ) -> Result<u64> {
+        let columns = self.columns(database, table).await?;
+        let spatial_kinds: Vec<Option<bool>> = columns
+            .iter()
+            .map(|column| spatial_kind(&column.data_type))
+            .collect();
         let (schema, bare) = self.resolve_object(database, table).await?;
         let qualified = qualified_name(database, &schema, &bare);
         let mut client = self.acquire().await?;
@@ -1210,7 +1224,7 @@ impl Connection for SqlServerConnection {
         let mut count = 0u64;
         while let Some(item) = stream.try_next().await.map_err(map_query_error)? {
             if let QueryItem::Row(row) = item {
-                let tuple = render_row_tuple(&row);
+                let tuple = render_row_tuple(&row, &spatial_kinds);
                 on_row(&tuple)?;
                 count += 1;
             }
@@ -2169,8 +2183,10 @@ pub(crate) async fn run_statement(
         // A statement classified by its leading keyword may still send no result set at all
         // (`SET NOCOUNT ON`, `DECLARE @x INT`); only the metadata the server actually sent
         // decides, so no empty result tab is opened for those.
+        drop(stream);
         let has_result_set = columns.is_some();
-        let columns = columns.unwrap_or_default();
+        let mut columns = columns.unwrap_or_default();
+        decode_udt_result(client, sql, &mut columns, &mut rows).await;
         Ok(QueryResult {
             statement: sql.to_string(),
             columns,
@@ -2224,10 +2240,13 @@ pub(crate) async fn run_statement(
         // server sent (`DBCC USEROPTIONS`, `FETCH` from a cursor, an `EXEC` inside a comment-prefixed
         // batch, ...). The metadata decides, so its rows reach the grid instead of being dropped
         // with a bare "query succeeded".
+        drop(stream);
         let has_result_set = columns.is_some();
+        let mut columns = columns.unwrap_or_default();
+        decode_udt_result(client, sql, &mut columns, &mut rows).await;
         Ok(QueryResult {
             statement: sql.to_string(),
-            columns: columns.unwrap_or_default(),
+            columns,
             rows,
             rows_affected: 0,
             has_result_set,
@@ -2280,10 +2299,153 @@ async fn run_batch_sets(client: &mut SqlClient, sql: &str) -> Result<Vec<QueryRe
     if let Some(previous) = current.take() {
         results.push(previous);
     }
+    drop(stream);
+    if let Some(first) = results.first_mut()
+        && first
+            .columns
+            .iter()
+            .any(|column| column.data_type.eq_ignore_ascii_case("udt"))
+    {
+        match describe_spatial_columns(client, sql).await {
+            Some(kinds) if kinds.len() == first.columns.len() => {
+                apply_spatial_metadata(&mut first.columns, &mut first.rows, &kinds);
+            }
+            _ => decode_unknown_udt_columns(&mut first.columns, &mut first.rows),
+        }
+    }
+    for result in results.iter_mut().skip(1) {
+        if result
+            .columns
+            .iter()
+            .any(|column| column.data_type.eq_ignore_ascii_case("udt"))
+        {
+            decode_unknown_udt_columns(&mut result.columns, &mut result.rows);
+        }
+    }
     if results.is_empty() {
         results.push(empty_result(sql.trim().to_string()));
     }
     Ok(results)
+}
+
+/// `Some(true)` for a `geography` column, `Some(false)` for `geometry`, `None` otherwise.
+fn spatial_kind(data_type: &str) -> Option<bool> {
+    let normalized = data_type
+        .trim()
+        .trim_matches(['[', ']'])
+        .to_ascii_lowercase();
+    if normalized == "geography" || normalized.ends_with(".geography") {
+        Some(true)
+    } else if normalized == "geometry" || normalized.ends_with(".geometry") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Replace the raw CLR UDT bytes of spatial cells with decoded [`CellValue::Geometry`] values.
+fn decode_spatial_cells(rows: &mut [Vec<CellValue>], kinds: &[Option<bool>]) {
+    for row in rows {
+        for (index, kind) in kinds.iter().enumerate() {
+            let Some(is_geography) = kind else {
+                continue;
+            };
+            let Some(cell) = row.get_mut(index) else {
+                continue;
+            };
+            if let CellValue::Bytes(bytes) = cell
+                && let Some(geometry) = decode_sqlserver_spatial(bytes, *is_geography)
+            {
+                *cell = CellValue::geometry(geometry.to_wkt(), geometry.srid);
+            }
+        }
+    }
+}
+
+/// Apply the types described by `sys.dm_exec_describe_first_result_set` to a result set:
+/// rename `udt` columns to `geometry`/`geography` and decode their values.
+fn apply_spatial_metadata(
+    columns: &mut [ColumnInfo],
+    rows: &mut [Vec<CellValue>],
+    kinds: &[Option<bool>],
+) {
+    for (index, kind) in kinds.iter().enumerate() {
+        if let Some(column) = columns.get_mut(index)
+            && column.data_type.eq_ignore_ascii_case("udt")
+            && let Some(is_geography) = kind
+        {
+            column.data_type = if *is_geography {
+                "geography".to_string()
+            } else {
+                "geometry".to_string()
+            };
+        }
+    }
+    decode_spatial_cells(rows, kinds);
+}
+
+/// Fallback when the server cannot describe a result set: try decoding every undecoded UDT column
+/// as `geometry`.
+fn decode_unknown_udt_columns(columns: &mut [ColumnInfo], rows: &mut [Vec<CellValue>]) {
+    let kinds: Vec<Option<bool>> = columns
+        .iter()
+        .map(|column| {
+            column
+                .data_type
+                .eq_ignore_ascii_case("udt")
+                .then_some(false)
+        })
+        .collect();
+    decode_spatial_cells(rows, &kinds);
+    for (column, kind) in columns.iter_mut().zip(&kinds) {
+        if kind.is_some() {
+            column.data_type = "geometry".to_string();
+        }
+    }
+}
+
+/// Ask SQL Server for the first result set's column types, so CLR UDT columns can be told apart
+/// as `geometry` or `geography`. Returns `None` when the server cannot describe the statement
+/// (temp tables, dynamic SQL, multiple result sets, SQL Server older than 2012, ...).
+async fn describe_spatial_columns(client: &mut SqlClient, sql: &str) -> Option<Vec<Option<bool>>> {
+    const DESCRIBE: &str = "SELECT column_ordinal, system_type_name, is_hidden \
+         FROM sys.dm_exec_describe_first_result_set(@P1, NULL, 0) ORDER BY column_ordinal";
+    let value: &str = sql;
+    let binds: [&dyn ToSql; 1] = [&value];
+    let mut stream = client.query(Cow::Borrowed(DESCRIBE), &binds).await.ok()?;
+    let mut kinds = Vec::new();
+    while let Some(item) = stream.try_next().await.ok()? {
+        if let QueryItem::Row(row) = item {
+            let cells = decode_row(&row);
+            let type_name = text_cell(&cells, 1);
+            let hidden = bool_cell(&cells, 2);
+            if !hidden {
+                kinds.push(spatial_kind(&type_name));
+            }
+        }
+    }
+    Some(kinds)
+}
+
+/// Decode UDT spatial cells in a result set when `columns` says which are spatial.
+async fn decode_udt_result(
+    client: &mut SqlClient,
+    sql: &str,
+    columns: &mut [ColumnInfo],
+    rows: &mut [Vec<CellValue>],
+) {
+    if !columns
+        .iter()
+        .any(|column| column.data_type.eq_ignore_ascii_case("udt"))
+    {
+        return;
+    }
+    match describe_spatial_columns(client, sql).await {
+        Some(kinds) if kinds.len() == columns.len() => {
+            apply_spatial_metadata(columns, rows, &kinds);
+        }
+        _ => decode_unknown_udt_columns(columns, rows),
+    }
 }
 
 fn decode_row(row: &Row) -> Vec<CellValue> {
@@ -2292,14 +2454,32 @@ fn decode_row(row: &Row) -> Vec<CellValue> {
         .collect()
 }
 
-/// Render a row as a T-SQL value tuple for a backup insert.
-fn render_row_tuple(row: &Row) -> String {
+/// Render a row as a T-SQL value tuple for a backup insert. Spatial cells are decoded from their
+/// CLR UDT bytes and replayed with the column's own constructor.
+fn render_row_tuple(row: &Row, spatial_kinds: &[Option<bool>]) -> String {
     let mut tuple = String::from("(");
     for index in 0..row.len() {
         if index > 0 {
             tuple.push_str(", ");
         }
-        tuple.push_str(&render_literal(&decode_cell(row, index)));
+        let cell = decode_cell(row, index);
+        if let (Some(is_geography), CellValue::Bytes(bytes)) =
+            (spatial_kinds.get(index).copied().flatten(), &cell)
+            && let Some(geometry) = decode_sqlserver_spatial(bytes, is_geography)
+        {
+            let kind = if is_geography {
+                "geography"
+            } else {
+                "geometry"
+            };
+            let srid = geometry.srid.unwrap_or(if is_geography { 4326 } else { 0 });
+            tuple.push_str(&format!(
+                "{kind}::STGeomFromText({}, {srid})",
+                quote_literal(&geometry.to_wkt())
+            ));
+            continue;
+        }
+        tuple.push_str(&render_literal(&cell));
     }
     tuple.push(')');
     tuple

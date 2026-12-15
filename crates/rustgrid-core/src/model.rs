@@ -193,9 +193,31 @@ pub enum CellValue {
     Float(f64),
     Text(String),
     Bytes(Vec<u8>),
+    /// A decoded spatial value: readable WKT text plus the SRID when the engine reported one.
+    Geometry {
+        wkt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        srid: Option<u32>,
+    },
 }
 
 impl CellValue {
+    /// Build a spatial cell from a decoded geometry.
+    pub fn geometry(wkt: impl Into<String>, srid: Option<u32>) -> Self {
+        CellValue::Geometry {
+            wkt: wkt.into(),
+            srid: srid.filter(|srid| *srid != 0),
+        }
+    }
+
+    /// The geometry's WKT text and SRID, when this cell is spatial.
+    pub fn as_geometry(&self) -> Option<(&str, Option<u32>)> {
+        match self {
+            CellValue::Geometry { wkt, srid } => Some((wkt.as_str(), *srid)),
+            _ => None,
+        }
+    }
+
     pub fn as_display(&self) -> String {
         use std::fmt::Write;
 
@@ -213,6 +235,7 @@ impl CellValue {
                 }
                 rendered
             }
+            CellValue::Geometry { wkt, .. } => wkt.clone(),
         }
     }
 

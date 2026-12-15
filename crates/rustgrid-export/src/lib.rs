@@ -140,6 +140,10 @@ impl SqlDialect {
                     }
                     hex
                 }
+                CellValue::Geometry { wkt, srid } => match srid {
+                    Some(srid) => format!("ST_GeomFromText({}, {srid})", quote_mysql_string(wkt)),
+                    None => format!("ST_GeomFromText({})", quote_mysql_string(wkt)),
+                },
             },
             SqlDialect::Postgres => match value {
                 CellValue::Null => "NULL".to_string(),
@@ -168,6 +172,13 @@ impl SqlDialect {
                     }
                     hex.push('\'');
                     hex
+                }
+                CellValue::Geometry { wkt, srid } => {
+                    let ewkt = match srid {
+                        Some(srid) => format!("SRID={srid};{wkt}"),
+                        None => wkt.clone(),
+                    };
+                    format!("ST_GeomFromEWKT({})", quote_postgres_string(&ewkt))
                 }
             },
             SqlDialect::Oracle => match value {
@@ -198,6 +209,10 @@ impl SqlDialect {
                     hex.push_str("')");
                     hex
                 }
+                CellValue::Geometry { wkt, srid } => match srid {
+                    Some(srid) => format!("SDO_GEOMETRY({}, {srid})", quote_oracle_string(wkt)),
+                    None => format!("SDO_GEOMETRY({})", quote_oracle_string(wkt)),
+                },
             },
         }
     }
@@ -490,7 +505,7 @@ fn write_xlsx_cell(
         CellValue::Text(value) => {
             worksheet.write_string(row, col, truncate(value))?;
         }
-        CellValue::Bytes(_) => {
+        CellValue::Bytes(_) | CellValue::Geometry { .. } => {
             worksheet.write_string(row, col, truncate(&value.as_display()))?;
         }
     }
@@ -786,6 +801,45 @@ mod tests {
         writer.finish().unwrap();
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         (path, text)
+    }
+
+    #[test]
+    fn sql_spatial_literals_use_the_engine_constructor() {
+        let geometry = CellValue::geometry("POINT(1 2)", Some(4326));
+        assert_eq!(
+            SqlDialect::MySql.literal(&geometry, Some("geometry")),
+            "ST_GeomFromText('POINT(1 2)', 4326)"
+        );
+        assert_eq!(
+            SqlDialect::Postgres.literal(&geometry, Some("geometry")),
+            "ST_GeomFromEWKT('SRID=4326;POINT(1 2)')"
+        );
+        assert_eq!(
+            SqlDialect::MySql.literal(&CellValue::geometry("POINT(3 4)", None), Some("geometry")),
+            "ST_GeomFromText('POINT(3 4)')"
+        );
+    }
+
+    #[test]
+    fn text_export_writes_wkt_for_geometry() {
+        let mut path = temp_file("csv");
+        let mut writer = TableWriter::create(
+            &path,
+            "places",
+            &["location".to_string()],
+            &[],
+            ExportFormat::Csv,
+            ExportOptions::default(),
+            SqlDialect::MySql,
+        )
+        .unwrap();
+        writer
+            .write_rows(&[vec![CellValue::geometry("POINT(1 2)", Some(4326))]])
+            .unwrap();
+        writer.finish().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text, "location\nPOINT(1 2)\n");
+        std::fs::remove_file(&mut path).ok();
     }
 
     #[test]

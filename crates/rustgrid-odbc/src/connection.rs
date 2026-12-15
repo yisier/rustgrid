@@ -1730,7 +1730,7 @@ fn flag_true(value: &CellValue) -> bool {
             let value = value.trim();
             value == "1" || value.eq_ignore_ascii_case("yes") || value.eq_ignore_ascii_case("true")
         }
-        CellValue::Null | CellValue::Bytes(_) => false,
+        CellValue::Null | CellValue::Bytes(_) | CellValue::Geometry { .. } => false,
     }
 }
 
@@ -2109,6 +2109,7 @@ fn literal_for_engine(value: &CellValue, engine: &str) -> String {
             }
             hex
         }
+        CellValue::Geometry { wkt, .. } => quote_string(wkt, engine),
     }
 }
 

@@ -3691,6 +3691,7 @@ fn render_literal(value: &CellValue, column_type: &str) -> String {
                 .iter()
                 .fold(0u64, |acc, byte| (acc << 8) | u64::from(*byte)),
             CellValue::Text(text) => text.parse().unwrap_or(0),
+            CellValue::Geometry { .. } => 0,
         };
         return format!("b'{bits:b}'");
     }
@@ -3716,6 +3717,10 @@ fn render_literal(value: &CellValue, column_type: &str) -> String {
             }
             hex
         }
+        CellValue::Geometry { wkt, srid } => match srid {
+            Some(srid) => format!("ST_GeomFromText({}, {srid})", quote_mysql_string(wkt)),
+            None => format!("ST_GeomFromText({})", quote_mysql_string(wkt)),
+        },
     }
 }
 
@@ -4452,6 +4457,9 @@ enum CellKind {
     Date,
     Time,
     Text,
+    /// A spatial column (`GEOMETRY`/`POINT`/`POLYGON`/...): MySQL sends a 4-byte SRID followed by
+    /// WKB. Decoded to WKT so the grid shows readable geometry data.
+    Geometry,
     /// DECIMAL, JSON, YEAR, BIT, SET, BLOB and the other binary/encoded types: read the raw value
     /// and keep it as UTF-8 text when it is valid, exactly like the old fallback did.
     Raw,
@@ -4499,6 +4507,8 @@ impl CellKind {
             "ENUM",
         ]) {
             Self::Text
+        } else if is(&["GEOMETRY"]) {
+            Self::Geometry
         } else {
             Self::Raw
         }
@@ -4558,6 +4568,16 @@ fn decode_cell_typed(row: &MySqlRow, index: usize, kind: CellKind) -> CellValue 
         },
         CellKind::Text => match row.try_get::<Option<String>, _>(index) {
             Ok(Some(value)) => return CellValue::Text(value),
+            Ok(None) => return CellValue::Null,
+            Err(_) => {}
+        },
+        CellKind::Geometry => match row.try_get_unchecked::<Option<Vec<u8>>, _>(index) {
+            Ok(Some(bytes)) => {
+                return match rustgrid_core::spatial::decode_mysql_geometry(&bytes) {
+                    Some(geometry) => CellValue::geometry(geometry.to_wkt(), geometry.srid),
+                    None => CellValue::Bytes(bytes),
+                };
+            }
             Ok(None) => return CellValue::Null,
             Err(_) => {}
         },

@@ -1462,6 +1462,7 @@ fn render_literal(value: &CellValue) -> String {
             hex.push('\'');
             hex
         }
+        CellValue::Geometry { wkt, .. } => quote_literal(wkt),
     }
 }
 

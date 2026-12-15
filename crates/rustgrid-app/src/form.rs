@@ -989,8 +989,10 @@ mod tests {
 
     #[test]
     fn blank_alias_is_optional_and_generated() {
-        let mut form = ConnectionForm::default();
-        form.engine_name = "PostgreSQL".to_string();
+        let mut form = ConnectionForm {
+            engine_name: "PostgreSQL".to_string(),
+            ..Default::default()
+        };
         assert!(form.missing_required().is_empty());
         assert!(form.missing_for_connect().is_empty());
 
