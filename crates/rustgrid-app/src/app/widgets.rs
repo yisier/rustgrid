@@ -500,6 +500,16 @@ impl AppView {
                         }),
                     ));
                 }
+                if self.driver_supports(ci, DriverCapability::Extensions) {
+                    items = items.child(self.context_item(
+                        "db-extensions",
+                        t!("database.extensions").to_string(),
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.context_menu = None;
+                            this.open_extension_manager(ci, di, cx);
+                        }),
+                    ));
+                }
                 items = items
                     .child(self.context_item(
                         "db-remark",

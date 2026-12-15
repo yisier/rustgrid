@@ -1327,6 +1327,22 @@ shadcn chrome described above. Implemented today:
     document stores. Search skips NULL, binary and pending-insert cells, is page-scoped, and
     case-insensitive matching follows the kit's ASCII-only rule.
 
+23. PostgreSQL extension management (`crates/rustgrid-postgresql/src/extension.rs` +
+    `app/extension_manager.rs`): a database's right-click menu offers 扩展管理 when the driver
+    advertises `DriverCapability::Extensions`. Extensions are database-scoped (never tree categories
+    under a schema); a separate OS window lists installed and available extensions
+    (`pg_available_extensions`, `pg_extension`), their versions (`pg_available_extension_versions`),
+    dependencies, owner, comment and valid update targets (`pg_extension_update_paths`, filtering
+    out empty paths). It installs (`SCHEMA`/`VERSION`/`CASCADE`/comment), updates, relocates
+    (relocatable only), edits the comment and drops (`CASCADE` confirm) through
+    `Connection::list_extensions` / `apply_extension` / `extension_sql`, so the driver owns all
+    SQL and the window shows the same script it executes. `CREATE EXTENSION ... CASCADE` only
+    exists on PostgreSQL 9.6+, so `Connection::supports_extension_cascade` hides that option on
+    9.3-9.5. A successful change reloads the extension list and refreshes the database's loaded
+    tables/routines/schemas; disconnecting closes the window. All strings live in the six locale
+    files; the ignored `manages_extensions_on_a_live_postgresql` test covers install, comment,
+    schema relocation, dependency install, update where supported, drop and errors.
+
 Still out of scope: engines other than MySQL, MariaDB, SQLite, SQL Server, PostgreSQL, Oracle,
 ClickHouse and Redis, and the disabled placeholder UI
 (the `Design/New/Delete Table` toolbar buttons and the query editor's `Query Builder`/`Snippets`

@@ -14,8 +14,8 @@
 //! ```
 
 use rustgrid_core::{
-    BackupObjectKind, ConnectionConfig, Driver, DriverId, FilterCondition, FilterNode,
-    FilterOperator, ObjectKind, PageRequest, RowInsert, RowUpdate, SortColumn,
+    BackupObjectKind, ConnectionConfig, Driver, DriverId, ExtensionChange, FilterCondition,
+    FilterNode, FilterOperator, ObjectKind, PageRequest, RowInsert, RowUpdate, SortColumn,
 };
 use rustgrid_postgresql::PostgresDriver;
 
@@ -639,5 +639,342 @@ async fn script_session_uses_the_selected_schema() {
         .execute_query(Some(&database), &format!("DROP SCHEMA {schema} CASCADE"))
         .await
         .expect("drop the schema");
+    connection.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a live PostgreSQL (RUSTGRID_PG_*)"]
+async fn manages_extensions_on_a_live_postgresql() {
+    let config = config();
+    let database = config
+        .database
+        .clone()
+        .unwrap_or_else(|| "postgres".to_string());
+    let connection = PostgresDriver::new()
+        .connect(&config)
+        .await
+        .expect("connect");
+
+    let schema = "rustgrid_live_ext_schema";
+    for name in ["earthdistance", "cube", "hstore", "intarray", "citext"] {
+        let _ = connection
+            .apply_extension(
+                &database,
+                &ExtensionChange::Drop {
+                    name: name.to_string(),
+                    cascade: true,
+                },
+            )
+            .await;
+    }
+    let _ = connection
+        .execute_query(
+            Some(&database),
+            &format!("DROP SCHEMA IF EXISTS {schema} CASCADE"),
+        )
+        .await;
+    connection
+        .create_schema(&database, schema)
+        .await
+        .expect("create the extension test schema");
+
+    let extensions = connection
+        .list_extensions(&database)
+        .await
+        .expect("list extensions");
+    let plpgsql = extensions
+        .iter()
+        .find(|extension| extension.name == "plpgsql")
+        .expect("plpgsql is listed");
+    assert!(plpgsql.is_installed(), "plpgsql is installed by default");
+    assert!(
+        !plpgsql.versions.is_empty(),
+        "plpgsql exposes its available versions"
+    );
+
+    let hstore = extensions
+        .iter()
+        .find(|extension| extension.name == "hstore")
+        .expect("hstore is available")
+        .clone();
+    assert!(!hstore.is_installed());
+    assert!(!hstore.versions.is_empty());
+    let hstore_default = hstore.default_version.clone();
+
+    connection
+        .apply_extension(
+            &database,
+            &ExtensionChange::Install {
+                name: "hstore".to_string(),
+                schema: Some("public".to_string()),
+                version: Some(hstore_default.clone()),
+                cascade: false,
+                comment: Some("rustgrid live hstore".to_string()),
+            },
+        )
+        .await
+        .expect("install hstore");
+    let installed = connection
+        .list_extensions(&database)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|extension| extension.name == "hstore")
+        .expect("hstore stays listed");
+    assert_eq!(
+        installed.installed_version.as_deref(),
+        Some(hstore_default.as_str())
+    );
+    assert_eq!(installed.schema.as_deref(), Some("public"));
+    assert_eq!(installed.comment, "rustgrid live hstore");
+    assert!(!installed.owner.is_empty());
+
+    connection
+        .apply_extension(
+            &database,
+            &ExtensionChange::Comment {
+                name: "hstore".to_string(),
+                comment: Some("edited by rustgrid".to_string()),
+            },
+        )
+        .await
+        .expect("edit the extension comment");
+    let commented = connection
+        .list_extensions(&database)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|extension| extension.name == "hstore")
+        .unwrap();
+    assert_eq!(commented.comment, "edited by rustgrid");
+    connection
+        .apply_extension(
+            &database,
+            &ExtensionChange::Comment {
+                name: "hstore".to_string(),
+                comment: None,
+            },
+        )
+        .await
+        .expect("clear the extension comment");
+    let cleared = connection
+        .list_extensions(&database)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|extension| extension.name == "hstore")
+        .unwrap();
+    assert_ne!(cleared.comment, "edited by rustgrid");
+
+    assert!(installed.relocatable);
+    connection
+        .apply_extension(
+            &database,
+            &ExtensionChange::SetSchema {
+                name: "hstore".to_string(),
+                schema: schema.to_string(),
+            },
+        )
+        .await
+        .expect("move hstore to another schema");
+    let moved = connection
+        .list_extensions(&database)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|extension| extension.name == "hstore")
+        .unwrap();
+    assert_eq!(moved.schema.as_deref(), Some(schema));
+
+    // earthdistance depends on cube: CASCADE installs both and `requires` reports the dependency.
+    // PostgreSQL 9.3-9.5 has no CREATE EXTENSION ... CASCADE, so install the dependency first there.
+    if !connection.supports_extension_cascade() {
+        connection
+            .apply_extension(
+                &database,
+                &ExtensionChange::Install {
+                    name: "cube".to_string(),
+                    schema: None,
+                    version: None,
+                    cascade: false,
+                    comment: None,
+                },
+            )
+            .await
+            .expect("install cube before earthdistance on a pre-9.6 server");
+    }
+    connection
+        .apply_extension(
+            &database,
+            &ExtensionChange::Install {
+                name: "earthdistance".to_string(),
+                schema: None,
+                version: None,
+                cascade: true,
+                comment: None,
+            },
+        )
+        .await
+        .expect("install earthdistance with cascade");
+    let with_dependency = connection.list_extensions(&database).await.unwrap();
+    let earthdistance = with_dependency
+        .iter()
+        .find(|extension| extension.name == "earthdistance")
+        .expect("earthdistance listed");
+    assert!(earthdistance.is_installed());
+    assert!(
+        earthdistance
+            .requires
+            .iter()
+            .any(|required| required == "cube")
+    );
+    assert!(
+        with_dependency
+            .iter()
+            .any(|extension| extension.name == "cube" && extension.is_installed()),
+        "CASCADE installed cube"
+    );
+    connection
+        .apply_extension(
+            &database,
+            &ExtensionChange::Drop {
+                name: "earthdistance".to_string(),
+                cascade: false,
+            },
+        )
+        .await
+        .expect("drop earthdistance");
+    let after_drop = connection.list_extensions(&database).await.unwrap();
+    assert!(
+        !after_drop
+            .iter()
+            .any(|extension| extension.name == "earthdistance" && extension.is_installed())
+    );
+    assert!(
+        after_drop
+            .iter()
+            .any(|extension| extension.name == "cube" && extension.is_installed()),
+        "dropping earthdistance left cube installed"
+    );
+    connection
+        .apply_extension(
+            &database,
+            &ExtensionChange::Drop {
+                name: "cube".to_string(),
+                cascade: true,
+            },
+        )
+        .await
+        .expect("drop cube");
+
+    // Pick an extension with more than one installable version to exercise installing an older
+    // version and `ALTER EXTENSION ... UPDATE`. Old PostgreSQL releases have fewer versions, so
+    // the update part is conditional on the server offering a path.
+    let candidates: Vec<_> = connection
+        .list_extensions(&database)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|extension| {
+            !extension.is_installed()
+                && ["intarray", "citext", "hstore"].contains(&extension.name.as_str())
+                && extension.versions.len() > 1
+        })
+        .collect();
+    if let Some(candidate) = candidates.into_iter().next() {
+        let old_version = candidate
+            .versions
+            .iter()
+            .find(|version| version.version != candidate.default_version)
+            .map(|version| version.version.clone())
+            .expect("a non-default version exists");
+        connection
+            .apply_extension(
+                &database,
+                &ExtensionChange::Install {
+                    name: candidate.name.clone(),
+                    schema: None,
+                    version: Some(old_version.clone()),
+                    cascade: true,
+                    comment: None,
+                },
+            )
+            .await
+            .expect("install an older extension version");
+        let installed = connection
+            .list_extensions(&database)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|extension| extension.name == candidate.name)
+            .expect("candidate stays listed");
+        assert_eq!(
+            installed.installed_version.as_deref(),
+            Some(old_version.as_str())
+        );
+        if let Some(target) = installed.update_versions.first().cloned() {
+            connection
+                .apply_extension(
+                    &database,
+                    &ExtensionChange::Update {
+                        name: candidate.name.clone(),
+                        version: Some(target.clone()),
+                    },
+                )
+                .await
+                .expect("update the extension");
+            let updated = connection
+                .list_extensions(&database)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|extension| extension.name == candidate.name)
+                .unwrap();
+            assert_eq!(updated.installed_version.as_deref(), Some(target.as_str()));
+        }
+        connection
+            .apply_extension(
+                &database,
+                &ExtensionChange::Drop {
+                    name: candidate.name.clone(),
+                    cascade: true,
+                },
+            )
+            .await
+            .expect("drop the candidate extension");
+    }
+
+    let error = connection
+        .apply_extension(
+            &database,
+            &ExtensionChange::Install {
+                name: "rustgrid_missing_extension".to_string(),
+                schema: None,
+                version: None,
+                cascade: false,
+                comment: None,
+            },
+        )
+        .await
+        .expect_err("a missing extension is rejected");
+    assert!(
+        error.to_string().contains("rustgrid_missing_extension"),
+        "the server error names the extension: {error}"
+    );
+
+    connection
+        .apply_extension(
+            &database,
+            &ExtensionChange::Drop {
+                name: "hstore".to_string(),
+                cascade: true,
+            },
+        )
+        .await
+        .expect("drop hstore");
+    connection
+        .execute_query(Some(&database), &format!("DROP SCHEMA {schema} CASCADE"))
+        .await
+        .expect("drop the extension test schema");
     connection.close().await.unwrap();
 }

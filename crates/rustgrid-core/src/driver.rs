@@ -6,6 +6,7 @@ use crate::capability::DriverCapabilities;
 use crate::descriptor::{ConnectionFormSpec, DriverDescriptor, DriverIconStyle, TableDesignerSpec};
 use crate::dialect::DriverDialect;
 use crate::error::{Error, Result};
+use crate::extension::{ExtensionChange, ExtensionInfo};
 use crate::model::{
     BackupObjectKind, CollectionDefinition, ColumnInfo, ConnectionConfig, ConnectionProfile,
     DatabaseInfo, DatabaseOptions, DriverId, FilterNode, ObjectCreate, ObjectDump, ObjectNamespace,
@@ -1041,5 +1042,37 @@ pub trait Connection: Send + Sync {
         Err(Error::Query(
             "view management is not supported by this driver".to_string(),
         ))
+    }
+
+    // ----- Extensions ----------------------------------------------------------------------------
+    //
+    // Database-scoped extension administration (PostgreSQL). Drivers without an equivalent
+    // capability keep the defaults, and the UI gates the entry on
+    // `DriverCapability::Extensions`.
+
+    /// List the installed and installable extensions of `database`, with their versions,
+    /// dependencies and update targets.
+    async fn list_extensions(&self, _database: &str) -> Result<Vec<ExtensionInfo>> {
+        Err(Error::Query(
+            "extension management is not supported by this driver".to_string(),
+        ))
+    }
+
+    /// Apply one extension change in `database`.
+    async fn apply_extension(&self, _database: &str, _change: &ExtensionChange) -> Result<()> {
+        Err(Error::Query(
+            "extension management is not supported by this driver".to_string(),
+        ))
+    }
+
+    /// The SQL script [`Connection::apply_extension`] runs, for the preview.
+    fn extension_sql(&self, _database: &str, _change: &ExtensionChange) -> String {
+        String::new()
+    }
+
+    /// Whether `CREATE EXTENSION ... CASCADE` is supported by this server. PostgreSQL before 9.6
+    /// has no `CASCADE` clause on `CREATE EXTENSION`, so the UI hides that option there.
+    fn supports_extension_cascade(&self) -> bool {
+        false
     }
 }

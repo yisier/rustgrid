@@ -3,6 +3,7 @@ pub mod descriptor;
 pub mod dialect;
 pub mod driver;
 pub mod error;
+pub mod extension;
 pub mod model;
 pub mod options;
 pub mod portable;
@@ -29,6 +30,7 @@ pub use driver::{
     Watch, WatchEvent, WatchSpec,
 };
 pub use error::{Error, Result};
+pub use extension::{ExtensionChange, ExtensionInfo, ExtensionVersionInfo};
 pub use model::{
     BackupObjectKind, CellValue, CheckDef, CollectionDefinition, ColumnDef, ColumnInfo,
     ConnectionConfig, ConnectionProfile, DatabaseInfo, DatabaseOptions, DriverId, ExcludeDef,

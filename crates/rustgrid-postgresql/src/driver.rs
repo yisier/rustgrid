@@ -200,7 +200,8 @@ impl Driver for PostgresDriver {
                 .with(DriverCapability::DatabaseManagement)
                 .with(DriverCapability::Users)
                 .with(DriverCapability::Routines)
-                .with(DriverCapability::Schemas),
+                .with(DriverCapability::Schemas)
+                .with(DriverCapability::Extensions),
             database_editor: self.database_editor(),
             connection_form: Default::default(),
             order: 20,

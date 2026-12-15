@@ -3240,6 +3240,10 @@ pub struct AppView {
     object_privileges: Option<Entity<privilege_manager::PrivilegeManager>>,
     /// The OS window hosting the 对象权限 manager, if open.
     object_privileges_window: Option<WindowHandle<gpui_kit::component::Root>>,
+    /// The open extension-management window's entity, if any.
+    extension_manager: Option<Entity<extension_manager::ExtensionManager>>,
+    /// The OS window hosting the extension-management window, if open.
+    extension_window: Option<WindowHandle<gpui_kit::component::Root>>,
     /// The OS window hosting the Backup/Restore UI, if open.
     backup_window: Option<WindowHandle<gpui_kit::component::Root>>,
     /// The open export wizard, if any.
@@ -3278,6 +3282,7 @@ mod design_view;
 mod dialogs;
 mod dump;
 mod export;
+mod extension_manager;
 mod file_dialog;
 mod file_drop;
 mod form;
@@ -4173,6 +4178,8 @@ impl AppView {
             create_user_focus: cx.focus_handle(),
             object_privileges: None,
             object_privileges_window: None,
+            extension_manager: None,
+            extension_window: None,
             backup_window: None,
             export_wizard: None,
             export_choice: None,
@@ -5202,6 +5209,9 @@ impl AppView {
             design.update(cx, |design, cx| design.set_theme(theme, cx));
         }
         if let Some(manager) = self.object_privileges.as_ref() {
+            manager.update(cx, |manager, cx| manager.set_theme(theme, cx));
+        }
+        if let Some(manager) = self.extension_manager.as_ref() {
             manager.update(cx, |manager, cx| manager.set_theme(theme, cx));
         }
         for combo in [

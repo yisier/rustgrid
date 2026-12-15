@@ -27,6 +27,8 @@ pub enum DriverCapability {
     /// it to hide the SQL-only categories (views/routines/backups) and to switch the query editor
     /// to the document language, while the data grid, filter and row form stay the table ones.
     Documents,
+    /// Database-scoped extensions (PostgreSQL's `CREATE EXTENSION`).
+    Extensions,
     /// The data grid is a read-only projection of the table (ClickHouse).
     ///
     /// Some engines cannot locate a single row: ClickHouse has no unique constraint, its

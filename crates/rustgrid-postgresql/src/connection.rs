@@ -6,10 +6,10 @@ use async_trait::async_trait;
 use futures_util::TryStreamExt;
 use rustgrid_core::{
     BackupObjectKind, CellValue, ColumnInfo, Connection, DatabaseInfo, DatabaseOptions, DriverId,
-    Error, FilterNode, ObjectDump, ObjectKind, ObjectPrivilegeRow, PageRequest, PrivilegeCatalog,
-    QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert,
-    RowUpdate, ScriptSession, TableInfo, TablePage, TableSchema, TableStatus, UserAccount,
-    UserDetails, UserEdit, UserEditSection, ViewDetails, ViewEdit,
+    Error, ExtensionChange, ExtensionInfo, FilterNode, ObjectDump, ObjectKind, ObjectPrivilegeRow,
+    PageRequest, PrivilegeCatalog, QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo,
+    RoutineKind, RowInsert, RowUpdate, ScriptSession, TableInfo, TablePage, TableSchema,
+    TableStatus, UserAccount, UserDetails, UserEdit, UserEditSection, ViewDetails, ViewEdit,
 };
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Column, Either, Executor, Row, SqlSafeStr, Statement, TypeInfo};
@@ -39,6 +39,8 @@ pub(crate) struct CatalogFeatures {
     pub procedure_kind: bool,
     /// `pg_roles.rolbypassrls` (PostgreSQL 9.5).
     pub bypass_rls: bool,
+    /// `CREATE EXTENSION ... CASCADE` (PostgreSQL 9.6).
+    pub extension_cascade: bool,
     /// `pg_collation.collprovider` (PostgreSQL 10).
     pub collation_provider: bool,
 }
@@ -51,6 +53,7 @@ impl CatalogFeatures {
             sequences: version_num >= 100_000,
             procedure_kind: version_num >= 110_000,
             bypass_rls: version_num >= 90_500,
+            extension_cascade: version_num >= 90_600,
             collation_provider: version_num >= 100_000,
         }
     }
@@ -1230,6 +1233,22 @@ impl Connection for PostgresConnection {
     async fn drop_view(&self, database: &str, name: &str) -> Result<()> {
         crate::view::drop_view(self, database, name).await
     }
+
+    async fn list_extensions(&self, database: &str) -> Result<Vec<ExtensionInfo>> {
+        crate::extension::list_extensions(self, database).await
+    }
+
+    async fn apply_extension(&self, database: &str, change: &ExtensionChange) -> Result<()> {
+        crate::extension::apply_extension(self, database, change).await
+    }
+
+    fn extension_sql(&self, _database: &str, change: &ExtensionChange) -> String {
+        crate::extension::extension_sql(change, self.catalog_features().extension_cascade)
+    }
+
+    fn supports_extension_cascade(&self) -> bool {
+        self.catalog_features().extension_cascade
+    }
 }
 
 impl PostgresConnection {
@@ -1474,13 +1493,20 @@ mod tests {
         assert!(!pg93.sequences);
         assert!(!pg93.procedure_kind);
         assert!(!pg93.bypass_rls);
+        assert!(!pg93.extension_cascade);
         assert!(!pg93.collation_provider);
 
         // 9.5 added `rolbypassrls`.
         let pg94 = CatalogFeatures::from_version_num(90_426);
         assert!(!pg94.bypass_rls);
+        assert!(!pg94.extension_cascade);
         let pg95 = CatalogFeatures::from_version_num(90_500);
         assert!(pg95.bypass_rls);
+        assert!(!pg95.extension_cascade);
+
+        // 9.6 added `CREATE EXTENSION ... CASCADE`.
+        let pg96 = CatalogFeatures::from_version_num(90_600);
+        assert!(pg96.extension_cascade);
 
         // 10 added identity columns, `pg_sequence` and `collprovider`.
         let pg10 = CatalogFeatures::from_version_num(100_000);

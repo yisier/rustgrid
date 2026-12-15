@@ -624,6 +624,7 @@ impl AppView {
             // than leave a window whose account list and grants can no longer be read or saved.
             self.close_create_user_for_connection(index, cx);
             self.close_privilege_manager_for_connection(&connection, cx);
+            self.close_extension_manager_for_connection(&connection, cx);
             let runtime = self.runtime.clone();
             cx.spawn(async move |_this, _cx| {
                 let _ = runtime.spawn(async move { connection.close().await }).await;
