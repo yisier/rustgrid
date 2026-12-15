@@ -3512,6 +3512,12 @@ impl Render for TreePane {
                             app.update(cx, |app, cx| app.focus_tree_search(window, cx));
                         }
                     }))
+                    // `secondary-v` also reaches an open in-place rename editor (a `ui::TextInput`
+                    // nested inside this div): gpui-kit's own `"Input"` context binds `cmd-v`/
+                    // `ctrl-v` to its `Paste` action, and gpui resolves a keystroke from the
+                    // focused element's context chain innermost-first, so the editor's own paste
+                    // wins while it is focused and `TreePaste` only fires when the tree pane itself
+                    // has focus — never both for the same keystroke.
                     .on_action(cx.listener(|this, _: &TreePaste, _window, cx| {
                         // Resolving the paste destination may read the tree's current selection.
                         let app = this.app.clone();
@@ -3753,6 +3759,88 @@ mod nav_tests {
                 app.tree_layout.as_slice(),
                 [GroupEntry::Connection(id)] if id == &node.profile.id
             ));
+        });
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    /// `secondary-v` on the tree pane is bound to `TreePaste`, but an open in-place rename
+    /// editor is a `ui::TextInput` nested inside that same pane, and gpui-kit's own `"Input"`
+    /// context binds `cmd-v`/`ctrl-v` to its own `Paste` action. gpui resolves a keystroke from
+    /// the focused element's context chain innermost-first, so the editor's own paste must win
+    /// while it is focused: pasting a DataGrip clipboard payload there must not import it as a
+    /// connection.
+    #[gpui_kit::test]
+    fn datagrip_paste_does_not_hijack_an_open_rename_editor(cx: &mut gpui::TestAppContext) {
+        use super::{AppView, ConfigStore, Runtime, px};
+        use gpui::{AppContext, ClipboardItem, Keystroke, VisualTestContext, size};
+        use rustgrid_core::DriverRegistry;
+        use std::sync::Arc;
+
+        let path = std::env::temp_dir().join(format!(
+            "rustgrid-tree-rename-paste-{}-{}",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let config = Arc::new(ConfigStore::with_root(&path));
+        let mut registry = DriverRegistry::new();
+        registry.register(Arc::new(rustgrid_sqlite::SqliteDriver::new()));
+        let (app, tree) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            let app = cx.new(|cx| {
+                AppView::new(
+                    Arc::new(registry),
+                    config.clone(),
+                    Arc::new(Runtime::new()),
+                    cx,
+                )
+            });
+            let tree = app.read(cx).tree_pane.clone();
+            (app, tree)
+        });
+        let (window, tree) = crate::app::open_test_window(cx, size(px(400.), px(300.)), tree);
+        let mut cx = VisualTestContext::from_window(window, cx);
+
+        // Opening a new group starts an in-place rename editor; drawing once lets the editor's
+        // lazily created inner kit state come into existence and take the focus
+        // `begin_group_rename` already requested for it.
+        let initial_name = cx.update(|window, cx| {
+            let focus = tree.read(cx).focus_handle();
+            window.focus(&focus, cx);
+            app.update(cx, |app, cx| app.add_group(window, cx));
+            let _ = window.draw(cx);
+            app.read(cx)
+                .group_rename
+                .as_ref()
+                .expect("add_group opens an in-place rename editor")
+                .name
+                .clone()
+        });
+
+        cx.update(|window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(
+                "#DataSourceSettings#\n#BEGIN#\n<data-source name=\"hijacked\"><jdbc-url>jdbc:sqlite:/tmp/hijacked.db</jdbc-url></data-source>\n#END#".into(),
+            ));
+            let os = cx.platform_info().os;
+            let keystroke = Keystroke::parse_with_os("secondary-v", os).unwrap();
+            window.dispatch_keystroke(keystroke, cx);
+        });
+
+        cx.update(|_, cx| {
+            let app = app.read(cx);
+            assert!(
+                app.connections.is_empty(),
+                "pasting into the rename editor must not import a DataGrip connection"
+            );
+            assert!(app.error_dialog.is_none());
+            let edit = app
+                .group_rename
+                .as_ref()
+                .expect("the rename editor is still open");
+            // The editor's own paste must have actually run (proving the keystroke reached it,
+            // not just that nothing happened at all): its text changed and now contains the
+            // clipboard's own marker text, regardless of how it treats the payload's newlines.
+            assert_ne!(edit.name, initial_name);
+            assert!(edit.name.contains("hijacked"));
         });
         std::fs::remove_dir_all(path).unwrap();
     }

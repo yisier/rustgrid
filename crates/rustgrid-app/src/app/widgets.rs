@@ -434,6 +434,7 @@ impl AppView {
                     ))
                     .child(PopupMenuItem::separator())
                     .child(self.import_connections_menu_item(window, cx))
+                    .child(PopupMenuItem::separator())
                     .child(if self.clipboard_has_datagrip(cx) {
                         self.context_item(
                             "tree-paste-connections",
@@ -449,6 +450,7 @@ impl AppView {
                             t!("connection.paste_datagrip").to_string(),
                         )
                     })
+                    .child(PopupMenuItem::separator())
                     .child(self.context_item(
                         "tree-export-connections",
                         t!("connection.export_connection").to_string(),
