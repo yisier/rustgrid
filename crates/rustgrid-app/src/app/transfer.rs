@@ -8,7 +8,10 @@ use std::collections::HashSet;
 use super::file_dialog::open_dialog;
 use super::*;
 use crate::form::now_nanos;
-use rustgrid_config::transfer::{self, ParsedConnections, SourceFormat, TransferConnection};
+use rustgrid_config::transfer::{
+    self, DataGripIssue, DataGripSourceError, ParsedConnections, SourceFormat, TransferConnection,
+    TransferError,
+};
 
 /// Which external format the 导入连接 submenu entry chose.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -91,19 +94,24 @@ impl AppView {
             };
             let path = handle.path().to_path_buf();
             let format = kind.source_format();
-            let result = runtime
+            let result: Result<ParsedConnections, TransferError> = runtime
                 .spawn_blocking(move || {
-                    let content =
-                        std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
-                    transfer::parse_file(&content, format, &path).map_err(|error| error.to_string())
+                    let content = std::fs::read_to_string(&path)
+                        .map_err(|error| TransferError::Parse(error.to_string()))?;
+                    transfer::parse_file(&content, format, &path)
                 })
                 .await
-                .unwrap_or_else(|error| Err(error.to_string()));
+                .unwrap_or_else(|error| Err(TransferError::Parse(error.to_string())));
             let _ = this.update(cx, move |app, cx| match result {
                 Ok(parsed) => app.apply_imported_connections(parsed, None, cx),
                 Err(error) => {
-                    app.error_dialog =
-                        Some(t!("connection.import_failed", error = error).to_string());
+                    app.error_dialog = Some(
+                        t!(
+                            "connection.import_failed",
+                            error = transfer_error_text(&error)
+                        )
+                        .to_string(),
+                    );
                     cx.notify();
                 }
             });
@@ -138,8 +146,13 @@ impl AppView {
         match transfer::parse(&text, SourceFormat::DataGrip) {
             Ok(parsed) => self.apply_imported_connections(parsed, group, cx),
             Err(error) => {
-                self.error_dialog =
-                    Some(t!("connection.import_failed", error = error.to_string()).to_string());
+                self.error_dialog = Some(
+                    t!(
+                        "connection.import_failed",
+                        error = transfer_error_text(&error)
+                    )
+                    .to_string(),
+                );
                 cx.notify();
             }
         }
@@ -218,7 +231,13 @@ impl AppView {
             imported += 1;
         }
 
-        let source_details = (!source_errors.is_empty()).then(|| source_errors.join("\n"));
+        let source_details = (!source_errors.is_empty()).then(|| {
+            source_errors
+                .iter()
+                .map(datagrip_source_error_text)
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
         if imported == 0 {
             let mut message = if unsupported > 0 {
                 t!("connection.import_none_supported").to_string()
@@ -908,6 +927,107 @@ impl AppView {
             );
         }
         flyout.into_any_element()
+    }
+}
+
+/// Resolve a transfer error to localized text. `rustgrid_config::transfer` authors no user-facing
+/// strings (it is not a UI crate); a generic `Parse` error already carries one (from an external
+/// format such as Navicat/DBX, or a JSON/XML syntax failure — out of this app's locale files, like
+/// a driver's own server message), while a `DataGrip` issue is structured data this function maps
+/// onto a locale key.
+fn transfer_error_text(error: &TransferError) -> String {
+    match error {
+        TransferError::Parse(message) => message.clone(),
+        TransferError::DataGrip(issue) => datagrip_issue_text(issue),
+    }
+}
+
+/// Resolve one skipped DataGrip `<data-source>`'s diagnosis to a localized line, keeping its own
+/// `name` attribute (data, not a translatable string) as the label `datagrip_issue_text` prefixes.
+fn datagrip_source_error_text(error: &DataGripSourceError) -> String {
+    match &error.label {
+        Some(label) => format!("{label} — {}", datagrip_issue_text(&error.issue)),
+        None => datagrip_issue_text(&error.issue),
+    }
+}
+
+/// Resolve why a DataGrip source (or one of its JDBC URL settings) could not be converted to the
+/// localized message the UI shows, through `t!` and the locale files.
+fn datagrip_issue_text(issue: &DataGripIssue) -> String {
+    match issue {
+        DataGripIssue::InvalidXml(error) => {
+            t!("connection.datagrip_invalid_xml", error = error).to_string()
+        }
+        DataGripIssue::UnclosedXmlWrapper => {
+            t!("connection.datagrip_unclosed_xml_wrapper").to_string()
+        }
+        DataGripIssue::NoDataSourceFound => t!("connection.datagrip_no_data_source").to_string(),
+        DataGripIssue::Other(reason) => reason.clone(),
+        DataGripIssue::InvalidSqlServerTcpPort => {
+            t!("connection.datagrip_invalid_sqlserver_port").to_string()
+        }
+        DataGripIssue::SqlServerNamedInstanceNeedsPort => {
+            t!("connection.datagrip_sqlserver_named_instance_needs_port").to_string()
+        }
+        DataGripIssue::UnsupportedOracleUrlParameters(protocol) => t!(
+            "connection.datagrip_oracle_unsupported_params",
+            protocol = protocol
+        )
+        .to_string(),
+        DataGripIssue::PostgresRequiresPemClientKey => {
+            t!("connection.datagrip_postgres_requires_pem_key").to_string()
+        }
+        DataGripIssue::NonLocalSqliteFileUriAuthority => {
+            t!("connection.datagrip_sqlite_non_local_authority").to_string()
+        }
+        DataGripIssue::UnsupportedSqliteFileUriMode => {
+            t!("connection.datagrip_sqlite_unsupported_mode").to_string()
+        }
+        DataGripIssue::UnsupportedSqliteFileUriParameter => {
+            t!("connection.datagrip_sqlite_unsupported_param").to_string()
+        }
+        DataGripIssue::InvalidSqliteFilename => {
+            t!("connection.datagrip_sqlite_invalid_filename").to_string()
+        }
+        DataGripIssue::InvalidJdbcUtf8 => t!("connection.datagrip_invalid_jdbc_utf8").to_string(),
+        DataGripIssue::InvalidSqlServerBraceQuotedProperty => {
+            t!("connection.datagrip_invalid_sqlserver_brace_property").to_string()
+        }
+        DataGripIssue::UnsupportedPostgresSslModeAllow => {
+            t!("connection.datagrip_postgres_sslmode_allow").to_string()
+        }
+        DataGripIssue::UnknownPostgresSslMode => {
+            t!("connection.datagrip_unknown_postgres_sslmode").to_string()
+        }
+        DataGripIssue::UnsupportedMariaDbSslModeAllow => {
+            t!("connection.datagrip_mariadb_sslmode_allow").to_string()
+        }
+        DataGripIssue::UnknownMariaDbSslMode => {
+            t!("connection.datagrip_unknown_mariadb_sslmode").to_string()
+        }
+        DataGripIssue::UnsupportedMariaDbCertTrust => {
+            t!("connection.datagrip_mariadb_cert_trust").to_string()
+        }
+        DataGripIssue::UnknownMySqlSslMode => {
+            t!("connection.datagrip_unknown_mysql_sslmode").to_string()
+        }
+        DataGripIssue::UnsupportedJtdsSslMode(mode) => {
+            t!("connection.datagrip_jtds_sslmode", mode = mode).to_string()
+        }
+        DataGripIssue::UnknownJtdsSslMode => {
+            t!("connection.datagrip_unknown_jtds_sslmode").to_string()
+        }
+        DataGripIssue::UnsupportedSqlServerEncryptStrict => {
+            t!("connection.datagrip_sqlserver_encrypt_strict").to_string()
+        }
+        DataGripIssue::UnknownSqlServerEncryptValue => {
+            t!("connection.datagrip_unknown_sqlserver_encrypt").to_string()
+        }
+        DataGripIssue::UnresolvedPathMacro(token) => t!(
+            "connection.datagrip_unresolved_path_macro",
+            macro_name = token
+        )
+        .to_string(),
     }
 }
 

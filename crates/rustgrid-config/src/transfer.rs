@@ -132,8 +132,11 @@ pub struct ParsedConnections {
     pub connections: Vec<TransferConnection>,
     pub groups: Vec<GroupEntry>,
     pub skipped: usize,
-    /// Conversion diagnostics for sources counted in `skipped`.
-    pub source_errors: Vec<String>,
+    /// Conversion diagnostics for DataGrip sources counted in `skipped`. Carries structured data
+    /// (`DataGripIssue`), not an English sentence: this crate authors no user-facing text (see
+    /// AGENTS.md's internationalization rule), so the app resolves each issue through `t!` and the
+    /// locale files. `Display` is still provided for logs, tests and any other non-UI consumer.
+    pub source_errors: Vec<DataGripSourceError>,
     pub passwords_failed: usize,
 }
 
@@ -141,6 +144,146 @@ pub struct ParsedConnections {
 pub enum TransferError {
     #[error("could not parse the connection file: {0}")]
     Parse(String),
+    /// A DataGrip source could not be converted; see [`DataGripIssue`].
+    #[error("{0}")]
+    DataGrip(DataGripIssue),
+}
+
+/// One DataGrip `<data-source>` that was skipped, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataGripSourceError {
+    /// The data source's own `name` attribute, when it has one.
+    pub label: Option<String>,
+    pub issue: DataGripIssue,
+}
+
+impl std::fmt::Display for DataGripSourceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.label {
+            Some(label) => write!(f, "{label} — {}", self.issue),
+            None => write!(f, "{}", self.issue),
+        }
+    }
+}
+
+/// Why a DataGrip/IntelliJ IDEA `<data-source>` (or one of its JDBC URL settings) could not be
+/// converted into a RustGrid connection. This crate carries no user-facing text for these — the
+/// app resolves each variant to a localized message through `t!` and the locale files; `Display`
+/// exists only for logs, tests and any other non-UI consumer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DataGripIssue {
+    /// The XML itself could not be parsed (`error` is the underlying parser's own message).
+    InvalidXml(String),
+    /// The clipboard payload's `#DataSourceSettings#`/`#BEGIN#`/`#END#` wrapper (or a file's
+    /// `<project><component>`) was not closed.
+    UnclosedXmlWrapper,
+    /// No `<data-source>` element was found in the document.
+    NoDataSourceFound,
+    /// A defensive fallback for a generic parse error that was not converted to a structured
+    /// issue; should not occur in practice.
+    Other(String),
+    InvalidSqlServerTcpPort,
+    SqlServerNamedInstanceNeedsPort,
+    /// `protocol` is `TCP` or `TCPS`.
+    UnsupportedOracleUrlParameters(String),
+    PostgresRequiresPemClientKey,
+    NonLocalSqliteFileUriAuthority,
+    UnsupportedSqliteFileUriMode,
+    UnsupportedSqliteFileUriParameter,
+    InvalidSqliteFilename,
+    InvalidJdbcUtf8,
+    InvalidSqlServerBraceQuotedProperty,
+    UnsupportedPostgresSslModeAllow,
+    UnknownPostgresSslMode,
+    UnsupportedMariaDbSslModeAllow,
+    UnknownMariaDbSslMode,
+    UnsupportedMariaDbCertTrust,
+    UnknownMySqlSslMode,
+    /// `mode` is `request` or `authenticate`.
+    UnsupportedJtdsSslMode(String),
+    UnknownJtdsSslMode,
+    UnsupportedSqlServerEncryptStrict,
+    UnknownSqlServerEncryptValue,
+    /// The macro token that could not be resolved, e.g. `$ProjectFileDir$` or `$MODULE_DIR$`.
+    UnresolvedPathMacro(String),
+}
+
+impl std::fmt::Display for DataGripIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidXml(error) => write!(f, "invalid XML: {error}"),
+            Self::UnclosedXmlWrapper => write!(f, "unclosed DataGrip XML wrapper"),
+            Self::NoDataSourceFound => write!(f, "no <data-source> element found"),
+            Self::Other(reason) => write!(f, "{reason}"),
+            Self::InvalidSqlServerTcpPort => write!(f, "Invalid SQL Server JDBC TCP port."),
+            Self::SqlServerNamedInstanceNeedsPort => write!(
+                f,
+                "A SQL Server named instance requires an explicit TCP port in RustGrid. Add the \
+                 instance's TCP port and import again."
+            ),
+            Self::UnsupportedOracleUrlParameters(protocol) => write!(
+                f,
+                "RustGrid cannot preserve Oracle JDBC {protocol} URL parameters."
+            ),
+            Self::PostgresRequiresPemClientKey => write!(
+                f,
+                "PostgreSQL requires a PEM client key. Replace the sslkey path with a PEM key \
+                 and import again."
+            ),
+            Self::NonLocalSqliteFileUriAuthority => {
+                write!(
+                    f,
+                    "RustGrid cannot preserve a non-local SQLite file URI authority."
+                )
+            }
+            Self::UnsupportedSqliteFileUriMode => write!(
+                f,
+                "RustGrid only supports mode=ro and mode=rw in SQLite file URIs."
+            ),
+            Self::UnsupportedSqliteFileUriParameter => {
+                write!(
+                    f,
+                    "RustGrid cannot preserve this SQLite file URI parameter."
+                )
+            }
+            Self::InvalidSqliteFilename => {
+                write!(f, "RustGrid requires a valid on-disk SQLite filename.")
+            }
+            Self::InvalidJdbcUtf8 => write!(f, "invalid UTF-8 in JDBC URL"),
+            Self::InvalidSqlServerBraceQuotedProperty => {
+                write!(f, "Invalid brace-quoted SQL Server JDBC property.")
+            }
+            Self::UnsupportedPostgresSslModeAllow => {
+                write!(f, "RustGrid cannot preserve PostgreSQL JDBC sslmode=allow.")
+            }
+            Self::UnknownPostgresSslMode => write!(f, "unknown PostgreSQL JDBC sslmode"),
+            Self::UnsupportedMariaDbSslModeAllow => {
+                write!(f, "RustGrid cannot preserve MariaDB JDBC sslMode=allow.")
+            }
+            Self::UnknownMariaDbSslMode => write!(f, "unknown MariaDB JDBC sslMode"),
+            Self::UnsupportedMariaDbCertTrust => write!(
+                f,
+                "RustGrid cannot preserve the custom MariaDB JDBC certificate trust settings."
+            ),
+            Self::UnknownMySqlSslMode => write!(f, "unknown MySQL JDBC sslMode"),
+            Self::UnsupportedJtdsSslMode(mode) => {
+                write!(f, "RustGrid cannot preserve jTDS ssl={mode}.")
+            }
+            Self::UnknownJtdsSslMode => write!(f, "Unknown jTDS ssl mode."),
+            Self::UnsupportedSqlServerEncryptStrict => {
+                write!(
+                    f,
+                    "RustGrid cannot preserve SQL Server JDBC encrypt=strict."
+                )
+            }
+            Self::UnknownSqlServerEncryptValue => {
+                write!(f, "Unknown SQL Server JDBC encrypt value.")
+            }
+            Self::UnresolvedPathMacro(token) => {
+                write!(f, "Could not resolve the {token} path macro.")
+            }
+        }
+    }
 }
 
 /// Parse `content` as `format`.
@@ -837,7 +980,7 @@ fn parse_datagrip(
     loop {
         match reader.read_event().map_err(datagrip_xml_error)? {
             Event::Eof if wrapper_depth != 0 => {
-                return Err(datagrip_xml_error("unclosed DataGrip XML wrapper"));
+                return Err(TransferError::DataGrip(DataGripIssue::UnclosedXmlWrapper));
             }
             Event::Eof => break,
             Event::Start(element)
@@ -849,13 +992,19 @@ fn parse_datagrip(
                 match datagrip_connection(name.as_deref(), fields, project_dir) {
                     Ok(Some(connection)) => parsed.connections.push(connection),
                     Ok(None) => parsed.skipped += 1,
-                    Err(TransferError::Parse(reason)) => {
+                    Err(error) => {
                         parsed.skipped += 1;
-                        let label = name.as_deref().filter(|name| !name.trim().is_empty());
-                        parsed.source_errors.push(match label {
-                            Some(name) => format!("{name} — {reason}"),
-                            None => reason,
-                        });
+                        let issue = match error {
+                            TransferError::DataGrip(issue) => issue,
+                            TransferError::Parse(reason) => DataGripIssue::Other(reason),
+                        };
+                        let label = name
+                            .as_deref()
+                            .filter(|name| !name.trim().is_empty())
+                            .map(str::to_owned);
+                        parsed
+                            .source_errors
+                            .push(DataGripSourceError { label, issue });
                     }
                 }
             }
@@ -871,9 +1020,7 @@ fn parse_datagrip(
         }
     }
     if !found {
-        return Err(TransferError::Parse(
-            "no <data-source> element found".to_string(),
-        ));
+        return Err(TransferError::DataGrip(DataGripIssue::NoDataSourceFound));
     }
     Ok(parsed)
 }
@@ -907,7 +1054,7 @@ impl DataGripFields {
 }
 
 fn datagrip_xml_error(error: impl std::fmt::Display) -> TransferError {
-    TransferError::Parse(format!("invalid XML: {error}"))
+    TransferError::DataGrip(DataGripIssue::InvalidXml(error.to_string()))
 }
 
 /// Read direct children up to the matching end of this source.
@@ -1110,9 +1257,7 @@ fn datagrip_connection(
                 .get("portnumber")
                 .map(|value| value.trim().parse::<u16>())
                 .transpose()
-                .map_err(|_| {
-                    TransferError::Parse("Invalid SQL Server JDBC TCP port.".to_string())
-                })?;
+                .map_err(|_| TransferError::DataGrip(DataGripIssue::InvalidSqlServerTcpPort))?;
             let instance = host
                 .split_once('\\')
                 .map(|(_, instance)| instance)
@@ -1126,8 +1271,8 @@ fn datagrip_connection(
                 .filter(|instance| !instance.is_empty());
             if let Some(instance) = instance {
                 if port.is_none_or(|port| port == 0) {
-                    return Err(TransferError::Parse(
-                        "A SQL Server named instance requires an explicit TCP port in RustGrid. Add the instance's TCP port and import again.".to_string(),
+                    return Err(TransferError::DataGrip(
+                        DataGripIssue::SqlServerNamedInstanceNeedsPort,
                     ));
                 }
                 if !host.contains('\\') {
@@ -1160,10 +1305,11 @@ fn datagrip_connection(
                 // The thin driver accepts Easy Connect strings but does not parse their
                 // JDBC query options, which can include wallet and certificate settings.
                 if address.contains('?') {
-                    return Err(TransferError::Parse(format!(
-                        "RustGrid cannot preserve Oracle JDBC {} URL parameters.",
-                        protocol.to_ascii_uppercase()
-                    )));
+                    return Err(TransferError::DataGrip(
+                        DataGripIssue::UnsupportedOracleUrlParameters(
+                            protocol.to_ascii_uppercase(),
+                        ),
+                    ));
                 }
                 let address = address.strip_prefix("//").unwrap_or(address);
                 options.insert(
@@ -1258,8 +1404,8 @@ fn datagrip_connection(
                             )
                         })
                 {
-                    return Err(TransferError::Parse(
-                        "PostgreSQL requires a PEM client key. Replace the sslkey path with a PEM key and import again.".to_string(),
+                    return Err(TransferError::DataGrip(
+                        DataGripIssue::PostgresRequiresPemClientKey,
                     ));
                 }
                 settings.tls.key = key;
@@ -1390,8 +1536,8 @@ fn parse_sqlite_file_uri(uri: &str) -> Result<(String, bool), TransferError> {
                 &authority_path[slash..]
             }
             _ => {
-                return Err(TransferError::Parse(
-                    "RustGrid cannot preserve a non-local SQLite file URI authority.".to_string(),
+                return Err(TransferError::DataGrip(
+                    DataGripIssue::NonLocalSqliteFileUriAuthority,
                 ));
             }
         }
@@ -1412,13 +1558,13 @@ fn parse_sqlite_file_uri(uri: &str) -> Result<(String, bool), TransferError> {
             ("mode", "ro") => read_only = true,
             ("mode", "rw") => read_only = false,
             ("mode", _) => {
-                return Err(TransferError::Parse(
-                    "RustGrid only supports mode=ro and mode=rw in SQLite file URIs.".to_string(),
+                return Err(TransferError::DataGrip(
+                    DataGripIssue::UnsupportedSqliteFileUriMode,
                 ));
             }
             _ => {
-                return Err(TransferError::Parse(
-                    "RustGrid cannot preserve this SQLite file URI parameter.".to_string(),
+                return Err(TransferError::DataGrip(
+                    DataGripIssue::UnsupportedSqliteFileUriParameter,
                 ));
             }
         }
@@ -1426,8 +1572,8 @@ fn parse_sqlite_file_uri(uri: &str) -> Result<(String, bool), TransferError> {
 
     let filename = decode_jdbc_component(filename)?;
     if filename.is_empty() || filename == ":memory:" || filename.contains('\0') {
-        return Err(TransferError::Parse(
-            "RustGrid requires a valid on-disk SQLite filename.".to_string(),
+        return Err(TransferError::DataGrip(
+            DataGripIssue::InvalidSqliteFilename,
         ));
     }
     #[cfg(windows)]
@@ -1448,7 +1594,7 @@ fn decode_jdbc_component(value: &str) -> Result<String, TransferError> {
     percent_encoding::percent_decode_str(value)
         .decode_utf8()
         .map(|decoded| decoded.into_owned())
-        .map_err(|_| TransferError::Parse("invalid UTF-8 in JDBC URL".to_string()))
+        .map_err(|_| TransferError::DataGrip(DataGripIssue::InvalidJdbcUtf8))
 }
 
 /// `host[:port][;key=value;key=value...]` — SQL Server's own JDBC shape, where the database name
@@ -1528,8 +1674,8 @@ fn parse_sqlserver_jdbc_property_value(raw: &str) -> Result<(String, &str), Tran
         }
         break;
     }
-    Err(TransferError::Parse(
-        "Invalid brace-quoted SQL Server JDBC property.".to_string(),
+    Err(TransferError::DataGrip(
+        DataGripIssue::InvalidSqlServerBraceQuotedProperty,
     ))
 }
 
@@ -1633,12 +1779,13 @@ fn jdbc_postgres_tls_mode(params: &BTreeMap<String, String>) -> Result<TlsMode, 
         );
     };
     if mode.trim().eq_ignore_ascii_case("allow") {
-        return Err(TransferError::Parse(
-            "RustGrid cannot preserve PostgreSQL JDBC sslmode=allow.".to_string(),
+        return Err(TransferError::DataGrip(
+            DataGripIssue::UnsupportedPostgresSslModeAllow,
         ));
     }
-    jdbc_hyphenated_tls_mode(mode)
-        .ok_or_else(|| TransferError::Parse("unknown PostgreSQL JDBC sslmode".to_string()))
+    jdbc_hyphenated_tls_mode(mode).ok_or(TransferError::DataGrip(
+        DataGripIssue::UnknownPostgresSslMode,
+    ))
 }
 
 fn jdbc_hyphenated_tls_mode(mode: &str) -> Option<TlsMode> {
@@ -1662,12 +1809,13 @@ fn jdbc_mariadb_tls_mode(
             "verify_ca" => TlsMode::VerifyCa,
             "verify_full" | "true" | "1" => TlsMode::VerifyIdentity,
             "allow" => {
-                return Err(TransferError::Parse(
-                    "RustGrid cannot preserve MariaDB JDBC sslMode=allow.".to_string(),
+                return Err(TransferError::DataGrip(
+                    DataGripIssue::UnsupportedMariaDbSslModeAllow,
                 ));
             }
-            _ => jdbc_hyphenated_tls_mode(mode)
-                .ok_or_else(|| TransferError::Parse("unknown MariaDB JDBC sslMode".to_string()))?,
+            _ => jdbc_hyphenated_tls_mode(mode).ok_or(TransferError::DataGrip(
+                DataGripIssue::UnknownMariaDbSslMode,
+            ))?,
         }
     } else if let Some(use_ssl) = params.get("usessl").or_else(|| params.get("ssl")) {
         if !truthy_param(Some(use_ssl)) {
@@ -1691,9 +1839,8 @@ fn jdbc_mariadb_tls_mode(
             .iter()
             .any(|key| params.contains_key(*key))
     {
-        return Err(TransferError::Parse(
-            "RustGrid cannot preserve the custom MariaDB JDBC certificate trust settings."
-                .to_string(),
+        return Err(TransferError::DataGrip(
+            DataGripIssue::UnsupportedMariaDbCertTrust,
         ));
     }
     Ok(mode)
@@ -1707,9 +1854,7 @@ fn jdbc_mysql_tls_mode(params: &BTreeMap<String, String>) -> Result<TlsMode, Tra
             "required" => Ok(TlsMode::Required),
             "verify_ca" => Ok(TlsMode::VerifyCa),
             "verify_identity" => Ok(TlsMode::VerifyIdentity),
-            _ => Err(TransferError::Parse(
-                "unknown MySQL JDBC sslMode".to_string(),
-            )),
+            _ => Err(TransferError::DataGrip(DataGripIssue::UnknownMySqlSslMode)),
         };
     }
     if params.contains_key("usessl") && !truthy_param(params.get("usessl")) {
@@ -1741,10 +1886,10 @@ fn jdbc_sqlserver_tls_mode(
             None | Some("off") => Ok(TlsMode::Disabled),
             Some("require") => Ok(TlsMode::Required),
             // Tiberius cannot fall back like request or validate just the CA like authenticate.
-            Some(mode @ ("request" | "authenticate")) => Err(TransferError::Parse(format!(
-                "RustGrid cannot preserve jTDS ssl={mode}."
-            ))),
-            Some(_) => Err(TransferError::Parse("Unknown jTDS ssl mode.".to_string())),
+            Some(mode @ ("request" | "authenticate")) => Err(TransferError::DataGrip(
+                DataGripIssue::UnsupportedJtdsSslMode(mode.to_owned()),
+            )),
+            Some(_) => Err(TransferError::DataGrip(DataGripIssue::UnknownJtdsSslMode)),
         };
     }
 
@@ -1762,13 +1907,13 @@ fn jdbc_sqlserver_tls_mode(
         Some(value) if value == "true" => true,
         Some(value) if value == "false" => false,
         Some(value) if value == "strict" => {
-            return Err(TransferError::Parse(
-                "RustGrid cannot preserve SQL Server JDBC encrypt=strict.".to_string(),
+            return Err(TransferError::DataGrip(
+                DataGripIssue::UnsupportedSqlServerEncryptStrict,
             ));
         }
         Some(_) => {
-            return Err(TransferError::Parse(
-                "Unknown SQL Server JDBC encrypt value.".to_string(),
+            return Err(TransferError::DataGrip(
+                DataGripIssue::UnknownSqlServerEncryptValue,
             ));
         }
     };
@@ -1801,7 +1946,9 @@ fn expand_datagrip_macros(
     let mut expanded = value.to_owned();
     if expanded.contains("$ProjectFileDir$") {
         let project_dir = project_dir.and_then(Path::to_str).ok_or_else(|| {
-            TransferError::Parse("Could not resolve the $ProjectFileDir$ path macro.".to_string())
+            TransferError::DataGrip(DataGripIssue::UnresolvedPathMacro(
+                "$ProjectFileDir$".to_string(),
+            ))
         })?;
         expanded = expanded.replace("$ProjectFileDir$", project_dir);
     }
@@ -1809,13 +1956,15 @@ fn expand_datagrip_macros(
         let home = directories::BaseDirs::new()
             .map(|dirs| dirs.home_dir().display().to_string())
             .ok_or_else(|| {
-                TransferError::Parse("Could not resolve the $USER_HOME$ path macro.".to_string())
+                TransferError::DataGrip(DataGripIssue::UnresolvedPathMacro(
+                    "$USER_HOME$".to_string(),
+                ))
             })?;
         expanded = expanded.replace("$USER_HOME$", &home);
     }
     if let Some(unknown) = unresolved_macro(&expanded) {
-        return Err(TransferError::Parse(format!(
-            "Could not resolve the {unknown} path macro."
+        return Err(TransferError::DataGrip(DataGripIssue::UnresolvedPathMacro(
+            unknown.to_string(),
         )));
     }
     Ok(expanded)
@@ -2456,7 +2605,7 @@ mod tests {
         let unclosed = r#"<data-source><jdbc-url>jdbc:sqlserver://db;databaseName={Sales;Archive;encrypt=false</jdbc-url></data-source>"#;
         let parsed = parse(unclosed, SourceFormat::DataGrip).unwrap();
         assert!(parsed.connections.is_empty());
-        assert!(parsed.source_errors[0].contains("brace-quoted"));
+        assert!(parsed.source_errors[0].to_string().contains("brace-quoted"));
     }
 
     #[test]
@@ -2530,7 +2679,11 @@ mod tests {
         let parsed = parse(xml, SourceFormat::DataGrip).unwrap();
         assert!(parsed.connections.is_empty());
         assert_eq!(parsed.skipped, 1);
-        assert!(parsed.source_errors[0].contains("sslMode=allow"));
+        assert!(
+            parsed.source_errors[0]
+                .to_string()
+                .contains("sslMode=allow")
+        );
     }
 
     #[test]
@@ -2538,7 +2691,7 @@ mod tests {
         let xml = r#"<data-source name="reporting"><jdbc-url>jdbc:sqlserver://db;encrypt=strict;trustServerCertificate=true</jdbc-url></data-source>"#;
         let parsed = parse(xml, SourceFormat::DataGrip).unwrap();
         assert_eq!(parsed.skipped, 1);
-        let error = &parsed.source_errors[0];
+        let error = parsed.source_errors[0].to_string();
         assert!(error.contains("reporting"));
         assert!(error.contains("encrypt=strict"));
     }
@@ -2674,7 +2827,7 @@ mod tests {
             let xml = format!("<data-source><jdbc-url>jdbc:{url}</jdbc-url></data-source>");
             let parsed = parse(&xml, SourceFormat::DataGrip).unwrap();
             assert_eq!(parsed.skipped, 1);
-            let error = &parsed.source_errors[0];
+            let error = parsed.source_errors[0].to_string();
             assert!(error.contains(message), "{url}: {error}");
         }
     }
@@ -2721,7 +2874,7 @@ mod tests {
         let xml = r#"<data-source name="reporting"><jdbc-url>jdbc:postgresql://db/app?ssl=true&amp;sslkey=/certs/client%2EPK8</jdbc-url></data-source>"#;
         let parsed = parse(xml, SourceFormat::DataGrip).unwrap();
         assert_eq!(parsed.skipped, 1);
-        let error = &parsed.source_errors[0];
+        let error = parsed.source_errors[0].to_string();
         assert!(error.contains("reporting"));
         assert!(error.contains("PEM client key"));
     }
@@ -2767,8 +2920,8 @@ mod tests {
         let parsed = parse(xml, SourceFormat::DataGrip).unwrap();
         assert_eq!(parsed.skipped, 2);
         assert_eq!(parsed.source_errors.len(), 2);
-        assert!(parsed.source_errors[0].contains("strict"));
-        assert!(parsed.source_errors[1].contains("pkcs12"));
+        assert!(parsed.source_errors[0].to_string().contains("strict"));
+        assert!(parsed.source_errors[1].to_string().contains("pkcs12"));
         assert_eq!(parsed.connections.len(), 1);
         let profile = &parsed.connections[0];
         assert_eq!(profile.host, "::1");
@@ -2803,7 +2956,7 @@ mod tests {
             } else {
                 assert!(parsed.connections.is_empty());
                 assert_eq!(parsed.skipped, 1);
-                assert!(parsed.source_errors[0].contains("jtds"));
+                assert!(parsed.source_errors[0].to_string().contains("jtds"));
             }
         }
     }
@@ -2843,7 +2996,11 @@ mod tests {
         let xml = "<data-source><jdbc-url>jdbc:oracle:thin:@tcps://db:1522/app?wallet_location=/wallet</jdbc-url></data-source>";
         let parsed = parse(xml, SourceFormat::DataGrip).unwrap();
         assert!(parsed.connections.is_empty());
-        assert!(parsed.source_errors[0].contains("TCPS URL parameters"));
+        assert!(
+            parsed.source_errors[0]
+                .to_string()
+                .contains("TCPS URL parameters")
+        );
     }
 
     #[test]
@@ -2868,7 +3025,7 @@ mod tests {
             "<data-source><jdbc-url>jdbc:sqlite:$MODULE_DIR$/data/app.db</jdbc-url></data-source>";
         let parsed = parse(xml, SourceFormat::DataGrip).unwrap();
         assert!(parsed.connections.is_empty());
-        assert!(parsed.source_errors[0].contains("$MODULE_DIR$"));
+        assert!(parsed.source_errors[0].to_string().contains("$MODULE_DIR$"));
     }
 
     #[test]
@@ -2883,7 +3040,11 @@ mod tests {
         let database = file.connections[0].database.as_deref().unwrap();
         assert_eq!(Path::new(database), project.join("data/app.db"));
         assert!(clipboard.connections.is_empty());
-        assert!(clipboard.source_errors[0].contains("$ProjectFileDir$"));
+        assert!(
+            clipboard.source_errors[0]
+                .to_string()
+                .contains("$ProjectFileDir$")
+        );
     }
 
     #[test]
@@ -2956,7 +3117,10 @@ mod tests {
             let parsed = parse(&xml, SourceFormat::DataGrip).unwrap();
             assert!(parsed.connections.is_empty(), "{url}");
             assert_eq!(parsed.skipped, 1, "{url}");
-            assert!(parsed.source_errors[0].contains(diagnostic), "{url}");
+            assert!(
+                parsed.source_errors[0].to_string().contains(diagnostic),
+                "{url}"
+            );
         }
     }
 
