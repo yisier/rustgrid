@@ -10,6 +10,37 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [0.1.25] - 2026-12-16
+
+### Added
+
+- Grid: a resizable bottom Edit panel (F2) edits long text
+  ([#80](https://github.com/yisier/rustgrid/issues/80)), JSON, hex and images; Save (Ctrl+S) applies
+  and commits the change and Close (Esc) discards it. Query results open the same panel.
+- PostgreSQL: extension management from a database's right-click menu — browse, install, update,
+  relocate, comment and drop extensions
+  ([#101](https://github.com/yisier/rustgrid/issues/101)).
+- Spatial: geometry columns show as WKT and preview natively in the Edit panel's Geometry tab with SRID
+  and Swap X/Y; SQL export and backups use the engine's spatial constructors, and non-ASCII text no
+  longer breaks parsing.
+- Connections: Test Connection can be stopped, and a blank connection name is generated.
+- The main window remembers its size, position and maximized state with Restore on startup
+  ([#103](https://github.com/yisier/rustgrid/issues/103)).
+
+### Changed
+
+- Table Designer: the sub-tabs form a segmented strip above the toolbar.
+- Object toolbar: table actions are shortened to Open, Design, New and Delete.
+- Hover tooltips and context menus show each command's keyboard shortcut.
+
+### Fixed
+
+- MySQL: servers without a usable `INFORMATION_SCHEMA` list tables, show data and design tables
+  ([#91](https://github.com/yisier/rustgrid/issues/91)).
+- MySQL: filter values use standard SQL literals, so servers such as Doris accept them.
+- Connection Tree: branches can collapse while searching
+  ([#102](https://github.com/yisier/rustgrid/issues/102)).
+
 ## [0.1.24] - 2026-12-13
 
 ### Added

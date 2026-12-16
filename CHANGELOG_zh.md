@@ -6,6 +6,34 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.25] - 2026-12-16
+
+### 新增
+
+- 表格：可调整高度的底部「编辑」面板（F2）可编辑超长文本
+  （[#80](https://github.com/yisier/rustgrid/issues/80)）、JSON、十六进制和图像；保存（Ctrl+S）应用并提交修改，
+  关闭（Esc）放弃修改。查询结果也可打开同一面板。
+- PostgreSQL：数据库右键菜单新增「扩展管理」，可查看、安装、更新、更改模式、编辑注释和删除扩展
+  （[#101](https://github.com/yisier/rustgrid/issues/101)）。
+- 空间字段：几何列显示为 WKT，可在编辑面板的「图形」标签中原生预览（含 SRID 与 交换 X/Y）；SQL 导出和备份
+  使用引擎的空间构造函数，非 ASCII 文本也不再导致解析崩溃。
+- 连接：测试连接可中途停止，连接名留空时自动生成。
+- 主窗口记住大小、位置和最大化状态（随「启动时恢复」）
+  （[#103](https://github.com/yisier/rustgrid/issues/103)）。
+
+### 变更
+
+- 表设计器：子标签改为工具栏上方的分段标签栏。
+- 对象工具栏：表操作名称缩短为 打开、设计、新建、删除。
+- 悬停提示和右键菜单显示各命令的快捷键。
+
+### 修复
+
+- MySQL：没有可用 `INFORMATION_SCHEMA` 的服务器也能列出表、显示数据并设计表
+  （[#91](https://github.com/yisier/rustgrid/issues/91)）。
+- MySQL：筛选值改用标准 SQL 字面量，Doris 等服务器可正常识别。
+- 连接树：搜索时可折叠分支（[#102](https://github.com/yisier/rustgrid/issues/102)）。
+
 ## [0.1.24] - 2026-12-13
 
 ### 新增
