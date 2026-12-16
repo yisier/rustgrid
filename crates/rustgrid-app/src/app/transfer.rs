@@ -955,14 +955,12 @@ fn datagrip_source_error_text(error: &DataGripSourceError) -> String {
 /// localized message the UI shows, through `t!` and the locale files.
 fn datagrip_issue_text(issue: &DataGripIssue) -> String {
     match issue {
-        DataGripIssue::InvalidXml(error) => {
-            t!("connection.datagrip_invalid_xml", error = error).to_string()
-        }
+        DataGripIssue::InvalidXml => t!("connection.datagrip_invalid_xml").to_string(),
         DataGripIssue::UnclosedXmlWrapper => {
             t!("connection.datagrip_unclosed_xml_wrapper").to_string()
         }
         DataGripIssue::NoDataSourceFound => t!("connection.datagrip_no_data_source").to_string(),
-        DataGripIssue::Other(reason) => reason.clone(),
+        DataGripIssue::Other => t!("connection.datagrip_other").to_string(),
         DataGripIssue::InvalidSqlServerTcpPort => {
             t!("connection.datagrip_invalid_sqlserver_port").to_string()
         }

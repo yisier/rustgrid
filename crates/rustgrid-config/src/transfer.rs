@@ -172,16 +172,19 @@ impl std::fmt::Display for DataGripSourceError {
 /// exists only for logs, tests and any other non-UI consumer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataGripIssue {
-    /// The XML itself could not be parsed (`error` is the underlying parser's own message).
-    InvalidXml(String),
+    /// The XML itself could not be parsed. The underlying parser's own message stays out of the
+    /// variant so the UI never surfaces English / library-locale text; use `Display` only for
+    /// logs and tests.
+    InvalidXml,
     /// The clipboard payload's `#DataSourceSettings#`/`#BEGIN#`/`#END#` wrapper (or a file's
     /// `<project><component>`) was not closed.
     UnclosedXmlWrapper,
     /// No `<data-source>` element was found in the document.
     NoDataSourceFound,
     /// A defensive fallback for a generic parse error that was not converted to a structured
-    /// issue; should not occur in practice.
-    Other(String),
+    /// issue; should not occur in practice. Carries no free-form text so the UI can resolve it
+    /// through a locale key.
+    Other,
     InvalidSqlServerTcpPort,
     SqlServerNamedInstanceNeedsPort,
     /// `protocol` is `TCP` or `TCPS`.
@@ -211,10 +214,10 @@ pub enum DataGripIssue {
 impl std::fmt::Display for DataGripIssue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InvalidXml(error) => write!(f, "invalid XML: {error}"),
+            Self::InvalidXml => write!(f, "invalid XML"),
             Self::UnclosedXmlWrapper => write!(f, "unclosed DataGrip XML wrapper"),
             Self::NoDataSourceFound => write!(f, "no <data-source> element found"),
-            Self::Other(reason) => write!(f, "{reason}"),
+            Self::Other => write!(f, "could not convert this DataGrip data source"),
             Self::InvalidSqlServerTcpPort => write!(f, "Invalid SQL Server JDBC TCP port."),
             Self::SqlServerNamedInstanceNeedsPort => write!(
                 f,
@@ -996,7 +999,9 @@ fn parse_datagrip(
                         parsed.skipped += 1;
                         let issue = match error {
                             TransferError::DataGrip(issue) => issue,
-                            TransferError::Parse(reason) => DataGripIssue::Other(reason),
+                            // Generic parse fallout has no structured variant yet; keep the
+                            // payload out of the issue so the UI never shows English text.
+                            TransferError::Parse(_) => DataGripIssue::Other,
                         };
                         let label = name
                             .as_deref()
@@ -1015,7 +1020,9 @@ fn parse_datagrip(
                 parsed.skipped += 1;
             }
             Event::Start(_) => wrapper_depth += 1,
-            Event::End(_) => wrapper_depth -= 1,
+            // An End with no matching Start (malformed wrapper around `<data-source>`) must not
+            // underflow `usize` — saturate instead of `-= 1`.
+            Event::End(_) => wrapper_depth = wrapper_depth.saturating_sub(1),
             _ => {}
         }
     }
@@ -1053,8 +1060,11 @@ impl DataGripFields {
     }
 }
 
-fn datagrip_xml_error(error: impl std::fmt::Display) -> TransferError {
-    TransferError::DataGrip(DataGripIssue::InvalidXml(error.to_string()))
+fn datagrip_xml_error(_error: impl std::fmt::Display) -> TransferError {
+    // Drop the parser's own message: it is English / library-locale and must not reach the UI
+    // through `DataGripIssue` (see AGENTS.md internationalization). Call sites still pass the
+    // detail so a future logger can record it without changing every map_err.
+    TransferError::DataGrip(DataGripIssue::InvalidXml)
 }
 
 /// Read direct children up to the matching end of this source.
@@ -2890,6 +2900,21 @@ mod tests {
         ] {
             assert!(parse(&format!("{source}{tail}"), SourceFormat::DataGrip).is_err());
         }
+    }
+
+    #[test]
+    fn datagrip_invalid_xml_is_structured_without_parser_text() {
+        // A mismatched close tag fails as `InvalidXml` with no free-form English payload for the UI.
+        let err = parse(
+            r#"<data-source name="pg"><jdbc-url>jdbc:postgresql://db/app</jdbc-url></data-source></extra>"#,
+            SourceFormat::DataGrip,
+        )
+        .unwrap_err();
+        match err {
+            TransferError::DataGrip(DataGripIssue::InvalidXml) => {}
+            other => panic!("expected InvalidXml, got {other:?}"),
+        }
+        assert_eq!(err.to_string(), "invalid XML");
     }
 
     #[test]
