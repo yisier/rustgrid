@@ -102,6 +102,8 @@ impl GridView {
             cell_press_reselect: false,
             fill_drag: None,
             value_editor: None,
+            value_editor_height: grid_value::VALUE_EDITOR_HEIGHT,
+            value_editor_resize: None,
             cell_dragged: false,
             cell_editor: None,
             cell_editor_blur_subscription: None,
@@ -1577,6 +1579,7 @@ impl Render for GridView {
             this.grid_vscroll_drag(event, cx);
             this.grid_column_drag(event, cx);
             this.filter_resize_drag(event, cx);
+            this.value_editor_resize_drag(event, cx);
             this.field_filter_drag_move(event, cx);
         }))
         .on_mouse_up(
@@ -1586,11 +1589,12 @@ impl Render for GridView {
                 let v = this.vscroll_grab.take().is_some();
                 let c = this.column_resize.take().is_some();
                 let f = this.filter_resize.take().is_some();
+                let e = this.value_editor_resize.take().is_some();
                 if this.field_filter_drag.is_some() {
                     this.field_filter_drag = None;
                     cx.notify();
                 }
-                if h || v || c || f {
+                if h || v || c || f || e {
                     cx.notify();
                 }
             }),

@@ -1356,18 +1356,19 @@ shadcn chrome described above. Implemented today:
     through GPUI's path API (point, line, polygon with holes, every Multi* and collections; no
     map tiles or WebView), auto-fits the coordinates, and the 交换 X/Y switch turns on
     automatically when a geographic SRID's coordinates clearly use MySQL/MariaDB's
-    latitude/longitude order. The panel's top-right has 保存 (Ctrl/⌘+S; stages the value through
-    the normal commit path and keeps the panel open, with the saved value as the new baseline) and
-    关闭 (Esc; discards the panel's changes and closes) actions whose hover tooltips show the
-    shortcuts; 保存 stays muted and disabled until the active text/JSON editor differs from the
-    loaded (or last saved) value (undoing back to it disables it again, and merely switching
-    tabs/formatting JSON never counts). F2 (or the toolbar / context-menu 编辑 action) saves and
-    closes the panel. The panel follows the grid cursor, stages edits through the normal commit
-    path, and stays read-only on non-editable grids. Query result grids (including group-query
-    pages) hide the grid toolbar, so their result tab bar carries the same 编辑 action at its
-    right end (F2, double-click and the context menu also work there); a single-table query
-    result stays editable like a table, while other results open the panel read-only. Supported
-    decoders:
+    latitude/longitude order. Drag the grip along the panel's top edge to resize it. The panel's
+    top-right has 保存 (Ctrl/⌘+S; applies the value through the normal commit path, auto-commits
+    it with the grid's save path while keeping the panel open, and uses the saved value as the new
+    baseline) and 关闭 (Esc; discards the panel's changes and closes) actions whose hover tooltips
+    show the shortcuts; 保存 stays muted and disabled until the active text/JSON editor differs
+    from the loaded (or last saved) value (undoing back to it disables it again, and merely
+    switching tabs/formatting JSON never counts). F2 (or the toolbar / context-menu 编辑 action)
+    saves and commits, then closes the panel. The panel follows the grid cursor, stages edits
+    through the normal commit path, and stays read-only on non-editable grids. Query result grids
+    (including group-query pages) hide the grid toolbar, so their result tab bar carries the same
+    编辑 action at its right end (F2, double-click and the context menu also work there); a
+    single-table query result stays editable like a table, while other results open the panel
+    read-only. Supported decoders:
     MySQL/MariaDB's 4-byte SRID + WKB (5.7, 8.x, MariaDB 10/11), PostGIS EWKB (binary/hex text;
     sqlx's `?` custom type OID falls back to hex EWKB), SQL Server's CLR `geometry`/`geography`
     UDT bytes (version 1/2, Z/M, direct query results use `sys.dm_exec_describe_first_result_set`

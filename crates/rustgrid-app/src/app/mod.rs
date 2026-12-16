@@ -1934,6 +1934,10 @@ struct GridView {
     fill_drag: Option<grid_fill::FillDrag>,
     /// F2's value editor panel, when open (see `grid_value.rs`).
     value_editor: Option<grid_value::ValueEditor>,
+    /// The cell editor panel's height, in px; dragged by its top handle.
+    value_editor_height: f32,
+    /// `(pointer y, height)` captured when the cell editor height drag started.
+    value_editor_resize: Option<(f32, f32)>,
     cell_dragged: bool,
 
     cell_editor: Option<CellEditor>,

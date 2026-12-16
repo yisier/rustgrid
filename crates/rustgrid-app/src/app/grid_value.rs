@@ -17,8 +17,12 @@ use base64::Engine as _;
 use gpui::{Image, ImageFormat, ObjectFit};
 use gpui_kit::base::SelectableText;
 
-/// The cell editor's height, in px.
-const VALUE_EDITOR_HEIGHT: f32 = 280.0;
+/// The cell editor's default height, in px; dragged by its top handle.
+pub(super) const VALUE_EDITOR_HEIGHT: f32 = 280.0;
+const VALUE_EDITOR_MIN_HEIGHT: f32 = 120.0;
+/// The grid rows keep at least this much height when the editor panel grows.
+const VALUE_EDITOR_KEEP_GRID_HEIGHT: f32 = 140.0;
+const VALUE_EDITOR_FALLBACK_MAX_HEIGHT: f32 = 720.0;
 /// How much of a binary value the 十六进制 tab dumps before truncating.
 const HEX_DUMP_LIMIT: usize = 16 * 1024;
 
@@ -468,6 +472,9 @@ impl GridView {
     /// muted again until the next change. Returns false when the JSON tab holds invalid JSON and
     /// nothing was applied.
     fn save_value_editor(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
+        if self.saving || self.busy.is_some() {
+            return false;
+        }
         let Some(panel) = self.value_editor.as_mut() else {
             return false;
         };
@@ -500,7 +507,8 @@ impl GridView {
         let text = panel.editor.read(cx).text().to_string();
         let original = panel.original.clone();
         let (row, col) = (panel.row, panel.col);
-        if self.state.editable && text != original {
+        let changed = self.state.editable && text != original;
+        if changed {
             self.store_cell_text((row, col), text.clone(), window, cx);
         }
         let Some(panel) = self.value_editor.as_mut() else {
@@ -527,7 +535,51 @@ impl GridView {
             _ => EditorFocus::Panel,
         });
         cx.notify();
+        if changed || self.has_pending_edits() {
+            // 保存 writes the cell immediately like the grid's own Save / Ctrl+S: the drivers
+            // commit the update transaction before the page reloads, while the panel stays open.
+            self.save_grid(cx);
+        }
         true
+    }
+
+    /// Begin dragging the cell editor panel's top handle to change its height.
+    fn start_value_editor_resize(&mut self, pointer_y: f32, cx: &mut Context<'_, Self>) {
+        self.value_editor_resize = Some((pointer_y, self.value_editor_height));
+        cx.notify();
+    }
+
+    /// The height limits of the cell editor panel: a usable minimum and enough room left for the
+    /// grid rows above it.
+    fn value_editor_height_bounds(&self) -> (f32, f32) {
+        let pane = f32::from(self.grid_pane_bounds.borrow().size.height);
+        let max = if pane > 0.0 {
+            (pane - VALUE_EDITOR_KEEP_GRID_HEIGHT).max(VALUE_EDITOR_MIN_HEIGHT)
+        } else {
+            VALUE_EDITOR_FALLBACK_MAX_HEIGHT
+        };
+        (VALUE_EDITOR_MIN_HEIGHT, max)
+    }
+
+    /// Follow the pointer while the cell editor's top handle is dragged (dragging up grows the
+    /// panel).
+    pub(super) fn value_editor_resize_drag(
+        &mut self,
+        event: &MouseMoveEvent,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some((start_y, start_height)) = self.value_editor_resize else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.value_editor_resize = None;
+            cx.notify();
+            return;
+        }
+        let (min, max) = self.value_editor_height_bounds();
+        let delta = start_y - f32::from(event.position.y);
+        self.value_editor_height = (start_height + delta).clamp(min, max);
+        cx.notify();
     }
 
     /// Apply the active value and close the panel (F2 / the toolbar or context-menu Edit action
@@ -555,6 +607,8 @@ impl GridView {
         self.follow_cursor(window, cx);
         let theme = self.theme;
         let editable = self.state.editable;
+        let busy = self.saving || self.busy.is_some();
+        let value_editor_height = self.value_editor_height;
         let value_editor = self.value_editor.as_mut()?;
         if let Some(target) = value_editor.focus_pending {
             let focused = match target {
@@ -656,7 +710,7 @@ impl GridView {
                     "icons/save.svg",
                     t!("grid.editor.save").to_string(),
                     format!("{} ({save_shortcut})", t!("grid.editor.save")),
-                    editable && dirty,
+                    editable && dirty && !busy,
                     true,
                     cx.listener(|this, _event, window, cx| {
                         this.save_value_editor(window, cx);
@@ -880,6 +934,32 @@ impl GridView {
             EditorTab::Image => image_body,
             EditorTab::Geometry => geometry_body,
         };
+        let resize_handle = div()
+            .id("grid-value-editor-resize")
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .w_full()
+            .h(px(7.0))
+            .flex_none()
+            .bg(rgb(theme.toolbar_bg))
+            .cursor_row_resize()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                    this.start_value_editor_resize(f32::from(event.position.y), cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                div()
+                    .w(px(32.0))
+                    .h(px(2.0))
+                    .rounded_full()
+                    .bg(rgb(theme.border)),
+            );
+
         let mut content = div()
             .flex()
             .flex_col()
@@ -907,7 +987,7 @@ impl GridView {
                 .flex_col()
                 .flex_none()
                 .w_full()
-                .h(px(VALUE_EDITOR_HEIGHT))
+                .h(px(value_editor_height))
                 .border_t_1()
                 .border_color(rgb(theme.border))
                 .bg(rgb(theme.input_bg))
@@ -931,6 +1011,7 @@ impl GridView {
                         this.save_value_editor(window, cx);
                     }
                 }))
+                .child(resize_handle)
                 .child(tab_bar)
                 .child(content)
                 .into_any_element(),
