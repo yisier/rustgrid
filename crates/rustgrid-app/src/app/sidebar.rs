@@ -159,7 +159,7 @@ fn tree_table(table: &rustgrid_core::TableInfo) -> TreeTable {
 /// The tree search box as a filter query: trimmed, lower-cased and with both path separators
 /// folded to the `.` qualified object names use, so a pasted `schema/table` finds `schema.table`.
 /// `None` while the box is empty (the tree is shown as saved).
-fn tree_search_query(text: &str) -> Option<String> {
+pub(super) fn tree_search_query(text: &str) -> Option<String> {
     let query = text.trim().to_lowercase().replace(['/', '\\'], ".");
     (!query.is_empty()).then_some(query)
 }
@@ -326,6 +326,7 @@ fn backup_tree_id(connection_index: usize, database_index: usize, backup: &TreeB
 /// too, so the located node is not an empty row); `None` snapshots the tree exactly as it is saved.
 fn snapshot_connections(app: &AppView, search: Option<&str>) -> Vec<TreeConnection> {
     let searching = search.is_some();
+    let expansions = &app.tree_search_expansion;
     // A matched group lists the connections directly inside it, even when their own names (and
     // databases) do not match; a connection also matches its group-qualified name.
     let (group_paths, matched_group_connections) = match search {
@@ -359,8 +360,7 @@ fn snapshot_connections(app: &AppView, search: Option<&str>) -> Vec<TreeConnecti
             // stay as the match's direct children.
             let connection_matches = search.is_some_and(|query| {
                 tree_search_matches(query, &name)
-                    || (!group_matched
-                        && qualified_connection_matches(query, &name, group_path))
+                    || (!group_matched && qualified_connection_matches(query, &name, group_path))
             });
             // The connection is a direct child of a matched group: it stays as the located group's
             // child, without opening to databases that did not match on their own.
@@ -383,6 +383,8 @@ fn snapshot_connections(app: &AppView, search: Option<&str>) -> Vec<TreeConnecti
                                 search,
                                 key_value,
                                 connection_matches,
+                                index,
+                                expansions,
                             )
                         })
                         .collect::<Vec<TreeDatabase>>(),
@@ -397,6 +399,16 @@ fn snapshot_connections(app: &AppView, search: Option<&str>) -> Vec<TreeConnecti
             {
                 return None;
             }
+            let default_expanded = connection_matches
+                || matches!(&databases, Loadable::Loaded(databases) if !databases.is_empty());
+            let expanded = if searching {
+                expansions
+                    .get(&format!("conn-{index}"))
+                    .copied()
+                    .unwrap_or(default_expanded)
+            } else {
+                node.expanded
+            };
             let descriptor = app
                 .registry
                 .get(&node.profile.driver)
@@ -417,12 +429,7 @@ fn snapshot_connections(app: &AppView, search: Option<&str>) -> Vec<TreeConnecti
                 supports_key_value: key_value,
                 supports_documents: app.driver_supports(index, DriverCapability::Documents),
                 status,
-                expanded: if searching {
-                    connection_matches
-                        || matches!(&databases, Loadable::Loaded(databases) if !databases.is_empty())
-                } else {
-                    node.expanded
-                },
+                expanded,
                 color: app.connection_color(index),
                 databases,
                 saved_queries: app
@@ -473,6 +480,34 @@ fn snapshot_connections(app: &AppView, search: Option<&str>) -> Vec<TreeConnecti
 /// database, one of its schemas/namespaces nor one of its tables matches; a kept node only carries
 /// what survived and is expanded down to the match. `parent_matched` is a matching connection,
 /// whose immediate children stay visible so the located connection is not an empty row.
+/// Whether a schema row is expanded by default while the tree search filters the tree: its own
+/// name matches, or it holds a table that survives the filter. The toggle handlers use this to
+/// flip a schema's search-local expansion without recomputing the snapshot.
+pub(super) fn search_schema_expanded_default(
+    database: &DatabaseNode,
+    database_name: &str,
+    query: &str,
+    schema: &str,
+) -> bool {
+    if schema_search_matches(query, database_name, schema) {
+        return true;
+    }
+    let read_tables = database.expanded || database.opened;
+    if !read_tables {
+        return false;
+    }
+    // A bare-name search only reaches opened schemas; a qualified query reaches every loaded one.
+    if !(query.contains('.') || database.opened_schemas.contains(schema)) {
+        return false;
+    }
+    matches!(&database.tables, Loadable::Loaded(tables)
+    if tables.iter().any(|table| {
+        let table = tree_table(table);
+        table.schema.as_deref() == Some(schema)
+            && table_search_matches(query, &table, database_name)
+    }))
+}
+
 fn snapshot_database(
     database: &DatabaseNode,
     index: usize,
@@ -480,6 +515,8 @@ fn snapshot_database(
     search: Option<&str>,
     key_value: bool,
     parent_matched: bool,
+    connection_index: usize,
+    expansions: &BTreeMap<String, bool>,
 ) -> Option<TreeDatabase> {
     let searching = search.is_some();
     let query = search.unwrap_or_default();
@@ -586,12 +623,17 @@ fn snapshot_database(
     }
 
     let expanded = if searching {
-        database_matches || tables_match || schemas_match || namespaces_match
+        let default_expanded =
+            database_matches || tables_match || schemas_match || namespaces_match;
+        expansions
+            .get(&format!("db-{connection_index}-{index}"))
+            .copied()
+            .unwrap_or(default_expanded)
     } else {
         database.expanded
     };
     let expanded_schemas = if searching {
-        schemas
+        let default_schemas: BTreeSet<String> = schemas
             .iter()
             .filter(|schema| {
                 schema_search_matches(query, &database.name, schema)
@@ -599,6 +641,16 @@ fn snapshot_database(
                     if tables.iter().any(|table| {
                         table.schema.as_deref() == Some(schema.as_str())
                     }))
+            })
+            .cloned()
+            .collect();
+        schemas
+            .iter()
+            .filter(|schema| {
+                expansions
+                    .get(&format!("schema-{connection_index}-{index}-{schema}"))
+                    .copied()
+                    .unwrap_or(default_schemas.contains(*schema))
             })
             .cloned()
             .collect()
@@ -755,6 +807,7 @@ impl TreePane {
             typeahead_at: None,
             searching: false,
             search_query: None,
+            search_expansion: BTreeMap::new(),
             nav_generation: 0,
         }
     }
@@ -2093,12 +2146,16 @@ impl TreePane {
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
-        let expanded = database.categories.get(category);
         let scope = schema.unwrap_or("");
         let cat_id = format!(
             "cat-{connection_index}-{database_index}-{scope}-{}",
             category.id()
         );
+        let expanded = if self.searching {
+            self.search_expansion.get(&cat_id).copied().unwrap_or(true)
+        } else {
+            database.categories.get(category)
+        };
         let selected = self.selected.as_deref() == Some(cat_id.as_str());
         // Under a schema the category sits one level deeper.
         let indent = if schema.is_some() { 54.0 } else { 36.0 };
@@ -3004,9 +3061,13 @@ impl TreePane {
         {
             return div().into_any_element();
         }
-        let expanded = group.expanded || self.searching;
         let id = group.id;
         let row_id = format!("group-{id}");
+        let expanded = if self.searching {
+            self.search_expansion.get(&row_id).copied().unwrap_or(true)
+        } else {
+            group.expanded
+        };
         let click_id = row_id.clone();
         let selected = self.selection.contains(&row_id);
         let renaming = group_rename.filter(|(rid, _)| *rid == id);
@@ -3197,6 +3258,7 @@ impl Render for TreePane {
             group_renaming,
             tree_selection,
             search_query,
+            search_expansion,
         ) = {
             let Some(app) = self.app.upgrade() else {
                 return div().into_any_element();
@@ -3217,11 +3279,13 @@ impl Render for TreePane {
                 app.group_rename.is_some(),
                 app.tree_selection.items(),
                 search_query,
+                app.tree_search_expansion.clone(),
             )
         };
         self.theme = theme;
         self.searching = search_query.is_some();
         self.search_query = search_query;
+        self.search_expansion = search_expansion;
         self.rename_row = rename;
         self.group_renaming = group_renaming;
         // A database/schema/object click moves the single selection off the connections: the
@@ -3841,8 +3905,17 @@ mod nav_tests {
             &["public", "sales", "ORDER", "empty"],
         );
         let query = tree_search_query("shop.ORDER.ORDER_INFO").unwrap();
-        let snapshot =
-            snapshot_database(&database, 2, None, Some(&query), false, false).expect("a match");
+        let snapshot = snapshot_database(
+            &database,
+            2,
+            None,
+            Some(&query),
+            false,
+            false,
+            0,
+            &BTreeMap::new(),
+        )
+        .expect("a match");
         assert!(snapshot.searching);
         assert!(snapshot.expanded);
         assert_eq!(snapshot.index, 2);
@@ -3876,19 +3949,52 @@ mod nav_tests {
         );
         // Neither opened nor expanded: no table of that schema is a search result.
         let query = tree_search_query("users").unwrap();
-        assert!(snapshot_database(&database, 0, None, Some(&query), false, false).is_none());
+        assert!(
+            snapshot_database(
+                &database,
+                0,
+                None,
+                Some(&query),
+                false,
+                false,
+                0,
+                &BTreeMap::new()
+            )
+            .is_none()
+        );
 
         // Merely expanding a schema (keyboard Right) is not opening it: its tables are not
         // search results either.
         database.expanded_schemas.insert("public".to_string());
         let query = tree_search_query("users").unwrap();
-        assert!(snapshot_database(&database, 0, None, Some(&query), false, false).is_none());
+        assert!(
+            snapshot_database(
+                &database,
+                0,
+                None,
+                Some(&query),
+                false,
+                false,
+                0,
+                &BTreeMap::new()
+            )
+            .is_none()
+        );
 
         // An opened schema's table is found by its bare name.
         database.opened_schemas.insert("public".to_string());
         let query = tree_search_query("users").unwrap();
-        let snapshot =
-            snapshot_database(&database, 0, None, Some(&query), false, false).expect("a match");
+        let snapshot = snapshot_database(
+            &database,
+            0,
+            None,
+            Some(&query),
+            false,
+            false,
+            0,
+            &BTreeMap::new(),
+        )
+        .expect("a match");
         let Loadable::Loaded(tables) = &snapshot.tables else {
             panic!("tables should be loaded");
         };
@@ -3903,12 +4009,33 @@ mod nav_tests {
 
         // A table in a schema that was never opened is not pulled in by its bare name.
         let query = tree_search_query("orders").unwrap();
-        assert!(snapshot_database(&database, 0, None, Some(&query), false, false).is_none());
+        assert!(
+            snapshot_database(
+                &database,
+                0,
+                None,
+                Some(&query),
+                false,
+                false,
+                0,
+                &BTreeMap::new()
+            )
+            .is_none()
+        );
 
         // The schema name itself still locates it...
         let query = tree_search_query("sales").unwrap();
-        let snapshot =
-            snapshot_database(&database, 0, None, Some(&query), false, false).expect("a match");
+        let snapshot = snapshot_database(
+            &database,
+            0,
+            None,
+            Some(&query),
+            false,
+            false,
+            0,
+            &BTreeMap::new(),
+        )
+        .expect("a match");
         let Loadable::Loaded(tables) = &snapshot.tables else {
             panic!("tables should be loaded");
         };
@@ -3922,8 +4049,17 @@ mod nav_tests {
 
         // ...and so does a qualified `schema.table` query.
         let query = tree_search_query("sales.orders").unwrap();
-        let snapshot =
-            snapshot_database(&database, 0, None, Some(&query), false, false).expect("a match");
+        let snapshot = snapshot_database(
+            &database,
+            0,
+            None,
+            Some(&query),
+            false,
+            false,
+            0,
+            &BTreeMap::new(),
+        )
+        .expect("a match");
         assert_eq!(snapshot.schemas, vec!["sales".to_string()]);
         let Loadable::Loaded(tables) = &snapshot.tables else {
             panic!("tables should be loaded");
@@ -3948,8 +4084,17 @@ mod nav_tests {
             &["public", "sales", "empty"],
         );
         let query = tree_search_query("sales").unwrap();
-        let snapshot =
-            snapshot_database(&database, 0, None, Some(&query), false, false).expect("a match");
+        let snapshot = snapshot_database(
+            &database,
+            0,
+            None,
+            Some(&query),
+            false,
+            false,
+            0,
+            &BTreeMap::new(),
+        )
+        .expect("a match");
         let Loadable::Loaded(tables) = &snapshot.tables else {
             panic!("tables should be loaded");
         };
@@ -3965,8 +4110,17 @@ mod nav_tests {
 
         // A schema with no objects still matches by its own name.
         let query = tree_search_query("empty").unwrap();
-        let snapshot =
-            snapshot_database(&database, 0, None, Some(&query), false, false).expect("a match");
+        let snapshot = snapshot_database(
+            &database,
+            0,
+            None,
+            Some(&query),
+            false,
+            false,
+            0,
+            &BTreeMap::new(),
+        )
+        .expect("a match");
         assert_eq!(snapshot.schemas, vec!["empty".to_string()]);
         assert!(snapshot.expanded);
     }
@@ -3982,8 +4136,17 @@ mod nav_tests {
             &[],
         );
         let query = tree_search_query("shop").unwrap();
-        let snapshot =
-            snapshot_database(&database, 0, None, Some(&query), false, false).expect("a match");
+        let snapshot = snapshot_database(
+            &database,
+            0,
+            None,
+            Some(&query),
+            false,
+            false,
+            0,
+            &BTreeMap::new(),
+        )
+        .expect("a match");
         let Loadable::Loaded(tables) = &snapshot.tables else {
             panic!("tables should be loaded");
         };
@@ -4003,12 +4166,33 @@ mod nav_tests {
         // The objects are not read (the search issues no catalog query of its own), so the table
         // does not match even if a stale cache were present.
         let query = tree_search_query("users").unwrap();
-        assert!(snapshot_database(&database, 0, None, Some(&query), false, false).is_none());
+        assert!(
+            snapshot_database(
+                &database,
+                0,
+                None,
+                Some(&query),
+                false,
+                false,
+                0,
+                &BTreeMap::new()
+            )
+            .is_none()
+        );
 
         // The database name is known from the database list, so it still locates its row.
         let query = tree_search_query("shop").unwrap();
-        let snapshot =
-            snapshot_database(&database, 0, None, Some(&query), false, false).expect("a match");
+        let snapshot = snapshot_database(
+            &database,
+            0,
+            None,
+            Some(&query),
+            false,
+            false,
+            0,
+            &BTreeMap::new(),
+        )
+        .expect("a match");
         assert!(matches!(snapshot.tables, Loadable::Idle));
         assert!(snapshot.schemas.is_empty());
     }
@@ -4021,9 +4205,30 @@ mod nav_tests {
             &["public"],
         );
         let query = tree_search_query("nothing").unwrap();
-        assert!(snapshot_database(&database, 0, None, Some(&query), false, false).is_none());
-        let snapshot = snapshot_database(&database, 0, None, Some(&query), false, true)
-            .expect("a child of a matched connection");
+        assert!(
+            snapshot_database(
+                &database,
+                0,
+                None,
+                Some(&query),
+                false,
+                false,
+                0,
+                &BTreeMap::new()
+            )
+            .is_none()
+        );
+        let snapshot = snapshot_database(
+            &database,
+            0,
+            None,
+            Some(&query),
+            false,
+            true,
+            0,
+            &BTreeMap::new(),
+        )
+        .expect("a child of a matched connection");
         assert!(!snapshot.expanded);
         let Loadable::Loaded(tables) = &snapshot.tables else {
             panic!("tables should be filtered, not idle");
@@ -4040,9 +4245,17 @@ mod nav_tests {
             &[],
         );
         let query = tree_search_query("国际版").unwrap();
-        let snapshot =
-            snapshot_database(&database, 0, Some("国际版主库"), Some(&query), false, false)
-                .expect("remark should match");
+        let snapshot = snapshot_database(
+            &database,
+            0,
+            Some("国际版主库"),
+            Some(&query),
+            false,
+            false,
+            0,
+            &BTreeMap::new(),
+        )
+        .expect("remark should match");
         assert_eq!(snapshot.remark.as_deref(), Some("国际版主库"));
         assert!(snapshot.expanded);
         let Loadable::Loaded(tables) = &snapshot.tables else {
@@ -4058,9 +4271,99 @@ mod nav_tests {
                 Some("国际版主库"),
                 Some(&unrelated),
                 false,
-                false
+                false,
+                0,
+                &BTreeMap::new(),
             )
             .is_none()
+        );
+    }
+
+    #[test]
+    fn search_expansion_overrides_collapse_and_expand_matched_branches() {
+        let mut opened_database = database(
+            "shop",
+            vec![table("public.users", rustgrid_core::ObjectKind::Table)],
+            &["public"],
+        );
+        opened_database.opened_schemas.insert("public".to_string());
+        let query = tree_search_query("users").unwrap();
+
+        // Collapsing the database while searching hides its branch without touching the node.
+        let mut expansions = BTreeMap::new();
+        expansions.insert("db-0-0".to_string(), false);
+        let snapshot = snapshot_database(
+            &opened_database,
+            0,
+            None,
+            Some(&query),
+            false,
+            false,
+            0,
+            &expansions,
+        )
+        .expect("a match");
+        assert!(!snapshot.expanded);
+        assert!(snapshot.expanded_schemas.contains("public"));
+
+        // A schema can be collapsed independently, and the override is scoped to its row.
+        expansions.clear();
+        expansions.insert("schema-0-0-public".to_string(), false);
+        let snapshot = snapshot_database(
+            &opened_database,
+            0,
+            None,
+            Some(&query),
+            false,
+            false,
+            0,
+            &expansions,
+        )
+        .expect("a match");
+        assert!(snapshot.expanded);
+        assert!(!snapshot.expanded_schemas.contains("public"));
+
+        // A matched database keeps its schemas visible but collapsed by default; an override
+        // expands one again.
+        let matched_database = database(
+            "shop",
+            vec![table("sales.orders", rustgrid_core::ObjectKind::Table)],
+            &["public", "sales"],
+        );
+        let query = tree_search_query("国际版").unwrap();
+        let snapshot = snapshot_database(
+            &matched_database,
+            0,
+            Some("国际版主库"),
+            Some(&query),
+            false,
+            false,
+            0,
+            &BTreeMap::new(),
+        )
+        .expect("a match");
+        assert!(snapshot.expanded);
+        assert_eq!(
+            snapshot.schemas,
+            vec!["public".to_string(), "sales".to_string()]
+        );
+        assert!(snapshot.expanded_schemas.is_empty());
+        let mut expansions = BTreeMap::new();
+        expansions.insert("schema-0-0-public".to_string(), true);
+        let snapshot = snapshot_database(
+            &matched_database,
+            0,
+            Some("国际版主库"),
+            Some(&query),
+            false,
+            false,
+            0,
+            &expansions,
+        )
+        .expect("a match");
+        assert_eq!(
+            snapshot.expanded_schemas.into_iter().collect::<Vec<_>>(),
+            vec!["public".to_string()]
         );
     }
 }

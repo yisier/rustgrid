@@ -309,6 +309,9 @@ impl AppView {
 
     /// Toggle a group's expanded state.
     pub(super) fn toggle_group(&mut self, id: u64, cx: &mut Context<'_, Self>) {
+        if self.toggle_tree_search_branch(&format!("group-{id}"), true, cx) {
+            return;
+        }
         if let Some(group) = find_group_mut(&mut self.tree_layout, id) {
             group.expanded = !group.expanded;
             self.persist_tree();

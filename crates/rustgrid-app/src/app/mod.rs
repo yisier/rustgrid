@@ -1837,6 +1837,10 @@ struct TreePane {
     /// The active search query (already folded by [`tree_search_query`]), so group rows can tell
     /// whether their own path matches instead of only surviving as the branch to a match.
     search_query: Option<String>,
+    /// Branch expansion overrides recorded while the search filters the tree, keyed by row id.
+    /// A search keeps matching branches open by default; toggling one records the user's choice
+    /// here until the query changes, without touching the persisted tree expansion.
+    search_expansion: BTreeMap<String, bool>,
     /// Bumped by every keyboard move; the deferred app-wide refresh runs only for the latest.
     nav_generation: u64,
 }
@@ -2744,6 +2748,10 @@ pub struct AppView {
     /// The connection tree's search text and its field. Typing filters the tree to matching
     /// connections, databases, schemas and tables (see `sidebar::snapshot_connections`).
     tree_search: String,
+    /// Branch expansion choices the user made while the tree search box filters the tree, keyed
+    /// by row id. Search matches open by default; toggling a branch records an override here and
+    /// clearing/changing the query drops them, so the saved tree expansion is never mutated.
+    tree_search_expansion: BTreeMap<String, bool>,
     tree_search_input: Entity<TextInput>,
     main_tab: MainTab,
     db_dialog: Option<DbDialog>,
@@ -3895,6 +3903,7 @@ impl AppView {
                 })
             },
             tree_search: String::new(),
+            tree_search_expansion: BTreeMap::new(),
             tree_search_input: {
                 let weak = app.clone();
                 cx.new(move |cx| {
@@ -4950,6 +4959,8 @@ impl AppView {
         // while it is active an opened database's tables are read even when that database is
         // collapsed (a hit expands it), so those are hashed then too.
         self.tree_search.hash(&mut hasher);
+        // Search-local branch expand/collapse choices change what the filtered tree shows.
+        self.tree_search_expansion.hash(&mut hasher);
         let searching = !self.tree_search.trim().is_empty();
         // Environment colours change the tree node/subtree backgrounds, so a colour edit must
         // invalidate the cached tree even when nothing else about the connection changed.
@@ -4982,6 +4993,8 @@ impl AppView {
                         database.name.hash(&mut hasher);
                         database.opened.hash(&mut hasher);
                         database.expanded.hash(&mut hasher);
+                        database.opened_schemas.hash(&mut hasher);
+                        database.expanded_schemas.hash(&mut hasher);
                         for category in Category::ALL {
                             database.categories.get(category).hash(&mut hasher);
                         }

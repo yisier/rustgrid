@@ -41,6 +41,7 @@ impl AppView {
             return;
         }
         self.tree_search = text;
+        self.tree_search_expansion.clear();
         self.tree_pane.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
@@ -49,10 +50,41 @@ impl AppView {
     /// the whole tree again.
     pub(super) fn clear_tree_search(&mut self, cx: &mut Context<'_, Self>) {
         self.tree_search.clear();
+        self.tree_search_expansion.clear();
         self.tree_search_input
             .update(cx, |input, cx| input.set_text(String::new(), cx));
         self.tree_pane.update(cx, |_, cx| cx.notify());
         cx.notify();
+    }
+
+    /// Whether the tree is currently filtered by its search box.
+    fn tree_search_active(&self) -> bool {
+        !self.tree_search.trim().is_empty()
+    }
+
+    /// Toggle a branch row's expansion while the tree search box filters the tree and record the
+    /// choice in `tree_search_expansion` instead of mutating the persisted expansion. Search keeps
+    /// matching branches open by default; `default_expanded` is that default when the row has no
+    /// override yet. Returns false when the tree is not filtered, so callers fall through to their
+    /// normal behavior.
+    pub(super) fn toggle_tree_search_branch(
+        &mut self,
+        row_id: &str,
+        default_expanded: bool,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        if !self.tree_search_active() {
+            return false;
+        }
+        let expanded = self
+            .tree_search_expansion
+            .get(row_id)
+            .copied()
+            .unwrap_or(default_expanded);
+        self.tree_search_expansion
+            .insert(row_id.to_string(), !expanded);
+        cx.notify();
+        true
     }
 
     /// Ctrl/Cmd+F while the tree holds focus moves the caret into the sidebar's search box, so
@@ -101,6 +133,16 @@ impl AppView {
     }
 
     pub(super) fn toggle_expand(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+        let connected = matches!(
+            self.connections.get(index).map(|node| &node.status),
+            Some(ConnectionStatus::Connected(_))
+        );
+        if !connected {
+            return;
+        }
+        if self.toggle_tree_search_branch(&format!("conn-{index}"), true, cx) {
+            return;
+        }
         let mut changed = false;
         if let Some(node) = self.connections.get_mut(index)
             && matches!(&node.status, ConnectionStatus::Connected(_))
@@ -820,6 +862,24 @@ impl AppView {
         cx: &mut Context<'_, Self>,
     ) {
         self.clear_tree_selection(cx);
+        let already_opened = matches!(
+            self.connections
+                .get(connection_index)
+                .and_then(|node| match &node.databases {
+                    Loadable::Loaded(databases) => databases.get(database_index),
+                    _ => None,
+                }),
+            Some(database) if database.opened
+        );
+        if already_opened
+            && self.toggle_tree_search_branch(
+                &format!("db-{connection_index}-{database_index}"),
+                true,
+                cx,
+            )
+        {
+            return;
+        }
         let mut should_load = false;
         let mut should_load_routines = false;
         let mut should_load_schemas = false;
@@ -1162,39 +1222,49 @@ impl AppView {
         if category == Category::Backups && !self.driver_supports_backup(connection_index) {
             return;
         }
-        self.clear_tree_selection(cx);
-        self.clear_info_selection();
-        let mut should_load = false;
-        let mut should_load_routines = false;
-        if let Some(node) = self.connections.get_mut(connection_index)
-            && let Loadable::Loaded(databases) = &mut node.databases
-            && let Some(database) = databases.get_mut(database_index)
-        {
-            database.categories.toggle(category);
-            if matches!(category, Category::Tables | Category::Views)
-                && matches!(database.tables, Loadable::Idle | Loadable::Failed(_))
+        let searching = self.tree_search_active();
+        if searching {
+            let scope = schema.as_deref().unwrap_or("");
+            let row_id = format!(
+                "cat-{connection_index}-{database_index}-{scope}-{}",
+                category.id()
+            );
+            self.toggle_tree_search_branch(&row_id, true, cx);
+        } else {
+            self.clear_tree_selection(cx);
+            self.clear_info_selection();
+            let mut should_load = false;
+            let mut should_load_routines = false;
+            if let Some(node) = self.connections.get_mut(connection_index)
+                && let Loadable::Loaded(databases) = &mut node.databases
+                && let Some(database) = databases.get_mut(database_index)
             {
-                should_load = true;
+                database.categories.toggle(category);
+                if matches!(category, Category::Tables | Category::Views)
+                    && matches!(database.tables, Loadable::Idle | Loadable::Failed(_))
+                {
+                    should_load = true;
+                }
+                if category == Category::Functions
+                    && matches!(database.routines, Loadable::Idle | Loadable::Failed(_))
+                {
+                    should_load_routines = true;
+                }
             }
-            if category == Category::Functions
-                && matches!(database.routines, Loadable::Idle | Loadable::Failed(_))
+
+            if should_load
+                && let Some(connection) = self.connection_arc(connection_index)
+                && let Some(name) = self.database_name(connection_index, database_index)
             {
-                should_load_routines = true;
+                self.load_tables(connection_index, database_index, connection, name, cx);
             }
-        }
 
-        if should_load
-            && let Some(connection) = self.connection_arc(connection_index)
-            && let Some(name) = self.database_name(connection_index, database_index)
-        {
-            self.load_tables(connection_index, database_index, connection, name, cx);
-        }
-
-        if should_load_routines
-            && let Some(connection) = self.connection_arc(connection_index)
-            && let Some(name) = self.database_name(connection_index, database_index)
-        {
-            self.load_routines(connection_index, database_index, connection, name, cx);
+            if should_load_routines
+                && let Some(connection) = self.connection_arc(connection_index)
+                && let Some(name) = self.database_name(connection_index, database_index)
+            {
+                self.load_routines(connection_index, database_index, connection, name, cx);
+            }
         }
 
         if category == Category::Backups {
@@ -1235,6 +1305,20 @@ impl AppView {
         schema: String,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.tree_search_active() {
+            let default_expanded = self.search_schema_expanded_default(
+                connection_index,
+                database_index,
+                schema.as_str(),
+            );
+            if self.toggle_tree_search_branch(
+                &format!("schema-{connection_index}-{database_index}-{schema}"),
+                default_expanded,
+                cx,
+            ) {
+                return;
+            }
+        }
         if let Some(node) = self.connections.get_mut(connection_index)
             && let Loadable::Loaded(databases) = &mut node.databases
             && let Some(database) = databases.get_mut(database_index)
@@ -1243,6 +1327,30 @@ impl AppView {
             database.expanded_schemas.remove(&schema);
         }
         cx.notify();
+    }
+
+    /// The default expansion while searching for a schema row: its own name matches, or it holds
+    /// a matching table that the filter can reach.
+    fn search_schema_expanded_default(
+        &self,
+        connection_index: usize,
+        database_index: usize,
+        schema: &str,
+    ) -> bool {
+        let Some(query) = sidebar::tree_search_query(&self.tree_search) else {
+            return true;
+        };
+        let Some(database) =
+            self.connections
+                .get(connection_index)
+                .and_then(|node| match &node.databases {
+                    Loadable::Loaded(databases) => databases.get(database_index),
+                    _ => None,
+                })
+        else {
+            return true;
+        };
+        sidebar::search_schema_expanded_default(database, &database.name, &query, schema)
     }
 
     /// Handle a double-click on a schema tree row: open the schema (highlight it, expand it and show
@@ -1294,6 +1402,10 @@ impl AppView {
         schema: String,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.tree_search_active() {
+            self.toggle_schema(connection_index, database_index, schema, cx);
+            return;
+        }
         let opened = self
             .connections
             .get(connection_index)
