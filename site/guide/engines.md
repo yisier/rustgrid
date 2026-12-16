@@ -32,6 +32,12 @@ Version notes:
 
 The generic ODBC driver is a fallback for engines without a native Rust driver — DB2, Dameng (达梦) and others. It reads the engine from the connection's `odbc.engine` setting and then uses that engine's quoting, paging and literal rules.
 
+## Spatial fields
+
+- Geometry columns from MySQL/MariaDB, PostGIS, SQL Server (`geometry` / `geography`) and ClickHouse decode into readable WKT (with their SRID) and are shown as WKT in the grid. Spatial-typed columns that store WKT, EWKT or hex EWKB as text — including SQLite and ODBC results — are recognised too.
+- The **Edit** panel's **Geometry** tab plots the value natively (no map tiles or embedded browser), auto-fit to its bounds: points, lines, polygons with holes, multi-geometries and collections. It shows the geometry type and SRID, offers **Swap X/Y** and **Copy WKT**, and swaps X/Y automatically for geographic SRIDs whose coordinates use MySQL/MariaDB's latitude/longitude order (a note says when that happened; **Swap X/Y** toggles it).
+- `.sql` export and `.rgbak` backup write spatial values with the engine's own spatial constructor (for example `ST_GeomFromText`, `ST_GeomFromEWKT` or `geometry::STGeomFromText`). SQLite BLOBs and Oracle object types are not decoded.
+
 ## How the tree differs
 
 - **Schema engines** — SQL Server, PostgreSQL and Oracle show database → schema → tables / views / functions / queries / backups.
@@ -44,7 +50,7 @@ The generic ODBC driver is a fallback for engines without a native Rust driver �
 The Users, Functions, Backup and designer tabs only appear when the connected driver supports them. The same rule hides edit actions on a read-only grid:
 
 - ClickHouse has no unique row key, so update / delete are refused and the edit actions are hidden. Import still works.
-- A query result that maps to one table is editable; one that joins several tables is read-only and opens a cell viewer on double-click.
+- A query result that maps to one table is editable; one that joins several tables is read-only and opens the same Edit panel read-only (double-click opens a read-only in-place field).
 - Redis key pages have their own editors instead of the SQL grid; streams and ReJSON keys are read-only.
 - PostgreSQL databases offer **Extensions...** in their context menu for installing, updating, relocating, commenting on and dropping database extensions. See [Extensions](./extensions.html).
 

@@ -9,7 +9,7 @@ These are the built-in defaults. Every command can be searched and rebound in **
 | New query | `Ctrl+Q` (`Cmd+Shift+N` on macOS) |
 | Run query | `Ctrl+R` |
 | Run selection | `Ctrl+Shift+R` or `Ctrl+Enter` |
-| Save query / designer / row form | `Ctrl+S` |
+| Save query / designer / row form / Edit panel | `Ctrl+S` |
 | SQL completion | `Ctrl+Space` |
 | Find | `Ctrl+F` |
 | Refresh page | `F5` |
@@ -26,10 +26,11 @@ These are the built-in defaults. Every command can be searched and rebound in **
 
 | Action | Shortcut |
 | --- | --- |
-| Edit cell | `Enter` or `F2` |
+| Edit cell in place | `Enter`, double-click, or start typing |
+| Open the Edit panel; press again to save and close | `F2` |
 | Commit and move down / up | `Enter` / `Shift+Enter` |
 | Stage and move right | `Tab` |
-| Discard the cell edit | `Esc` |
+| Discard the cell edit / close the Edit panel without applying | `Esc` |
 | Save the row | `Ctrl+S` |
 | Delete selected rows | `Delete` |
 | New record | `Down` on the last row, or the toolbar `+` |

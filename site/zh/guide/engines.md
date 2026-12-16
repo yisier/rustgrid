@@ -32,6 +32,12 @@ RustGrid 提供多个原生驱动和一个通用 ODBC 驱动，全部共用同�
 
 通用 ODBC 驱动是没有原生 Rust 驱动时的兜底方案，例如 DB2、达梦等。它从连接的 `odbc.engine` 读取引擎类型，再套用该引擎的标识符引号、分页和字面量规则。
 
+## 空间字段
+
+- MySQL/MariaDB、PostGIS、SQL Server（`geometry` / `geography`）和 ClickHouse 的几何字段会解码为可读的 WKT（带 SRID），在网格里按 WKT 显示。以文本保存 WKT、EWKT 或十六进制 EWKB 的空间类型字段（包括 SQLite 和 ODBC 结果）也能识别。
+- **编辑** 面板的 **图形** 标签用原生画布绘制该值（不需要地图瓦片或内嵌浏览器），自动缩放到画布：支持点、线、带孔多边形、Multi 几何和集合。面板显示几何类型和 SRID，提供 **交换 X/Y** 和 **复制 WKT**；对于坐标明显采用 MySQL/MariaDB 纬度/经度顺序的地理 SRID 会自动交换 X/Y（会显示提示），可用 **交换 X/Y** 切回。
+- `.sql` 导出和 `.rgbak` 备份会用引擎自己的空间构造函数（如 `ST_GeomFromText`、`ST_GeomFromEWKT`、`geometry::STGeomFromText`）写入空间值。SQLite BLOB 和 Oracle 对象类型不会解码。
+
 ## 连接树差异
 
 - **模式引擎**：SQL Server、PostgreSQL 和 Oracle 显示数据库 → 模式 → 表 / 视图 / 函数 / 查询 / 备份。
@@ -44,7 +50,7 @@ RustGrid 提供多个原生驱动和一个通用 ODBC 驱动，全部共用同�
 用户、函数、备份和设计器标签只在驱动支持时出现。同一条规则也会隐藏只读网格上的编辑操作：
 
 - ClickHouse 没有唯一行键，更新 / 删除会被拒绝，编辑按钮隐藏；导入仍然可用。
-- 查询结果能映射到单张表时可编辑；连接多张表时只读，双击打开单元格查看器。
+- 查询结果能映射到单张表时可编辑；连接多张表时只读，双击打开只读原地字段，编辑面板也以只读方式打开。
 - Redis 键页面有自己的编辑器，不使用 SQL 网格；流和 ReJSON 键是只读的。
 - PostgreSQL 数据库的右键菜单提供 **扩展管理...**，可安装、更新、移动、编辑注释和卸载数据库扩展。详见 [扩展](./extensions.html)。
 

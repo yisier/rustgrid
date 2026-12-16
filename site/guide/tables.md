@@ -13,16 +13,31 @@ A table opens as a paged data grid with in-place editing. It is the main place t
 ## Read
 
 - The header shows the field name. **Options → Grid** can add the field's data type and comment underneath.
-- JSON, long text and binary values get a short preview; the **row form** shows the whole value, with a JSON format switch and a date/time picker.
+- JSON, long text and binary values get a short preview; the **row form** shows the whole value, with a JSON format switch and a date/time picker, and the **Edit** panel below has tabs for text, JSON, hex, images and geometry.
+- Geometry columns are decoded to readable WKT (with their SRID) and shown as text in the grid; the **Edit** panel's **Geometry** tab plots the selected value.
 - The **Form** button at the right end of the footer opens the selected row as a vertical form. It is the easiest way to edit a wide table or a long text value.
 
 ## Edit
 
-- Double-click a cell, or press **Enter** / **F2**, to edit. **Enter** and **Tab** move between cells; the edit is staged, not written yet.
+- Double-click a cell, press **Enter**, or start typing to edit in place. **Enter** and **Tab** move between cells; the edit is staged, not written yet. **F2** opens the bottom **Edit** panel instead (see below).
 - Leaving the row with **Up** / **Down** or a click on another row saves it when **Options → Grid → Save changes when leaving a row** is on. **Ctrl+S** saves the staged changes immediately.
 - The toolbar's `+` appends a record; **Duplicate row** copies the selected record beneath it; the delete action removes selected rows. A new record shows column defaults, `(Auto)` or `(Generated)` values.
 - Unsaved changes are counted beside the save / discard buttons. **Esc** or **Discard** asks for confirmation before dropping them.
 - A table with no primary key is edited with every column as the row identity. This still works, but a duplicate row is ambiguous.
+
+## The Edit panel
+
+**F2**, the grid toolbar's **Edit** item or the cell context menu's **Edit** opens a panel under the grid for the selected cell; **F2** again saves and closes it, and **Esc** closes it without applying. The panel follows the selection: moving to another cell applies a changed value to the previous cell first and then loads the new one.
+
+The panel has five tabs for the same cell:
+
+- **Text** edits the full value in a multi-line editor; this is the most comfortable place for long text, JSON and other large values.
+- **JSON** pretty-prints a valid JSON value and edits it in a syntax-coloured editor. Invalid JSON shows an error and cannot be saved; edits made there are carried back to the Text tab.
+- **Hex** shows a read-only hex and ASCII dump of binary data (the first 16 KB, with a note when truncated).
+- **Image** previews binary images, `data:image/...` URIs and SVG text.
+- **Geometry** plots the cell's WKT/EWKT or hex EWKB geometry natively: points, lines, polygons with holes, multi-geometries and collections are auto-fitted to the canvas. The header shows the geometry **Type** and **SRID**, with **Swap X/Y** and **Copy WKT** actions. For geographic SRIDs whose coordinates clearly use MySQL/MariaDB's latitude/longitude order, X/Y is swapped automatically and a note says so; use **Swap X/Y** to flip it back.
+
+The panel's header has **Save** (`Ctrl+S`, `Cmd+S` on macOS) and **Close** (`Esc`) with their shortcuts in the hover tooltips. **Save** stays muted and disabled until the active Text or JSON editor differs from the loaded value (undoing back to it disables it again; merely switching tabs or viewing formatted JSON does not count), and it is always disabled on read-only grids. Saving applies the value to the cell through the normal edit/undo path and closes the panel — the change is a staged edit, written by the grid's normal save (`Ctrl+S`, leave-row auto-save, or ✓). **Close** discards the panel's edits.
 
 ## Filter
 
