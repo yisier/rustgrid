@@ -89,9 +89,6 @@ pub(crate) struct SqlEditor {
     pending_text: Option<String>,
     /// Whether the queued text is a full replace (rather than just a mirror).
     pending_replace: bool,
-    /// Set while the wrapper pushes text into the editor, so the resulting change does not echo
-    /// back to the app and loop.
-    suppress_change: bool,
 }
 
 impl SqlEditor {
@@ -115,7 +112,6 @@ impl SqlEditor {
             subscriptions: Vec::new(),
             pending_text: None,
             pending_replace: false,
-            suppress_change: false,
         }
     }
 
@@ -435,7 +431,10 @@ impl SqlEditor {
             if let Some(state) = self.state.clone()
                 && state.read(cx).value().as_ref() != pending
             {
-                self.suppress_change = true;
+                // The kit's `set_value` sets `emit_events = false` while replacing the text, so a
+                // programmatic `set_text` never emits `InputEvent::Change` and `on_change` stays
+                // for real edits (do not leave a suppression flag behind: it would swallow the
+                // user's next keystroke).
                 state.update(cx, |state, cx| state.set_value(pending, window, cx));
             }
             self.pending_replace = false;
@@ -508,10 +507,6 @@ impl SqlEditor {
         let text = state.read(cx).value().to_string();
         self.text = text.clone();
         self.refresh_highlights(cx);
-        if self.suppress_change {
-            self.suppress_change = false;
-            return;
-        }
         if let Some(callback) = self.on_change.clone() {
             callback(&text, cx);
         }
@@ -873,6 +868,56 @@ mod tests {
             .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
             .unwrap_or_default();
         assert_eq!(copied, selected, "Ctrl+C should copy the selected script");
+    }
+
+    #[gpui_kit::test]
+    fn on_change_fires_for_the_first_edit_after_set_text(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = seen.clone();
+        let harness = cx.update(|cx| {
+            let harness = cx.new(|cx| PreviewHarness {
+                editor: cx.new(|cx| {
+                    SqlEditor::new(cx)
+                        .options(SqlEditorOptions {
+                            language: "text".into(),
+                            line_number: false,
+                            ..Default::default()
+                        })
+                        .on_change(Rc::new(move |text, _cx| {
+                            sink.borrow_mut().push(text.to_string());
+                        }))
+                }),
+            });
+            harness.update(cx, |harness, cx| {
+                harness
+                    .editor
+                    .update(cx, |editor, cx| editor.set_text("abc", cx));
+            });
+            harness
+        });
+        let (handle, harness) =
+            crate::app::open_test_window(cx, size(px(800.0), px(600.0)), harness);
+        let mut cx = VisualTestContext::from_window(handle, cx);
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let editor = harness.read(cx).editor.clone();
+            let focused = editor.update(cx, |editor, cx| editor.focus(window, cx));
+            assert!(focused);
+            let _ = window.draw(cx);
+        });
+        cx.simulate_keystrokes("x");
+        let text = cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let editor = harness.read(cx).editor.clone();
+            editor.read(cx).text().to_string()
+        });
+        assert_ne!(text, "abc");
+        assert_eq!(
+            seen.borrow().as_slice(),
+            [text.as_str()],
+            "the first edit after a programmatic set_text must reach on_change"
+        );
     }
 
     #[gpui_kit::test]

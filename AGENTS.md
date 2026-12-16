@@ -1356,11 +1356,13 @@ shadcn chrome described above. Implemented today:
     through GPUI's path API (point, line, polygon with holes, every Multi* and collections; no
     map tiles or WebView), auto-fits the coordinates, and the 交换 X/Y switch turns on
     automatically when a geographic SRID's coordinates clearly use MySQL/MariaDB's
-    latitude/longitude order. The panel's top-right has 保存 (Ctrl/⌘+S; stages and closes) and
-    关闭 (Esc; discards and closes) actions whose hover tooltips show the shortcuts; 保存 stays
-    muted and disabled until the active text/JSON editor differs from the loaded value (undoing
-    back to it disables it again, and merely switching tabs/formatting JSON never counts), and
-    F2 still toggles. The panel follows the grid cursor, stages edits through the normal commit
+    latitude/longitude order. The panel's top-right has 保存 (Ctrl/⌘+S; stages the value through
+    the normal commit path and keeps the panel open, with the saved value as the new baseline) and
+    关闭 (Esc; discards the panel's changes and closes) actions whose hover tooltips show the
+    shortcuts; 保存 stays muted and disabled until the active text/JSON editor differs from the
+    loaded (or last saved) value (undoing back to it disables it again, and merely switching
+    tabs/formatting JSON never counts). F2 (or the toolbar / context-menu 编辑 action) saves and
+    closes the panel. The panel follows the grid cursor, stages edits through the normal commit
     path, and stays read-only on non-editable grids. Query result grids (including group-query
     pages) hide the grid toolbar, so their result tab bar carries the same 编辑 action at its
     right end (F2, double-click and the context menu also work there); a single-table query

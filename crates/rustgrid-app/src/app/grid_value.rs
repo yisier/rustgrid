@@ -1,13 +1,13 @@
-//! The grid's 单元格编辑器 (cell editor panel), opened by F2, the toolbar's 单元格编辑器 item or
-//! the grid context menu: a Navicat-style panel under the rows with 文本 / JSON / 十六进制 / 图像 /
-//! 图形 / 网页 tabs for the selected cell.
+//! The grid's cell editor panel (编辑), opened by F2, the toolbar's 编辑 item or the grid context
+//! menu: a Navicat-style panel under the rows with 文本 / JSON / 十六进制 / 图像 / 图形 tabs for
+//! the selected cell.
 //!
-//! The text tab is the multi-line editor for long values (issue #80); the JSON tab edits pretty
-//! JSON; the hex, image, geometry and web tabs are born-again viewers for the same cell (and the
-//! geometry tab embeds the same native plot as the cell preview dialog). Ctrl/⌘+Enter saves
-//! through the in-place editor's commit path (undo, pending inserts and the unsaved marker behave
-//! exactly as for an inline edit), F2 toggles the panel and Esc closes it — read-only grids keep
-//! every tab as a viewer.
+//! The 文本 tab is the multi-line editor (issue #80); JSON pretty-prints and edits valid JSON;
+//! hex, image and geometry are viewers for the same cell. 保存 (Ctrl/⌘+S) stages the value through
+//! the in-place editor's commit path (undo, pending inserts and the unsaved marker behave exactly
+//! as for an inline edit) and keeps the panel open with the saved value as the new baseline. F2
+//! (or the toolbar / context-menu 编辑 action) saves and closes, and Esc closes without applying.
+//! Read-only grids keep every tab as a viewer.
 
 use std::sync::Arc;
 
@@ -120,7 +120,7 @@ impl GridView {
     /// close it when it is already open (closing any in-place editor first).
     pub(super) fn open_value_editor(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.value_editor.is_some() {
-            self.save_value_editor(window, cx);
+            self.save_and_close_value_editor(window, cx);
             return;
         }
         let Some((row, col)) = self
@@ -463,36 +463,79 @@ impl GridView {
         }
     }
 
-    /// Save the cell editor's active value into its cell (when the grid is editable) and close it.
-    fn save_value_editor(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if let Some(panel) = self.value_editor.as_mut()
-            && panel.active_tab == EditorTab::Json
-            && panel.json_error.is_none()
-            && let Some(json_editor) = &panel.json_editor
-        {
-            let json_text = json_editor.read(cx).text().to_string();
-            if serde_json::from_str::<serde_json::Value>(&json_text).is_err() {
+    /// Apply the cell editor's active value to its cell (when the grid is editable) and keep the
+    /// panel open on the same cell. The loaded baseline becomes the saved value, so 保存 turns
+    /// muted again until the next change. Returns false when the JSON tab holds invalid JSON and
+    /// nothing was applied.
+    fn save_value_editor(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
+        let Some(panel) = self.value_editor.as_mut() else {
+            return false;
+        };
+        let active_tab = panel.active_tab;
+        if active_tab == EditorTab::Json {
+            if panel.json_error.is_some() {
                 panel.tab_error = Some(t!("grid.editor.invalid_json_save").to_string());
-                panel.focus_pending = Some(EditorFocus::Json);
+                panel.focus_pending = Some(EditorFocus::Panel);
                 cx.notify();
-                return;
+                return false;
             }
-            if json_text != panel.json_baseline {
-                panel
-                    .editor
-                    .update(cx, |editor, cx| editor.set_text(json_text.clone(), cx));
-                panel.json_baseline = json_text;
+            if let Some(json_editor) = &panel.json_editor {
+                let json_text = json_editor.read(cx).text().to_string();
+                if serde_json::from_str::<serde_json::Value>(&json_text).is_err() {
+                    panel.tab_error = Some(t!("grid.editor.invalid_json_save").to_string());
+                    panel.focus_pending = Some(EditorFocus::Json);
+                    cx.notify();
+                    return false;
+                }
+                if json_text != panel.json_baseline {
+                    panel
+                        .editor
+                        .update(cx, |editor, cx| editor.set_text(json_text.clone(), cx));
+                }
             }
         }
-        let Some(panel) = self.value_editor.take() else {
-            return;
+        let Some(panel) = self.value_editor.as_mut() else {
+            return false;
         };
         let text = panel.editor.read(cx).text().to_string();
-        if text != panel.original {
-            self.store_cell_text((panel.row, panel.col), text, window, cx);
+        let original = panel.original.clone();
+        let (row, col) = (panel.row, panel.col);
+        if self.state.editable && text != original {
+            self.store_cell_text((row, col), text.clone(), window, cx);
         }
-        window.focus(&self.focus, cx);
+        let Some(panel) = self.value_editor.as_mut() else {
+            return false;
+        };
+        let json_text = if active_tab == EditorTab::Json && panel.json_error.is_none() {
+            panel
+                .json_editor
+                .as_ref()
+                .map(|editor| editor.read(cx).text().to_string())
+        } else {
+            None
+        };
+        panel.original = text;
+        panel.text_dirty = false;
+        panel.json_dirty = false;
+        panel.tab_error = None;
+        if let Some(json_text) = json_text {
+            panel.json_baseline = json_text;
+        }
+        panel.focus_pending = Some(match active_tab {
+            EditorTab::Text => EditorFocus::Text,
+            EditorTab::Json if panel.json_error.is_none() => EditorFocus::Json,
+            _ => EditorFocus::Panel,
+        });
         cx.notify();
+        true
+    }
+
+    /// Apply the active value and close the panel (F2 / the toolbar or context-menu Edit action
+    /// while it is already open). Invalid JSON keeps the panel open with its error.
+    fn save_and_close_value_editor(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.save_value_editor(window, cx) {
+            self.close_value_editor(window, cx);
+        }
     }
 
     /// Close the cell editor without saving.
@@ -615,7 +658,9 @@ impl GridView {
                     format!("{} ({save_shortcut})", t!("grid.editor.save")),
                     editable && dirty,
                     true,
-                    cx.listener(|this, _event, window, cx| this.save_value_editor(window, cx)),
+                    cx.listener(|this, _event, window, cx| {
+                        this.save_value_editor(window, cx);
+                    }),
                 );
                 let close_button = editor_header_action(
                     theme,
@@ -867,17 +912,20 @@ impl GridView {
                 .border_color(rgb(theme.border))
                 .bg(rgb(theme.input_bg))
                 .track_focus(&panel_focus)
-                // Ctrl/⌘+S saves and Esc closes; captured before the editor sees them.
+                // Ctrl/⌘+S applies the value and keeps the panel open; F2 applies and closes;
+                // Esc closes without applying. Captured before the editor sees them.
                 .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     let keystroke = &event.keystroke;
                     let secondary = keystroke.modifiers.control || keystroke.modifiers.platform;
                     if keystroke.key == "escape" {
                         cx.stop_propagation();
                         this.close_value_editor(window, cx);
-                    } else if (keystroke.key == "f2" && !secondary)
-                        || (keystroke.key.eq_ignore_ascii_case("s")
-                            && secondary
-                            && !keystroke.modifiers.shift)
+                    } else if keystroke.key == "f2" && !secondary {
+                        cx.stop_propagation();
+                        this.save_and_close_value_editor(window, cx);
+                    } else if keystroke.key.eq_ignore_ascii_case("s")
+                        && secondary
+                        && !keystroke.modifiers.shift
                     {
                         cx.stop_propagation();
                         this.save_value_editor(window, cx);
