@@ -396,10 +396,8 @@ struct SettingsFile {
     /// Where the updater checks and downloads from (`"github"` or `"cnb"`).
     #[serde(default)]
     update_source: UpdateSource,
-    /// Remember the main window's size, position and maximized state between launches.
-    #[serde(default = "default_true")]
-    remember_window_bounds: bool,
-    /// The main window's last saved geometry; absent when it was never saved or remembering is off.
+    /// The main window's last saved geometry, restored when `restore_session` is on; absent when
+    /// never saved or startup restore is off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     window_geometry: Option<WindowGeometry>,
     /// Version 11's 运行 keystroke. Read so an upgrade keeps it (folded into `shortcuts`), never
@@ -553,10 +551,8 @@ pub struct AppSettings {
     /// Where the updater checks for and downloads a new release: GitHub (canonical) or CNB (the
     /// mirror for networks that cannot reach GitHub reliably).
     pub update_source: UpdateSource,
-    /// Remember the main window's size, position and maximized state between launches (on by
-    /// default).
-    pub remember_window_bounds: bool,
-    /// The last saved main-window geometry; `None` when never saved or remembering is off.
+    /// The main window's last saved geometry, restored as part of 启动时恢复 (`restore_session`);
+    /// `None` when never saved or startup restore is off.
     pub window_geometry: Option<WindowGeometry>,
 }
 
@@ -596,7 +592,6 @@ impl Default for AppSettings {
             max_statements_per_run: DEFAULT_MAX_STATEMENTS,
             stop_on_error: false,
             update_source: UpdateSource::default(),
-            remember_window_bounds: true,
             window_geometry: None,
         }
     }
@@ -1050,7 +1045,6 @@ impl ConfigStore {
             max_statements_per_run: file.max_statements_per_run,
             stop_on_error: file.stop_on_error,
             update_source: file.update_source,
-            remember_window_bounds: file.remember_window_bounds,
             window_geometry: file.window_geometry,
         })
     }
@@ -1092,7 +1086,6 @@ impl ConfigStore {
             max_statements_per_run: settings.max_statements_per_run,
             stop_on_error: settings.stop_on_error,
             update_source: settings.update_source,
-            remember_window_bounds: settings.remember_window_bounds,
             window_geometry: settings.window_geometry,
             run_shortcut: None,
             run_selected_shortcut: None,
@@ -1585,10 +1578,9 @@ mod tests {
     }
 
     #[test]
-    fn remember_window_bounds_defaults_on_and_round_trips_geometry() {
-        // Older files load with the switch on and no saved geometry, so the default stays centered.
+    fn window_geometry_round_trips_in_settings() {
+        // Older files load with no saved geometry, so the default centered window stays.
         let older: SettingsFile = serde_json::from_str(r#"{ "version": 20 }"#).expect("parse v20");
-        assert!(older.remember_window_bounds);
         assert!(older.window_geometry.is_none());
 
         let geometry = WindowGeometry {
@@ -1604,18 +1596,15 @@ mod tests {
             window_geometry: Some(geometry),
             ..AppSettings::default()
         };
-        assert!(settings.remember_window_bounds);
         store.save_settings(&settings).expect("save settings");
         let loaded = store.load_settings().expect("load settings");
-        assert!(loaded.remember_window_bounds);
         assert_eq!(loaded.window_geometry, Some(geometry));
 
-        // Turning the switch off keeps the user's choice, and the app clears the geometry.
-        settings.remember_window_bounds = false;
         settings.window_geometry = None;
-        store.save_settings(&settings).expect("save settings off");
-        let loaded = store.load_settings().expect("load settings off");
-        assert!(!loaded.remember_window_bounds);
+        store
+            .save_settings(&settings)
+            .expect("save without geometry");
+        let loaded = store.load_settings().expect("load without geometry");
         assert_eq!(loaded.window_geometry, None);
         let _ = fs::remove_dir_all(&dir);
     }

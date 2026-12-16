@@ -66,7 +66,7 @@ fn main() {
 
     let settings = app::load_startup_settings(&config);
     rust_i18n::set_locale(settings.language.locale());
-    let remember_window_bounds = settings.remember_window_bounds;
+    let restore_session = settings.restore_session;
     let saved_window_geometry = settings.window_geometry;
 
     application().with_assets(Assets).run(move |cx| {
@@ -94,7 +94,7 @@ fn main() {
             .with_show_delay(Duration::from_millis(400))
             .install(cx);
         let (window_bounds, display_id) =
-            app::startup_window_location(remember_window_bounds, saved_window_geometry, cx);
+            app::startup_window_location(restore_session, saved_window_geometry, cx);
         let registry = registry.clone();
         let config = config.clone();
         let runtime = runtime.clone();

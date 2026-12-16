@@ -1,11 +1,11 @@
 //! Persistence for the main window's size, position and maximized state.
 //!
 //! The geometry is stored in `settings.json` (`window_geometry`) and read before the main window
-//! opens, so the first frame already has the right bounds. Saved bounds are checked against the
-//! currently attached displays: when the monitor they were captured on is gone or the resolution
-//! shrank so the window would no longer be visible, startup falls back to the default centered
-//! window. `remember_window_bounds` (Options → General, on by default) turns the whole behaviour
-//! off and clears the saved geometry.
+//! opens, so the first frame already has the right bounds. It belongs to 启动时恢复
+//! (`restore_session`): with that off the app always opens the default centered window and does
+//! not keep new geometry. Saved bounds are checked against the currently attached displays: when
+//! the monitor they were captured on is gone or the resolution shrank so the window would no
+//! longer be visible, startup falls back to the default centered window.
 
 use gpui::{App, Bounds, DisplayId, Pixels, Window, WindowBounds, point, px, size};
 use rustgrid_config::WindowGeometry;
@@ -35,11 +35,11 @@ pub(super) fn default_window_bounds(cx: &App) -> Bounds<Pixels> {
 /// `WindowOptions::display_id` keeps a window remembered on a secondary monitor there instead of
 /// letting the platform drop its bounds for the primary display's default.
 pub(super) fn startup_window_location(
-    remember: bool,
+    restore_session: bool,
     saved: Option<WindowGeometry>,
     cx: &App,
 ) -> (WindowBounds, Option<DisplayId>) {
-    if remember && let Some(geometry) = saved {
+    if restore_session && let Some(geometry) = saved {
         let displays: Vec<(DisplayId, Bounds<Pixels>)> = cx
             .displays()
             .into_iter()

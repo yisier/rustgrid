@@ -2844,14 +2844,12 @@ pub struct AppView {
     shortcuts: BTreeMap<String, Vec<String>>,
     /// Keep the object search when switching tabs or databases (Options → General).
     preserve_object_search: bool,
-    /// Restore the previous session at startup: connections, query tabs, open databases and table
-    /// tabs (Options → General, 启动时恢复). Read once at startup, like the settings themselves.
+    /// Restore the previous session at startup: connections, query tabs, open databases, table
+    /// tabs and the main window's size, position and maximized state (Options → General, 启动时恢复).
+    /// With it off the app starts clean with the default centered window.
     restore_session: bool,
-    /// Remember the main window's size, position and maximized state between launches
-    /// (Options → General, 记住窗口大小和位置; on by default).
-    remember_window_bounds: bool,
     /// The main window's latest geometry, updated on resize/move/maximize and persisted on close
-    /// while `remember_window_bounds` is on.
+    /// while `restore_session` is on.
     window_geometry: Option<WindowGeometry>,
     /// Open connections, databases, tables and the other tree/list objects with a single click
     /// (Options → General, 单击模式; off means double-click, the default).
@@ -2995,9 +2993,6 @@ pub struct AppView {
     options_preserve_object_search: bool,
     /// The staged 常规 page toggle (restore the session at the next start), applied on OK.
     options_restore_session: bool,
-    /// The staged 常规 page toggle (remember the main window's bounds and maximized state),
-    /// applied on OK.
-    options_remember_window_bounds: bool,
     /// The staged 常规 page toggle (single-click opens objects), applied on OK.
     options_single_click_open: bool,
     /// The staged 数据 page data directory, applied on OK. Empty means no valid value.
@@ -3879,8 +3874,11 @@ impl AppView {
             shortcuts: settings.shortcuts.clone(),
             preserve_object_search: settings.preserve_object_search,
             restore_session: settings.restore_session,
-            remember_window_bounds: settings.remember_window_bounds,
-            window_geometry: settings.window_geometry,
+            window_geometry: if restore_session {
+                settings.window_geometry
+            } else {
+                None
+            },
             single_click_open: settings.single_click_open,
             max_statements_per_run: settings.max_statements_per_run,
             stop_on_error: settings.stop_on_error,
@@ -4031,7 +4029,6 @@ impl AppView {
             options_grid_auto_save: settings.grid_auto_save,
             options_preserve_object_search: settings.preserve_object_search,
             options_restore_session: settings.restore_session,
-            options_remember_window_bounds: settings.remember_window_bounds,
             options_single_click_open: settings.single_click_open,
             options_data_dir: data_dir,
             options_data_dir_input: None,
@@ -4524,8 +4521,7 @@ impl AppView {
             max_statements_per_run: self.max_statements_per_run,
             stop_on_error: self.stop_on_error,
             update_source: self.update_source,
-            remember_window_bounds: self.remember_window_bounds,
-            window_geometry: if self.remember_window_bounds {
+            window_geometry: if self.restore_session {
                 self.window_geometry
             } else {
                 None

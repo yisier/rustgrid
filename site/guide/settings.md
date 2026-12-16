@@ -19,7 +19,7 @@ Configures the interface language, typography and query execution behaviour.
 
 ### Workspace
 
-- **Restore on startup** restores query tabs, connections, open databases and table tabs at the next start. Turn it off for a clean start where the tree begins collapsed.
+- **Restore on startup** restores query tabs, connections, open databases, table tabs, and the main window's size, position and maximized state at the next start. If a display or resolution change makes the saved window position invisible, the window falls back to the default centered window. Turn it off for a clean start where the tree begins collapsed and the window opens centered at its default size.
 - **Single-click mode** opens connections, databases, tables and other objects with a single click. Off (the default) uses double-click, like Navicat.
 - **Keep the object search** keeps each list's own search (tables, views, functions, queries) when switching tabs, databases or connections. Clicking a main tab still clears that tab's search.
 

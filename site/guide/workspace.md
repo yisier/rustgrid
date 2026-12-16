@@ -34,7 +34,7 @@ The main tabs are pages, not documents. Switching from **Tables** to **Views** r
 
 ## Workspace options
 
-- **Restore on startup** (Options → General) brings back query tabs, connections, open databases and table tabs at the next start. With it off the app starts clean and the tree is collapsed.
+- **Restore on startup** (Options → General) brings back query tabs, connections, open databases, table tabs, and the main window's size, position and maximized state at the next start; if a display or resolution change makes the saved position invisible, the window falls back to the default centered window. With it off the app starts clean, the tree is collapsed, and the window opens centered at its default size.
 - **Single-click mode** opens connections, databases and objects with one click. The default is Navicat's double-click.
 - **Keep the object search** keeps each list's search when you move between databases; clicking a main tab still clears that tab's search.
 
