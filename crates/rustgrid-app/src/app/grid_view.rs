@@ -75,6 +75,11 @@ impl GridView {
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let page_input = (state.page_index + 1).to_string();
+        let value_editor_height = if state.sql.is_some() {
+            grid_value::QUERY_VALUE_EDITOR_HEIGHT
+        } else {
+            grid_value::VALUE_EDITOR_HEIGHT
+        };
         let weak = cx.weak_entity();
         let field_filter_search_input = make_field_filter_search_input(theme, weak.clone(), cx);
         let find_search_input = grid_find::make_find_search_input(theme, weak.clone(), cx);
@@ -102,7 +107,7 @@ impl GridView {
             cell_press_reselect: false,
             fill_drag: None,
             value_editor: None,
-            value_editor_height: grid_value::VALUE_EDITOR_HEIGHT,
+            value_editor_height,
             value_editor_resize: None,
             cell_dragged: false,
             cell_editor: None,
@@ -1584,7 +1589,7 @@ impl Render for GridView {
         }))
         .on_mouse_up(
             MouseButton::Left,
-            cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
+            cx.listener(|this, _event: &MouseUpEvent, window, cx| {
                 let h = this.hscroll_grab.take().is_some();
                 let v = this.vscroll_grab.take().is_some();
                 let c = this.column_resize.take().is_some();
@@ -1593,6 +1598,13 @@ impl Render for GridView {
                 if this.field_filter_drag.is_some() {
                     this.field_filter_drag = None;
                     cx.notify();
+                }
+                if e && this.state.sql.is_some()
+                    && let Some(app) = this.app.upgrade()
+                {
+                    cx.defer_in(window, move |_grid, _window, cx| {
+                        app.update(cx, |_app, cx| cx.notify());
+                    });
                 }
                 if h || v || c || f || e {
                     cx.notify();

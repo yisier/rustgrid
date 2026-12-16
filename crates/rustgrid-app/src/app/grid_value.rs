@@ -17,8 +17,10 @@ use base64::Engine as _;
 use gpui::{Image, ImageFormat, ObjectFit};
 use gpui_kit::base::SelectableText;
 
-/// The cell editor's default height, in px; dragged by its top handle.
+/// The cell editor's default height in a table grid, in px; dragged by its top handle.
 pub(super) const VALUE_EDITOR_HEIGHT: f32 = 280.0;
+/// A query result grid opens the cell editor at a compact height so the result rows stay visible.
+pub(super) const QUERY_VALUE_EDITOR_HEIGHT: f32 = 160.0;
 const VALUE_EDITOR_MIN_HEIGHT: f32 = 120.0;
 /// The grid rows keep at least this much height when the editor panel grows.
 const VALUE_EDITOR_KEEP_GRID_HEIGHT: f32 = 140.0;
@@ -186,6 +188,17 @@ impl GridView {
             text_dirty: false,
             json_dirty: false,
         });
+        if self.state.sql.is_some()
+            && let Some(app) = self.app.upgrade()
+        {
+            let grid_id = self.state.id;
+            let editor_height = self.value_editor_height;
+            cx.defer_in(window, move |_grid, window, cx| {
+                app.update(cx, |app, cx| {
+                    app.ensure_query_result_height_for_grid(grid_id, editor_height, window, cx);
+                });
+            });
+        }
         cx.notify();
     }
 
@@ -550,11 +563,16 @@ impl GridView {
     }
 
     /// The height limits of the cell editor panel: a usable minimum and enough room left for the
-    /// grid rows above it.
+    /// grid rows above it. A query result grid also keeps its result toolbar and footer visible.
     fn value_editor_height_bounds(&self) -> (f32, f32) {
         let pane = f32::from(self.grid_pane_bounds.borrow().size.height);
+        let keep = if self.state.sql.is_some() {
+            QUERY_GRID_CHROME_HEIGHT + QUERY_RESULT_VISIBLE_GRID_MIN_HEIGHT
+        } else {
+            VALUE_EDITOR_KEEP_GRID_HEIGHT
+        };
         let max = if pane > 0.0 {
-            (pane - VALUE_EDITOR_KEEP_GRID_HEIGHT).max(VALUE_EDITOR_MIN_HEIGHT)
+            (pane - keep).max(VALUE_EDITOR_MIN_HEIGHT)
         } else {
             VALUE_EDITOR_FALLBACK_MAX_HEIGHT
         };
@@ -592,8 +610,14 @@ impl GridView {
 
     /// Close the cell editor without saving.
     fn close_value_editor(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let sql_grid = self.state.sql.is_some();
         if self.value_editor.take().is_some() {
             window.focus(&self.focus, cx);
+            if sql_grid && let Some(app) = self.app.upgrade() {
+                cx.defer_in(window, move |_grid, _window, cx| {
+                    app.update(cx, |_app, cx| cx.notify());
+                });
+            }
             cx.notify();
         }
     }

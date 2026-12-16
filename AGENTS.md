@@ -1365,10 +1365,13 @@ shadcn chrome described above. Implemented today:
     switching tabs/formatting JSON never counts). F2 (or the toolbar / context-menu 编辑 action)
     saves and commits, then closes the panel. The panel follows the grid cursor, stages edits
     through the normal commit path, and stays read-only on non-editable grids. Query result grids
-    (including group-query pages) hide the grid toolbar, so their result tab bar carries the same
-    编辑 action at its right end (F2, double-click and the context menu also work there); a
-    single-table query result stays editable like a table, while other results open the panel
-    read-only. Supported decoders:
+    (including group-query pages) replace the table toolbar (WHERE/sort/field layout/import) with
+    a compact Navicat-style result toolbar whose right end carries 单元格编辑器; their cell editor
+    starts at 160px, the query result split grows when it opens
+    (`ensure_query_result_height_for_grid`) and its top grip clamps to leave the result toolbar,
+    footer and rows visible above it, so the editor never covers the result grid (a write reload
+    keeps the query grid's selection). A single-table query result stays editable like a table,
+    while other results open the panel read-only. Supported decoders:
     MySQL/MariaDB's 4-byte SRID + WKB (5.7, 8.x, MariaDB 10/11), PostGIS EWKB (binary/hex text;
     sqlx's `?` custom type OID falls back to hex EWKB), SQL Server's CLR `geometry`/`geography`
     UDT bytes (version 1/2, Z/M, direct query results use `sys.dm_exec_describe_first_result_set`

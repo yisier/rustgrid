@@ -2443,6 +2443,18 @@ pub(super) const PANE_DIVIDER_WIDTH: f32 = 5.0;
 pub(super) const QUERY_RESULT_DEFAULT_HEIGHT: f32 = 280.0;
 pub(super) const QUERY_RESULT_MIN_HEIGHT: f32 = 100.0;
 pub(super) const QUERY_RESULT_MAX_HEIGHT: f32 = 1000.0;
+/// Result tab strip above a query result grid.
+pub(super) const QUERY_RESULT_TABS_HEIGHT: f32 = 26.0;
+/// Query result grid toolbar + record controls + status bar (inside the grid's own height).
+pub(super) const QUERY_GRID_CHROME_HEIGHT: f32 = 28.0 + 30.0 + 24.0;
+/// Everything around the grid body and cell editor in the query result panel.
+pub(super) const QUERY_RESULT_CHROME_HEIGHT: f32 =
+    QUERY_RESULT_TABS_HEIGHT + QUERY_GRID_CHROME_HEIGHT;
+/// Result rows kept visible above the cell editor so the editor can never cover the result grid.
+pub(super) const QUERY_RESULT_VISIBLE_GRID_MIN_HEIGHT: f32 = 120.0;
+/// Extra room the result pane opens above the cell editor, so its top grip can be dragged up
+/// without first enlarging the result pane.
+pub(super) const QUERY_VALUE_EDITOR_HEADROOM: f32 = 60.0;
 /// The query editor keeps at least this height when the result splitter is dragged up.
 pub(super) const QUERY_EDITOR_MIN_HEIGHT: f32 = 80.0;
 const GRID_ROW_HEIGHT: f32 = 24.0;
@@ -2735,6 +2747,9 @@ pub struct AppView {
     /// the tab strip's width, so a live drag notifies the tab bar.
     main_panes: Option<Entity<ResizableState>>,
     main_panes_sub: Option<Subscription>,
+    /// The query page's SQL editor / result panel split, so opening the result cell editor can
+    /// grow the result pane instead of covering the grid.
+    query_split: Option<Entity<ResizableState>>,
     /// Whether the titlebar theme dropdown is open, and where its button sits (so the popup can be
     /// anchored under it).
     theme_menu_open: bool,
@@ -3812,6 +3827,7 @@ impl AppView {
             tab_menu_sub: None,
             main_panes: None,
             main_panes_sub: None,
+            query_split: None,
             theme_menu_open: false,
             theme_menu_anchor: Rc::new(RefCell::new(Point::default())),
             connect_menu_open: false,

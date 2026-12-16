@@ -54,8 +54,40 @@ impl GridView {
             .child(Spinner::new().color(rgb(theme.text_muted).into()))
     }
 
-    pub(super) fn render_grid_toolbar(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    pub(super) fn render_grid_toolbar(&self, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
+        if self.state.sql.is_some() {
+            // A query result grid gets a compact Navicat-style result toolbar instead of the
+            // table tools (WHERE / sort / field layout / import do not apply to an ad-hoc result).
+            // The cell editor toggle sits at the right end above the grid.
+            return div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .h(px(28.0))
+                .flex_none()
+                .bg(rgb(theme.toolbar_bg))
+                .border_b_1()
+                .border_color(rgb(theme.border))
+                .child(div().flex_1())
+                .child(self.grid_tool_button(
+                    "grid-cell-editor",
+                    "icons/text.svg",
+                    t!("query.cell_editor").to_string(),
+                    if self.value_editor.is_some() {
+                        theme.brand
+                    } else {
+                        theme.text
+                    },
+                    self.state.selection.is_some() && self.state.visible_columns > 0,
+                    self.value_editor.is_some(),
+                    false,
+                    cx.listener(|this, _event, window, cx| this.open_value_editor(window, cx)),
+                ))
+                .into_any_element();
+        }
         // A key's detail grid is a content editor (hash fields, list items, ...), not a table:
         // WHERE/sort/field layout do not apply.
         let key_value = self.state.key_status.is_some();
@@ -160,6 +192,7 @@ impl GridView {
                 false,
                 cx.listener(|this, _event, _window, cx| this.open_grid_export(cx)),
             ))
+            .into_any_element()
     }
 
     /// Open the Import Wizard scoped to this grid's database, defaulting a single source table to

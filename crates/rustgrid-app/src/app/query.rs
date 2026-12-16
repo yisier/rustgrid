@@ -1757,6 +1757,7 @@ impl AppView {
         let total = result.rows.len() as u64;
         let column_widths = compute_column_widths(&result.columns, &result.rows);
         let column_count = result.columns.len();
+        let selection = (total > 0 && column_count > 0).then(|| CellSelection::new(0, 0));
         let state = GridState {
             id,
             connection,
@@ -1788,12 +1789,12 @@ impl AppView {
             column_widths,
             manual_column_widths: false,
             total_rows: Some(total),
-            selection: None,
+            selection,
             edits: BTreeMap::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             sql: Some(result.statement.clone()),
-            show_toolbar: false,
+            show_toolbar: true,
             show_footer: true,
             editable: false,
             sort_rules: Vec::new(),
@@ -2027,6 +2028,8 @@ impl AppView {
                         let total = result.rows.len() as u64;
                         let column_widths = compute_column_widths(&result.columns, &result.rows);
                         let column_count = result.columns.len();
+                        let selection =
+                            (total > 0 && column_count > 0).then(|| CellSelection::new(0, 0));
                         let state = GridState {
                             id,
                             connection: connection.clone(),
@@ -2058,12 +2061,12 @@ impl AppView {
                             column_widths,
                             manual_column_widths: false,
                             total_rows: Some(total),
-                            selection: None,
+                            selection,
                             edits: BTreeMap::new(),
                             undo: Vec::new(),
                             redo: Vec::new(),
                             sql: Some(result.statement.clone()),
-                            show_toolbar: false,
+                            show_toolbar: true,
                             show_footer: true,
                             editable,
                             sort_rules: Vec::new(),

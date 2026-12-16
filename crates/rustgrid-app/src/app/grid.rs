@@ -795,7 +795,9 @@ impl GridView {
         let editable = self.state.editable;
         self.state.loading = true;
         self.state.error = None;
-        self.state.selection = None;
+        if reset_scroll {
+            self.state.selection = None;
+        }
         self.state.document_json = None;
         self.state.document_key = None;
         self.state.document_loading = false;
@@ -880,6 +882,18 @@ impl GridView {
                             .install_page(query_result.columns, query_result.rows, widths);
                         grid.find.dirty = true;
                         grid.open_requested_new_row(cx);
+                        // Keep a selection that still fits the new result (a save/reload), else
+                        // fall back to the first record like a table page.
+                        let (rows, cols) = (grid.state.rows.len(), grid.state.visible_columns);
+                        if grid.state.selection.as_ref().is_some_and(|selection| {
+                            selection.rows().1 >= rows || selection.cols().1 >= cols
+                        }) {
+                            grid.state.selection = None;
+                        }
+                        if grid.state.selection.is_none() && rows > 0 && cols > 0 {
+                            grid.state.selection = Some(CellSelection::new(0, 0));
+                            grid.selection_user_set = false;
+                        }
                         grid.state.total_rows = Some(total);
                         grid.state.page_index = 0;
                         grid.state.page_size = total.max(1);

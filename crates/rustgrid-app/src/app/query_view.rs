@@ -1,7 +1,7 @@
 use super::query::query_file_key;
 use super::*;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{resizable_panel, v_resizable};
+use gpui_kit::component::{ResizableState, resizable_panel, v_resizable};
 
 impl AppView {
     pub(super) fn render_query_view(
@@ -234,6 +234,10 @@ impl AppView {
                 .find(|grid| grid.read(cx).state.id == id)
                 .cloned()
         });
+        let active_editor_height = result_grid.as_ref().and_then(|grid| {
+            let grid = grid.read(cx);
+            grid.value_editor.as_ref().map(|_| grid.value_editor_height)
+        });
         let has_result_panel = running || has_error || has_results || result_grid.is_some();
         let body: AnyElement = if !has_result_panel {
             div()
@@ -298,13 +302,27 @@ impl AppView {
                         .overflow_hidden()
                         .child(editor),
                 );
+            let query_split = match self.query_split.clone() {
+                Some(state) => state,
+                None => {
+                    let state = cx.new(|_| ResizableState::default());
+                    self.query_split = Some(state.clone());
+                    state
+                }
+            };
+            let result_min_height =
+                active_editor_height.map_or(QUERY_RESULT_MIN_HEIGHT, |height| {
+                    (QUERY_RESULT_CHROME_HEIGHT + height + QUERY_RESULT_VISIBLE_GRID_MIN_HEIGHT)
+                        .clamp(QUERY_RESULT_MIN_HEIGHT, QUERY_RESULT_MAX_HEIGHT)
+                });
             let result_panel = resizable_panel()
                 .size(px(self.query_result_height))
-                .size_range(px(QUERY_RESULT_MIN_HEIGHT)..px(QUERY_RESULT_MAX_HEIGHT))
+                .size_range(px(result_min_height)..px(QUERY_RESULT_MAX_HEIGHT))
                 .fixed()
                 .child(panel);
             let app = cx.entity().downgrade();
             let split = v_resizable("query-split")
+                .with_state(&query_split)
                 .on_resize(move |state, _window, cx| {
                     let Some(height) = state.read(cx).sizes().get(1).copied() else {
                         return;
@@ -337,6 +355,44 @@ impl AppView {
             .into_any_element()
     }
 
+    /// Grow the query page's result split before the cell editor opens (and after its height
+    /// changes), so the result grid stays visible above the editor instead of being squeezed out.
+    pub(super) fn ensure_query_result_height_for_grid(
+        &mut self,
+        grid_id: u64,
+        editor_height: f32,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(query_index) = self.active_query else {
+            return;
+        };
+        if !self
+            .queries
+            .get(query_index)
+            .is_some_and(|query| query.grid_id == Some(grid_id))
+        {
+            return;
+        }
+        let desired = (QUERY_RESULT_CHROME_HEIGHT
+            + editor_height
+            + QUERY_RESULT_VISIBLE_GRID_MIN_HEIGHT
+            + QUERY_VALUE_EDITOR_HEADROOM)
+            .clamp(QUERY_RESULT_MIN_HEIGHT, QUERY_RESULT_MAX_HEIGHT);
+        if self.query_result_height < desired
+            && let Some(state) = self.query_split.clone()
+        {
+            let actual = state.update(cx, |state, cx| {
+                state.resize_panel(1, px(desired), window, cx);
+                state.sizes().get(1).copied()
+            });
+            if let Some(actual) = actual {
+                self.query_result_height = f32::from(actual);
+            }
+        }
+        cx.notify();
+    }
+
     /// The bottom result tabs: a fixed 信息 tab then one 结果 tag per result set. The 结果 tags scroll
     /// horizontally and, only when they do not all fit, ◀ / ▶ buttons page them — the same
     /// pattern as the main tab bar above the pane.
@@ -358,21 +414,6 @@ impl AppView {
             query.active_result == 0,
             cx,
         );
-
-        // The 编辑 action lives at the right of this bar (query result grids hide the grid
-        // toolbar), and targets the grid on the active 结果 / connection page.
-        let active_grid_id = if let Some(batch) = query.batch.as_ref() {
-            query
-                .active_result
-                .checked_sub(1)
-                .and_then(|index| batch.targets.get(index))
-                .and_then(|target| target.active_grid_id())
-        } else {
-            query
-                .active_result
-                .checked_sub(1)
-                .and_then(|index| query.result_grids.get(index).copied().flatten())
-        };
 
         let mut strip = div()
             .id("query-result-tab-strip")
@@ -448,47 +489,6 @@ impl AppView {
         bar = bar.child(strip);
         if show_arrows {
             bar = bar.child(self.query_result_scroll_button(query_index, false, cx));
-        }
-        let active_grid = active_grid_id.and_then(|id| {
-            self.grids
-                .iter()
-                .find(|grid| grid.read(cx).state.id == id)
-                .cloned()
-        });
-        if let Some(grid) = active_grid {
-            let shortcut = self
-                .command_shortcut_label("grid.edit_value", cx.platform_info().os)
-                .unwrap_or_else(|| "F2".to_string());
-            let tooltip = format!("{} ({shortcut})", t!("grid.cell_editor"));
-            bar = bar.child(
-                div()
-                    .id("query-result-edit")
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .h(px(20.0))
-                    .px_2()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .text_size(px(11.5))
-                    .text_color(rgb(theme.text))
-                    .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
-                    .tooltip(ui::text_tooltip(tooltip))
-                    .on_click(cx.listener(move |_this, _event, window, cx| {
-                        grid.update(cx, |grid, cx| grid.open_value_editor(window, cx));
-                        cx.notify();
-                    }))
-                    .child(
-                        svg()
-                            .path("icons/text.svg")
-                            .w(px(13.0))
-                            .h(px(13.0))
-                            .flex_none()
-                            .text_color(rgb(theme.text)),
-                    )
-                    .child(t!("grid.cell_editor").to_string()),
-            );
         }
         bar.child(measure.absolute().inset_0()).into_any_element()
     }
