@@ -121,6 +121,8 @@ pub(crate) fn find_bar_action(
     icon: &'static str,
     enabled: bool,
     tooltip: String,
+    action: Option<&dyn gpui::Action>,
+    context: Option<&'static str>,
     theme: Theme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Button {
@@ -129,14 +131,13 @@ pub(crate) fn find_bar_action(
     } else {
         theme.text_muted
     };
-    Button::new(id.into())
+    let button = Button::new(id.into())
         .ghost()
         .xsmall()
         .w(px(22.0))
         .h(px(22.0))
         .p_0()
         .rounded(px(4.0))
-        .tooltip(tooltip)
         .when(!enabled, |button| button.disabled(true))
         .on_click(on_click)
         .child(
@@ -146,7 +147,11 @@ pub(crate) fn find_bar_action(
                 .h(px(14.0))
                 .flex_none()
                 .text_color(rgb(tint)),
-        )
+        );
+    match action {
+        Some(action) => button.tooltip_with_action(tooltip, action, context),
+        None => button.tooltip(tooltip),
+    }
 }
 
 /// A flat icon toggle beside the find field (the replace-mode switch): the active state is the

@@ -2887,7 +2887,11 @@ fn render_row_form(
                     let _ = save_pane.update(cx, |pane, cx| pane.save_form(cx));
                 },
             )
-            .tooltip(ui::text_tooltip(t!("info.form.save").to_string())),
+            .tooltip(ui::action_tooltip(
+                t!("info.form.save").to_string(),
+                Some(Box::new(SaveRowForm)),
+                Some(ROW_FORM_CONTEXT),
+            )),
         )
         .child(
             ui::icon_button(

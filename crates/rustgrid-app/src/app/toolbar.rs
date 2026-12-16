@@ -225,17 +225,24 @@ impl AppView {
                     cx.notify();
                 }),
             ))
-            .child(self.main_button(
-                "main-query",
-                "icons/new_query.svg",
-                t!("main.new_query").to_string(),
-                MainButtonState {
-                    active: false,
-                    enabled: true,
-                    caret: false,
-                },
-                cx.listener(|this, _event, _window, cx| this.open_new_query(cx)),
-            ))
+            .child(
+                self.main_button(
+                    "main-query",
+                    "icons/new_query.svg",
+                    t!("main.new_query").to_string(),
+                    MainButtonState {
+                        active: false,
+                        enabled: true,
+                        caret: false,
+                    },
+                    cx.listener(|this, _event, _window, cx| this.open_new_query(cx)),
+                )
+                .tooltip(ui::action_tooltip(
+                    t!("main.new_query").to_string(),
+                    Some(Box::new(NewQueryTab)),
+                    Some(WORKSPACE_CONTEXT),
+                )),
+            )
             .child(main_separator(theme));
 
         // A document store (MongoDB) has collections and a query console, not views/routines/

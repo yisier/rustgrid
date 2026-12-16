@@ -201,19 +201,23 @@ impl TableDesignView {
             .bg(rgb(theme.toolbar_bg))
             .border_b_1()
             .border_color(rgb(theme.border))
-            .child(ui::toolbar_item(
+            .child(ui::toolbar_item_action(
                 "design-save",
                 "icons/save.svg",
                 t!("design.save").to_string(),
                 save_enabled,
+                &SaveDesign,
+                Some(DESIGNER_CONTEXT),
                 theme,
                 cx.listener(|this, _event, _window, cx| this.save(cx)),
             ))
-            .child(ui::toolbar_item(
+            .child(ui::toolbar_item_action(
                 "design-undo",
                 "icons/undo.svg",
                 t!("design.undo").to_string(),
                 self.can_undo(),
+                &UndoDesign,
+                Some(DESIGNER_CONTEXT),
                 theme,
                 cx.listener(|this, _event, window, cx| {
                     this.undo(cx);

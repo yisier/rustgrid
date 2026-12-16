@@ -56,15 +56,22 @@ impl AppView {
             .bg(rgb(theme.toolbar_bg))
             .border_b_1()
             .border_color(rgb(theme.border))
-            .child(self.query_tool_button(
-                "query-save",
-                "icons/save.svg",
-                t!("query.save").to_string(),
-                theme.text,
-                theme.text,
-                true,
-                cx.listener(|this, _event, window, cx| this.begin_save_query(window, cx)),
-            ));
+            .child(
+                self.query_tool_button(
+                    "query-save",
+                    "icons/save.svg",
+                    t!("query.save").to_string(),
+                    theme.text,
+                    theme.text,
+                    true,
+                    cx.listener(|this, _event, window, cx| this.begin_save_query(window, cx)),
+                )
+                .tooltip(ui::action_tooltip(
+                    t!("query.save").to_string(),
+                    Some(Box::new(SaveQuery)),
+                    Some(QUERY_EDITOR_CONTEXT),
+                )),
+            );
         // Redis commands and MongoDB JSON commands are not SQL: there is nothing for 美化SQL to
         // format.
         if !key_value && !documents {

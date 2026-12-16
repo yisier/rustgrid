@@ -501,11 +501,13 @@ impl AppView {
                         cx.listener(|this, _event, _window, cx| this.open_privilege_manager(cx)),
                     ))
                     .child(toolbar_separator(theme))
-                    .child(self.toolbar_item(
+                    .child(self.toolbar_item_action(
                         "user-refresh",
                         "icons/refresh.svg",
                         t!("common.refresh").to_string(),
                         self.users_connection.is_some(),
+                        &RefreshPage,
+                        Some(PAGE_CONTEXT),
                         cx.listener(|this, _event, _window, cx| this.refresh_users_feedback(cx)),
                     )),
             )

@@ -84,6 +84,7 @@ impl GridView {
                     self.state.selection.is_some() && self.state.visible_columns > 0,
                     self.value_editor.is_some(),
                     false,
+                    Some(&GridEditValue),
                     cx.listener(|this, _event, window, cx| this.open_value_editor(window, cx)),
                 ))
                 .into_any_element();
@@ -110,6 +111,7 @@ impl GridView {
                 !key_value && self.state.sql.is_none(),
                 self.state.filter_open,
                 false,
+                None,
                 cx.listener(|this, _event, _window, cx| this.toggle_filter_panel(cx)),
             ))
             .child(self.grid_tool_button(
@@ -120,6 +122,7 @@ impl GridView {
                 !key_value && self.state.sql.is_none(),
                 self.state.sort_open,
                 false,
+                None,
                 cx.listener(|this, _event, _window, cx| this.toggle_sort_panel(cx)),
             ))
             .child(self.grid_tool_button(
@@ -130,6 +133,7 @@ impl GridView {
                 !key_value,
                 self.find.open,
                 false,
+                Some(&GridFind),
                 cx.listener(|this, _event, window, cx| this.toggle_grid_find(window, cx)),
             ))
             .child(self.grid_tool_button(
@@ -140,6 +144,7 @@ impl GridView {
                 !key_value && self.state.selection.is_some() && self.state.visible_columns > 0,
                 self.value_editor.is_some(),
                 false,
+                Some(&GridEditValue),
                 cx.listener(|this, _event, window, cx| this.open_value_editor(window, cx)),
             ))
             .child({
@@ -169,6 +174,7 @@ impl GridView {
                             && !self.state.all_columns.is_empty(),
                         configured && self.field_filter_open,
                         false,
+                        None,
                         cx.listener(|this, _event, _window, cx| this.toggle_field_filter(cx)),
                     ))
             })
@@ -180,6 +186,7 @@ impl GridView {
                 !key_value && self.state.sql.is_none(),
                 false,
                 false,
+                None,
                 cx.listener(|this, _event, _window, cx| this.open_grid_import(cx)),
             ))
             .child(self.grid_tool_button(
@@ -190,6 +197,7 @@ impl GridView {
                 self.state.sql.is_none() && !self.state.all_columns.is_empty(),
                 false,
                 false,
+                None,
                 cx.listener(|this, _event, _window, cx| this.open_grid_export(cx)),
             ))
             .into_any_element()
@@ -253,9 +261,11 @@ impl GridView {
         enabled: bool,
         selected: bool,
         has_arrow: bool,
+        action: Option<&dyn gpui::Action>,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Stateful<Div> {
         let theme = self.theme;
+        let tooltip_label = label.clone();
         let mut item = div()
             .id(id)
             .flex()
@@ -274,6 +284,11 @@ impl GridView {
                     .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
             })
             .when(enabled, |this| this.on_click(on_click))
+            .tooltip(ui::action_tooltip(
+                tooltip_label,
+                action.map(|action| action.boxed_clone()),
+                Some(GRID_CONTEXT),
+            ))
             .child(
                 svg()
                     .path(icon)

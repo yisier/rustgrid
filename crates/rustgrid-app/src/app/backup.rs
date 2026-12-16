@@ -506,11 +506,13 @@ impl AppView {
                         cx.listener(|this, _event, _window, cx| this.extract_selected_backup(cx)),
                     ))
                     .child(toolbar_separator(theme))
-                    .child(self.toolbar_item(
+                    .child(self.toolbar_item_action(
                         "backup-refresh",
                         "icons/refresh.svg",
                         t!("common.refresh").to_string(),
                         true,
+                        &RefreshPage,
+                        Some(PAGE_CONTEXT),
                         cx.listener(|this, _event, _window, cx| this.refresh_selected_backup(cx)),
                     )),
             )

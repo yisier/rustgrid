@@ -6,9 +6,9 @@
 //! corners) are described in `AGENTS.md` under "UI conventions".
 
 use gpui::{
-    Anchor, AnyView, App, BoxShadow, ClickEvent, Corners, CursorStyle, Div, Entity, FontWeight,
-    IntoElement, Pixels, Point, SharedString, Stateful, Window, anchored, deferred, div,
-    prelude::*, px, relative, rgb, rgba, svg,
+    Action, Anchor, AnyView, App, BoxShadow, ClickEvent, Corners, CursorStyle, Div, Entity,
+    FontWeight, IntoElement, Pixels, Point, SharedString, Stateful, Window, anchored, deferred,
+    div, prelude::*, px, relative, rgb, rgba, svg,
 };
 
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -119,6 +119,25 @@ pub(super) fn text_tooltip(
     }
 }
 
+/// A text bubble tooltip that also shows `action`'s bound shortcut on its right, resolved in
+/// `context` (or anywhere when `None`). Like the kit button's `tooltip_with_action`, the shortcut
+/// is read from the live keymap, so rebinding or clearing the command in Options is reflected.
+pub(super) fn action_tooltip(
+    text: impl Into<SharedString>,
+    action: Option<Box<dyn Action>>,
+    context: Option<&'static str>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let text = text.into();
+    move |window, cx| {
+        let tooltip = gpui_kit::component::tooltip::Tooltip::new(text.clone());
+        let tooltip = match action.as_ref() {
+            Some(action) => tooltip.action(action.as_ref(), context),
+            None => tooltip,
+        };
+        tooltip.build(window, cx)
+    }
+}
+
 /// A dialog push button; `primary` selects the default (accent-bordered) variant.
 pub(super) fn dialog_button(
     id: impl Into<SharedString>,
@@ -173,6 +192,48 @@ pub(super) fn toolbar_item(
         .small()
         .disabled(!enabled)
         .on_click(on_click)
+        .child(
+            svg()
+                .path(icon)
+                .w(px(16.0))
+                .h(px(16.0))
+                .flex_none()
+                .text_color(rgb(color)),
+        )
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(rgb(color))
+                .child(label),
+        )
+}
+
+/// [`toolbar_item`] with a tooltip that shows `action`'s bound shortcut, resolved in `context`.
+/// Used for the toolbar items backed by a keymap command (Save, Refresh, ...).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn toolbar_item_action(
+    id: impl Into<SharedString>,
+    icon: &'static str,
+    label: String,
+    enabled: bool,
+    action: &dyn Action,
+    context: Option<&'static str>,
+    theme: Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let tooltip = label.clone();
+    let color = if enabled {
+        theme.text
+    } else {
+        theme.text_muted
+    };
+    Button::new(id.into())
+        .ghost()
+        .compact()
+        .small()
+        .disabled(!enabled)
+        .on_click(on_click)
+        .tooltip_with_action(tooltip, action, context)
         .child(
             svg()
                 .path(icon)

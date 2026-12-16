@@ -777,6 +777,8 @@ impl GridView {
                 "icons/arrow-up.svg",
                 has_matches,
                 t!("grid.find_prev").to_string(),
+                Some(&GridFindPrev),
+                Some(GRID_CONTEXT),
                 theme,
                 cx.listener(|this, _event, _window, cx| this.find_prev(cx)),
             ))
@@ -785,6 +787,8 @@ impl GridView {
                 "icons/arrow-down.svg",
                 has_matches,
                 t!("grid.find_next").to_string(),
+                Some(&GridFindNext),
+                Some(GRID_CONTEXT),
                 theme,
                 cx.listener(|this, _event, _window, cx| this.find_next(cx)),
             ));
@@ -811,6 +815,8 @@ impl GridView {
             "icons/cross.svg",
             true,
             t!("grid.find_close").to_string(),
+            None,
+            None,
             theme,
             cx.listener(|this, _event, window, cx| this.close_grid_find(window, cx)),
         ));
@@ -835,6 +841,8 @@ impl GridView {
                         "icons/replace.svg",
                         has_matches,
                         t!("grid.replace_one").to_string(),
+                        None,
+                        None,
                         theme,
                         cx.listener(|this, _event, _window, cx| this.replace_find_current(cx)),
                     ))
@@ -843,6 +851,8 @@ impl GridView {
                         "icons/replace-all.svg",
                         has_matches,
                         t!("grid.replace_all").to_string(),
+                        None,
+                        None,
                         theme,
                         cx.listener(|this, _event, _window, cx| this.replace_find_all(cx)),
                     )),

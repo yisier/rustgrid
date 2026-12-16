@@ -762,11 +762,13 @@ impl AppView {
                         ))
                     })
                     .child(toolbar_separator(theme))
-                    .child(self.toolbar_item(
+                    .child(self.toolbar_item_action(
                         "obj-refresh",
                         "icons/refresh.svg",
                         t!("common.refresh").to_string(),
                         true,
+                        &RefreshPage,
+                        Some(PAGE_CONTEXT),
                         cx.listener(move |this, _event, _window, cx| {
                             let (connection_index, database_index) = {
                                 let pane = pane_for_refresh.read(cx);
@@ -804,11 +806,13 @@ impl AppView {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .child(self.toolbar_item(
+                    .child(self.toolbar_item_action(
                         "obj-new-query",
                         "icons/new_query.svg",
                         t!("main.new_query").to_string(),
                         true,
+                        &NewQueryTab,
+                        Some(WORKSPACE_CONTEXT),
                         cx.listener(|this, _event, _window, cx| this.open_new_query(cx)),
                     ))
                     .child(toolbar_separator(theme))
@@ -822,11 +826,13 @@ impl AppView {
                         }),
                     ))
                     .child(toolbar_separator(theme))
-                    .child(self.toolbar_item(
+                    .child(self.toolbar_item_action(
                         "obj-refresh-query",
                         "icons/refresh.svg",
                         t!("common.refresh").to_string(),
                         true,
+                        &RefreshPage,
+                        Some(PAGE_CONTEXT),
                         cx.listener(|this, _event, _window, cx| {
                             this.refresh_query_files_feedback(cx)
                         }),
@@ -960,11 +966,13 @@ impl AppView {
                         }),
                     ))
                     .child(toolbar_separator(theme))
-                    .child(self.toolbar_item(
+                    .child(self.toolbar_item_action(
                         "routine-refresh",
                         "icons/refresh.svg",
                         t!("common.refresh").to_string(),
                         true,
+                        &RefreshPage,
+                        Some(PAGE_CONTEXT),
                         cx.listener(move |this, _event, _window, cx| {
                             let (connection_index, database_index) = {
                                 let pane = pane_for_refresh.read(cx);
@@ -1120,11 +1128,13 @@ impl AppView {
                         }),
                     ))
                     .child(toolbar_separator(theme))
-                    .child(self.toolbar_item(
+                    .child(self.toolbar_item_action(
                         "view-refresh",
                         "icons/refresh.svg",
                         t!("common.refresh").to_string(),
                         true,
+                        &RefreshPage,
+                        Some(PAGE_CONTEXT),
                         cx.listener(move |this, _event, _window, cx| {
                             let (connection_index, database_index) = {
                                 let pane = pane_for_refresh.read(cx);

@@ -133,6 +133,22 @@ impl AppView {
         ui::toolbar_item(id, icon, label, enabled, self.theme, on_click)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn toolbar_item_action(
+        &self,
+        id: impl Into<SharedString>,
+        icon: &'static str,
+        label: String,
+        enabled: bool,
+        action: &dyn gpui::Action,
+        context: Option<&'static str>,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> impl IntoElement {
+        ui::toolbar_item_action(
+            id, icon, label, enabled, action, context, self.theme, on_click,
+        )
+    }
+
     /// The context menu's items, in order. Every context menu is a kit `PopupMenu` built when it
     /// opens, so rows, separators and submenus are its items instead of hand-drawn divs.
     fn context_menu_items(
@@ -143,6 +159,7 @@ impl AppView {
         cx: &mut Context<'_, Self>,
     ) -> MenuItemList {
         let mut items = MenuItemList::new();
+        let os = cx.platform_info().os;
 
         match target {
             ContextTarget::Connection(index) => {
@@ -234,9 +251,10 @@ impl AppView {
                     };
                 }
 
-                items = items.child(self.context_item(
+                items = items.child(self.context_item_shortcut(
                     "ctx-new-query",
                     t!("main.new_query").to_string(),
+                    self.command_shortcut_label("general.new_query", os),
                     cx.listener(move |this, _event, _window, cx| {
                         this.context_menu = None;
                         this.open_new_query_for_connection(index, cx);
@@ -265,9 +283,10 @@ impl AppView {
                 let id = *id;
                 let menu_position = position;
                 items = items
-                    .child(self.context_item(
+                    .child(self.context_item_shortcut(
                         "group-new-query",
                         t!("main.new_query").to_string(),
+                        self.command_shortcut_label("general.new_query", os),
                         cx.listener(move |this, _event, _window, cx| {
                             this.context_menu = None;
                             this.open_new_query_for_group(id, cx);
@@ -281,9 +300,10 @@ impl AppView {
                         }),
                     ))
                     .child(PopupMenuItem::separator())
-                    .child(self.context_item(
+                    .child(self.context_item_shortcut(
                         "group-rename",
                         t!("group.rename").to_string(),
+                        self.command_shortcut_label("tree.rename", os),
                         cx.listener(move |this, _event, window, cx| {
                             this.context_menu = None;
                             this.begin_group_rename(id, window, cx);
@@ -520,9 +540,10 @@ impl AppView {
                         }),
                     ))
                     .child(PopupMenuItem::separator())
-                    .child(self.context_item(
+                    .child(self.context_item_shortcut(
                         "db-new-query",
                         t!("main.new_query").to_string(),
+                        self.command_shortcut_label("general.new_query", os),
                         cx.listener(move |this, _event, _window, cx| {
                             this.context_menu = None;
                             this.open_new_query_for_database(ci, di, cx);
@@ -662,9 +683,10 @@ impl AppView {
                             this.open_new_schema(ci, di, window, cx);
                         }),
                     ))
-                    .child(self.context_item(
+                    .child(self.context_item_shortcut(
                         "schema-new-query",
                         t!("main.new_query").to_string(),
+                        self.command_shortcut_label("general.new_query", os),
                         cx.listener(move |this, _event, _window, cx| {
                             this.context_menu = None;
                             this.open_new_query_for_schema(ci, di, new_query_schema.clone(), cx);
@@ -722,8 +744,24 @@ impl AppView {
                 let key_value = self.driver_supports(ci, DriverCapability::KeyValue);
                 let documents = self.driver_supports(ci, DriverCapability::Documents);
 
+                let open_shortcut = self.command_shortcut_label(
+                    if pane == RowPane::Objects {
+                        "objects.open"
+                    } else {
+                        "tree.open"
+                    },
+                    os,
+                );
+                let rename_shortcut = self.command_shortcut_label(
+                    if pane == RowPane::Objects {
+                        "objects.rename"
+                    } else {
+                        "tree.rename"
+                    },
+                    os,
+                );
                 items = items.child(
-                    self.context_item(
+                    self.context_item_shortcut(
                         "table-open",
                         t!(if is_view {
                             "view.open"
@@ -735,6 +773,7 @@ impl AppView {
                             "object.open_table"
                         })
                         .to_string(),
+                        open_shortcut,
                         cx.listener(move |this, _event, _window, cx| {
                             this.context_menu = None;
                             let Some(database) = this.database_name(ci, di) else {
@@ -848,9 +887,10 @@ impl AppView {
                                 cx.notify();
                             }),
                         ))
-                        .child(self.context_item(
+                        .child(self.context_item_shortcut(
                             "table-rename",
                             t!("redis.key.rename").to_string(),
+                            rename_shortcut.clone(),
                             cx.listener(move |this, _event, window, cx| {
                                 this.context_menu = None;
                                 this.begin_rename_table(
@@ -1004,7 +1044,7 @@ impl AppView {
                         )
                         .child(PopupMenuItem::separator())
                         .child(
-                            self.context_item(
+                            self.context_item_shortcut(
                                 "table-rename",
                                 t!(if documents {
                                     "object.rename_collection"
@@ -1012,6 +1052,7 @@ impl AppView {
                                     "object.rename_table"
                                 })
                                 .to_string(),
+                                rename_shortcut,
                                 cx.listener(move |this, _event, window, cx| {
                                     this.context_menu = None;
                                     this.begin_rename_table(
@@ -1278,18 +1319,20 @@ impl AppView {
                         }),
                     ))
                     .child(PopupMenuItem::separator())
-                    .child(self.context_item(
+                    .child(self.context_item_shortcut(
                         "backup-ctx-copy",
                         t!("backup.copy").to_string(),
+                        self.command_shortcut_label("backups.copy", os),
                         cx.listener(move |this, _event, _window, cx| {
                             this.context_menu = None;
                             this.copy_backup_file(index);
                             cx.notify();
                         }),
                     ))
-                    .child(self.context_item(
+                    .child(self.context_item_shortcut(
                         "backup-ctx-rename",
                         t!("backup.rename").to_string(),
+                        self.command_shortcut_label("backups.rename", os),
                         cx.listener(move |this, _event, window, cx| {
                             this.context_menu = None;
                             this.begin_backup_rename(BackupSelection::File(index), window, cx);
@@ -1335,9 +1378,10 @@ impl AppView {
                             this.confirm_delete_backup(cx);
                         }),
                     ))
-                    .child(self.context_item(
+                    .child(self.context_item_shortcut(
                         "backup-config-ctx-rename",
                         t!("backup.rename").to_string(),
+                        self.command_shortcut_label("backups.rename", os),
                         cx.listener(move |this, _event, window, cx| {
                             this.context_menu = None;
                             this.begin_backup_rename(BackupSelection::Config(index), window, cx);
@@ -1397,18 +1441,20 @@ impl AppView {
                         }),
                     ))
                     .child(PopupMenuItem::separator())
-                    .child(self.context_item(
+                    .child(self.context_item_shortcut(
                         "queryfile-ctx-copy",
                         t!("backup.copy").to_string(),
+                        self.command_shortcut_label("queries.copy", os),
                         cx.listener(move |this, _event, _window, cx| {
                             this.context_menu = None;
                             this.copy_query_file(index);
                             cx.notify();
                         }),
                     ))
-                    .child(self.context_item(
+                    .child(self.context_item_shortcut(
                         "queryfile-ctx-rename",
                         t!("backup.rename").to_string(),
+                        self.command_shortcut_label("queries.rename", os),
                         cx.listener(move |this, _event, window, cx| {
                             this.context_menu = None;
                             this.begin_rename_query(index, window, cx);
@@ -1445,18 +1491,20 @@ impl AppView {
             ContextTarget::TransferConfig { index } => {
                 let index = *index;
                 items = items
-                    .child(self.context_item(
+                    .child(self.context_item_shortcut(
                         "transfer-ctx-open",
                         t!("backup.open").to_string(),
+                        self.command_shortcut_label("transfers.open", os),
                         cx.listener(move |this, _event, _window, cx| {
                             this.context_menu = None;
                             this.open_transfer_config(index, cx);
                         }),
                     ))
                     .child(PopupMenuItem::separator())
-                    .child(self.context_item(
+                    .child(self.context_item_shortcut(
                         "transfer-ctx-delete",
                         t!("sync.delete").to_string(),
+                        self.command_shortcut_label("transfers.delete", os),
                         cx.listener(move |this, _event, _window, cx| {
                             this.context_menu = None;
                             if let Some(key) = this.transfer_key(index) {
@@ -1536,9 +1584,10 @@ impl AppView {
             }
             ContextTarget::QueryList => {
                 items = items
-                    .child(self.context_item(
+                    .child(self.context_item_shortcut(
                         "querylist-ctx-new",
                         t!("main.new_query").to_string(),
+                        self.command_shortcut_label("general.new_query", os),
                         cx.listener(|this, _event, _window, cx| {
                             this.context_menu = None;
                             this.open_new_query(cx);
@@ -1602,6 +1651,12 @@ impl AppView {
                     } else {
                         t!("grid.delete_rows").to_string()
                     };
+                    let edit_shortcut = self.command_shortcut_label("grid.edit_value", os);
+                    let duplicate_shortcut = self.command_shortcut_label("grid.duplicate_row", os);
+                    let refresh_shortcut = self.command_shortcut_label("grid.refresh", os);
+                    let copy_shortcut = Some(shortcut_label("secondary-c", os));
+                    let paste_shortcut = Some(shortcut_label("secondary-v", os));
+                    let null_shortcut = Some(shortcut_label("delete", os));
                     if can_filter && let Some((row, col)) = cell {
                         items = items
                             .child(self.context_item(
@@ -1617,9 +1672,10 @@ impl AppView {
                             .child(PopupMenuItem::separator());
                     }
                     items = items.child(if has_selection {
-                        self.context_item(
+                        self.context_item_shortcut(
                             "grid-ctx-cell-editor",
                             t!("grid.cell_editor").to_string(),
+                            edit_shortcut.clone(),
                             cx.listener(move |this, _event, window, cx| {
                                 this.context_menu = None;
                                 for_editor
@@ -1628,9 +1684,10 @@ impl AppView {
                             }),
                         )
                     } else {
-                        self.context_item_disabled(
+                        self.context_item_shortcut_disabled(
                             "grid-ctx-cell-editor",
                             t!("grid.cell_editor").to_string(),
+                            edit_shortcut,
                         )
                     });
                     items = items.child(PopupMenuItem::separator());
@@ -1658,9 +1715,10 @@ impl AppView {
                     });
                     if !key_value {
                         items = items.child(if deletable {
-                            self.context_item(
+                            self.context_item_shortcut(
                                 "grid-ctx-duplicate",
                                 t!("grid.duplicate_row").to_string(),
+                                duplicate_shortcut.clone(),
                                 cx.listener(move |this, _event, window, cx| {
                                     this.context_menu = None;
                                     for_duplicate
@@ -1669,16 +1727,18 @@ impl AppView {
                                 }),
                             )
                         } else {
-                            self.context_item_disabled(
+                            self.context_item_shortcut_disabled(
                                 "grid-ctx-duplicate",
                                 t!("grid.duplicate_row").to_string(),
+                                duplicate_shortcut,
                             )
                         });
                     }
                     items = items.child(if has_selection {
-                        self.context_item(
+                        self.context_item_shortcut(
                             "grid-ctx-copy",
                             t!("grid.copy").to_string(),
+                            copy_shortcut.clone(),
                             cx.listener(move |this, _event, _window, cx| {
                                 this.context_menu = None;
                                 for_copy.update(cx, |grid, cx| grid.copy_selection(cx));
@@ -1686,7 +1746,11 @@ impl AppView {
                             }),
                         )
                     } else {
-                        self.context_item_disabled("grid-ctx-copy", t!("grid.copy").to_string())
+                        self.context_item_shortcut_disabled(
+                            "grid-ctx-copy",
+                            t!("grid.copy").to_string(),
+                            copy_shortcut,
+                        )
                     });
                     if !key_value {
                         items = items.child(if has_selection {
@@ -1708,9 +1772,10 @@ impl AppView {
                         });
                     }
                     items = items.child(if editable {
-                        self.context_item(
+                        self.context_item_shortcut(
                             "grid-ctx-paste",
                             t!("grid.paste").to_string(),
+                            paste_shortcut.clone(),
                             cx.listener(move |this, _event, _window, cx| {
                                 this.context_menu = None;
                                 for_paste.update(cx, |grid, cx| grid.paste_clipboard(cx));
@@ -1718,13 +1783,18 @@ impl AppView {
                             }),
                         )
                     } else {
-                        self.context_item_disabled("grid-ctx-paste", t!("grid.paste").to_string())
+                        self.context_item_shortcut_disabled(
+                            "grid-ctx-paste",
+                            t!("grid.paste").to_string(),
+                            paste_shortcut,
+                        )
                     });
                     if !key_value {
                         items = items.child(if editable && has_selection {
-                            self.context_item(
+                            self.context_item_shortcut(
                                 "grid-ctx-null",
                                 t!("grid.set_null").to_string(),
+                                null_shortcut.clone(),
                                 cx.listener(move |this, _event, _window, cx| {
                                     this.context_menu = None;
                                     for_null.update(cx, |grid, cx| grid.set_selection_null(cx));
@@ -1732,29 +1802,32 @@ impl AppView {
                                 }),
                             )
                         } else {
-                            self.context_item_disabled(
+                            self.context_item_shortcut_disabled(
                                 "grid-ctx-null",
                                 t!("grid.set_null").to_string(),
+                                null_shortcut,
                             )
                         });
                     }
-                    items = items
-                        .child(PopupMenuItem::separator())
-                        .child(self.context_item(
-                            "grid-ctx-refresh",
-                            t!("grid.refresh").to_string(),
-                            cx.listener(move |this, _event, window, cx| {
-                                this.context_menu = None;
-                                // Deferred: `refresh` asks for the unsaved-changes confirmation
-                                // through `AppView`, and this listener is already inside an
-                                // `AppView::update` (a direct call would re-enter it and panic).
-                                let grid = for_refresh.clone();
-                                cx.defer_in(window, move |_this, _window, cx| {
-                                    grid.update(cx, |grid, cx| grid.refresh(cx));
-                                });
-                                cx.notify();
-                            }),
-                        ));
+                    items =
+                        items
+                            .child(PopupMenuItem::separator())
+                            .child(self.context_item_shortcut(
+                                "grid-ctx-refresh",
+                                t!("grid.refresh").to_string(),
+                                refresh_shortcut,
+                                cx.listener(move |this, _event, window, cx| {
+                                    this.context_menu = None;
+                                    // Deferred: `refresh` asks for the unsaved-changes confirmation
+                                    // through `AppView`, and this listener is already inside an
+                                    // `AppView::update` (a direct call would re-enter it and panic).
+                                    let grid = for_refresh.clone();
+                                    cx.defer_in(window, move |_this, _window, cx| {
+                                        grid.update(cx, |grid, cx| grid.refresh(cx));
+                                    });
+                                    cx.notify();
+                                }),
+                            ));
                 }
             }
             ContextTarget::GridHeader { grid_id, column } => {
@@ -1785,6 +1858,7 @@ impl AppView {
                     let for_unfreeze_all = grid.clone();
                     let for_hide = grid.clone();
                     let for_refresh = grid.clone();
+                    let refresh_shortcut = self.command_shortcut_label("grid.refresh", os);
                     // 筛选 opens the WHERE panel with this field already added, the way Navicat's
                     // header menu does, so a filter can be started from the column itself.
                     items = items.child(if valid && can_filter {
@@ -1889,20 +1963,22 @@ impl AppView {
                             t!("grid.hide_column").to_string(),
                         )
                     });
-                    items = items
-                        .child(PopupMenuItem::separator())
-                        .child(self.context_item(
-                            "grid-head-refresh",
-                            t!("grid.refresh").to_string(),
-                            cx.listener(move |this, _event, window, cx| {
-                                this.context_menu = None;
-                                let grid = for_refresh.clone();
-                                cx.defer_in(window, move |_this, _window, cx| {
-                                    grid.update(cx, |grid, cx| grid.refresh(cx));
-                                });
-                                cx.notify();
-                            }),
-                        ));
+                    items =
+                        items
+                            .child(PopupMenuItem::separator())
+                            .child(self.context_item_shortcut(
+                                "grid-head-refresh",
+                                t!("grid.refresh").to_string(),
+                                refresh_shortcut,
+                                cx.listener(move |this, _event, window, cx| {
+                                    this.context_menu = None;
+                                    let grid = for_refresh.clone();
+                                    cx.defer_in(window, move |_this, _window, cx| {
+                                        grid.update(cx, |grid, cx| grid.refresh(cx));
+                                    });
+                                    cx.notify();
+                                }),
+                            ));
                 }
             }
         }
@@ -2136,28 +2212,26 @@ impl AppView {
         };
         let muted = self.theme.text_muted;
         PopupMenuItem::element(move |_, _| {
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .w_full()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .truncate()
-                        .child(label.clone()),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(11.0))
-                        .text_color(rgb(muted))
-                        .child(shortcut.clone()),
-                )
+            context_shortcut_row(label.clone(), shortcut.clone(), muted)
         })
         .on_click(on_click)
+    }
+
+    /// [`AppView::context_item_shortcut`] for a row that is visible but disabled.
+    pub(super) fn context_item_shortcut_disabled(
+        &self,
+        _id: impl Into<ElementId>,
+        label: String,
+        shortcut: Option<String>,
+    ) -> PopupMenuItem {
+        let Some(shortcut) = shortcut else {
+            return PopupMenuItem::new(label).disabled(true);
+        };
+        let muted = self.theme.text_muted;
+        PopupMenuItem::element(move |_, _| {
+            context_shortcut_row(label.clone(), shortcut.clone(), muted)
+        })
+        .disabled(true)
     }
 
     /// A context-menu row that stays visible but is greyed out and non-interactive, used for
@@ -2335,4 +2409,22 @@ impl AppView {
         });
         PopupMenuItem::submenu(t!("connection.color").to_string(), menu)
     }
+}
+
+/// A context-menu row with its label on the left and the command's shortcut on the right.
+fn context_shortcut_row(label: String, shortcut: String, muted: u32) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .w_full()
+        .child(div().flex_1().min_w(px(0.0)).truncate().child(label))
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(11.0))
+                .text_color(rgb(muted))
+                .child(shortcut),
+        )
 }
