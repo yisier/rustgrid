@@ -1024,14 +1024,17 @@ impl<'a> WktParser<'a> {
     fn peek_keyword(&mut self, keyword: &str) -> bool {
         self.skip_ws();
         let rest = self.rest();
-        if rest.len() < keyword.len() {
+        // `rest` may be arbitrary user text (including multi-byte characters), so slice by
+        // `get` to avoid panicking when `keyword.len()` lands inside a UTF-8 character.
+        let Some(prefix) = rest.get(..keyword.len()) else {
             return false;
-        }
-        if !rest[..keyword.len()].eq_ignore_ascii_case(keyword) {
+        };
+        if !prefix.eq_ignore_ascii_case(keyword) {
             return false;
         }
         !matches!(
-            rest[keyword.len()..].chars().next(),
+            rest.get(keyword.len()..)
+                .and_then(|tail| tail.chars().next()),
             Some(ch) if ch.is_ascii_alphabetic() || ch == '_'
         )
     }
@@ -1451,6 +1454,19 @@ mod tests {
 
     fn hex(text: &str) -> Vec<u8> {
         decode_hex(text).expect("valid hex")
+    }
+
+    #[test]
+    fn non_ascii_text_is_not_wkt_and_does_not_panic() {
+        for text in ["陈伟5", "用户名称", "中文SRID=4326;POINT(1 2)"] {
+            assert!(parse_wkt(text).is_none(), "{text:?} is not WKT");
+            assert!(
+                decode_geometry_text(text).is_none(),
+                "{text:?} is not geometry"
+            );
+            assert!(!looks_like_wkt(text), "{text:?} does not look like WKT");
+        }
+        assert_eq!(parse_wkt("SRID=4326;POINT(1 2)").unwrap().srid, Some(4326));
     }
 
     #[test]
