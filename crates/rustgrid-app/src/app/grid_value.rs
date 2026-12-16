@@ -108,8 +108,11 @@ pub(super) struct ValueEditor {
     geometry_swap: bool,
     geometry_auto_swapped: bool,
     image: Option<Arc<Image>>,
-    /// Whether the text or JSON editor holds a value different from the loaded cell.
-    dirty: bool,
+    /// Whether each editable tab differs from what was loaded (文本 vs the cell value, JSON vs
+    /// the pretty JSON baseline). Updated from the editors' change callbacks without reading the
+    /// editor currently raising the event.
+    text_dirty: bool,
+    json_dirty: bool,
 }
 
 impl GridView {
@@ -145,8 +148,10 @@ impl GridView {
         let editor = cx.new(|cx| {
             ui::SqlEditor::new(cx)
                 .options(options)
-                .on_change(Rc::new(move |_text, cx| {
-                    let _ = weak.update(cx, |grid, cx| grid.editor_content_changed(cx));
+                .on_change(Rc::new(move |text, cx| {
+                    let _ = weak.update(cx, |grid, cx| {
+                        grid.editor_text_changed(false, text, cx);
+                    });
                 }))
         });
         editor.update(cx, |editor, cx| {
@@ -174,7 +179,8 @@ impl GridView {
             geometry_swap: snapshot.geometry_swap,
             geometry_auto_swapped: snapshot.geometry_auto_swapped,
             image: snapshot.image,
-            dirty: false,
+            text_dirty: false,
+            json_dirty: false,
         });
         cx.notify();
     }
@@ -312,28 +318,44 @@ impl GridView {
                 panel.focus_pending = Some(EditorFocus::Panel);
             }
         }
-        self.editor_content_changed(cx);
+        self.sync_editor_dirty(cx);
         cx.notify();
     }
 
-    /// Keep the header's 保存 action honest: it lights only while the active text/JSON editor
-    /// differs from the value the panel loaded (or from the pretty JSON it loaded into the JSON
-    /// tab). Read-only programmatic `set_text` calls suppress `on_change`, so loading/paging tabs
-    /// and switching cells never dirty the panel.
-    fn editor_content_changed(&mut self, cx: &mut Context<'_, Self>) {
+    /// An edit changed one of the two editor entities (typing or undo/redo). This runs inside
+    /// that editor's own update/subscription, so it must never `read` the editor entity again:
+    /// compare the text handed to the callback instead.
+    fn editor_text_changed(&mut self, json: bool, text: &str, cx: &mut Context<'_, Self>) {
         let Some(panel) = self.value_editor.as_mut() else {
             return;
         };
-        let text_dirty = panel.editor.read(cx).text() != panel.original.as_str();
-        let json_dirty = panel.active_tab == EditorTab::Json
+        let was_dirty = panel.text_dirty || panel.json_dirty;
+        if json {
+            panel.json_dirty = text != panel.json_baseline.as_str();
+        } else {
+            panel.text_dirty = text != panel.original.as_str();
+        }
+        if was_dirty != (panel.text_dirty || panel.json_dirty) {
+            cx.notify();
+        }
+    }
+
+    /// Recompute the header 保存 state safely outside any editor callback (loading a cell,
+    /// switching tabs, formatting JSON). Read-only programmatic `set_text` calls suppress
+    /// `on_change`, so viewing a tab or changing cells never dirty the panel.
+    fn sync_editor_dirty(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(panel) = self.value_editor.as_mut() else {
+            return;
+        };
+        let was_dirty = panel.text_dirty || panel.json_dirty;
+        panel.text_dirty = panel.editor.read(cx).text() != panel.original.as_str();
+        panel.json_dirty = panel.active_tab == EditorTab::Json
             && panel.json_error.is_none()
             && panel
                 .json_editor
                 .as_ref()
                 .is_some_and(|editor| editor.read(cx).text() != panel.json_baseline.as_str());
-        let dirty = text_dirty || json_dirty;
-        if panel.dirty != dirty {
-            panel.dirty = dirty;
+        if was_dirty != (panel.text_dirty || panel.json_dirty) {
             cx.notify();
         }
     }
@@ -431,7 +453,8 @@ impl GridView {
         panel.image = snapshot.image;
         panel.tab_error = None;
         panel.json_error = None;
-        panel.dirty = false;
+        panel.text_dirty = false;
+        panel.json_dirty = false;
         panel
             .editor
             .update(cx, |editor, cx| editor.set_text(snapshot.value.clone(), cx));
@@ -522,7 +545,7 @@ impl GridView {
         let geometry_srid = value_editor.geometry_srid;
         let geometry_swap = value_editor.geometry_swap;
         let geometry_auto_swapped = value_editor.geometry_auto_swapped;
-        let dirty = value_editor.dirty;
+        let dirty = value_editor.text_dirty || value_editor.json_dirty;
 
         let mut tabs = div().flex().flex_row().items_center().h_full();
         for tab in EditorTab::ALL {
@@ -975,8 +998,10 @@ fn prepare_json_panel(
                 let editor = cx.new(|cx| {
                     ui::SqlEditor::new(cx)
                         .options(options)
-                        .on_change(Rc::new(move |_text, cx| {
-                            let _ = weak.update(cx, |grid, cx| grid.editor_content_changed(cx));
+                        .on_change(Rc::new(move |text, cx| {
+                            let _ = weak.update(cx, |grid, cx| {
+                                grid.editor_text_changed(true, text, cx);
+                            });
                         }))
                 });
                 editor.update(cx, |editor, cx| editor.set_text(pretty, cx));
