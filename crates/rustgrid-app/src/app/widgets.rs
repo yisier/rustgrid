@@ -1572,15 +1572,7 @@ impl AppView {
                     .find(|grid| grid.read(cx).state.id == grid_id)
                     .cloned();
                 if let Some(grid) = grid {
-                    let (
-                        has_selection,
-                        editable,
-                        deletable,
-                        key_value,
-                        can_filter,
-                        cell_geometry,
-                        has_geometry,
-                    ) = {
+                    let (has_selection, editable, deletable, key_value, can_filter) = {
                         let g = grid.read(cx);
                         let cell_is_data = cell.is_some_and(|(row, _)| {
                             matches!(g.row_at(row), Some(GridRow::Data(_)))
@@ -1594,8 +1586,6 @@ impl AppView {
                                 && !g.state.rows.is_empty(),
                             g.state.key_status.is_some(),
                             g.state.sql.is_none() && g.state.key_status.is_none() && cell_is_data,
-                            cell.is_some_and(|(row, col)| g.cell_is_geometry(row, col)),
-                            g.has_geometry_cells(),
                         )
                     };
                     let for_filter = grid.clone();
@@ -1643,38 +1633,7 @@ impl AppView {
                             t!("grid.cell_editor").to_string(),
                         )
                     });
-                    if cell_geometry || has_geometry {
-                        if cell_geometry && let Some((row, col)) = cell {
-                            let for_geometry = grid.clone();
-                            items = items.child(self.context_item(
-                                "grid-ctx-geometry-preview",
-                                t!("grid.geometry.preview").to_string(),
-                                cx.listener(move |this, _event, _window, cx| {
-                                    this.context_menu = None;
-                                    let preview = for_geometry.update(cx, |grid, _| {
-                                        grid.geometry_preview_for_cell(row, col)
-                                    });
-                                    this.geometry_preview = preview.map(Rc::new);
-                                    cx.notify();
-                                }),
-                            ));
-                        }
-                        if has_geometry {
-                            let for_layer = grid.clone();
-                            items = items.child(self.context_item(
-                                "grid-ctx-layer-preview",
-                                t!("grid.geometry.layer_preview").to_string(),
-                                cx.listener(move |this, _event, _window, cx| {
-                                    this.context_menu = None;
-                                    let preview = for_layer
-                                        .update(cx, |grid, _| grid.geometry_preview_for_layer());
-                                    this.geometry_preview = Some(Rc::new(preview));
-                                    cx.notify();
-                                }),
-                            ));
-                        }
-                        items = items.child(PopupMenuItem::separator());
-                    }
+                    items = items.child(PopupMenuItem::separator());
                     items = items.child(if deletable {
                         self.context_item(
                             "grid-ctx-delete",

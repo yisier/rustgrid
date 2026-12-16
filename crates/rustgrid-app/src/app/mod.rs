@@ -2344,8 +2344,6 @@ enum DialogKind {
     NewKey,
     /// The Redis 设置 TTL modal.
     KeyTtl,
-    /// The spatial geometry / layer preview dialog.
-    GeometryPreview,
 }
 
 /// A transient notification queued by a path that has no `Window`, flushed through `Root` on the
@@ -2662,8 +2660,6 @@ pub struct AppView {
     /// The Redis 设置 TTL modal and its TTL field.
     key_ttl_dialog: Option<KeyTtlDialog>,
     key_ttl_input: Option<Entity<TextInput>>,
-    /// The open spatial preview dialog (a geometry cell or a whole page's layer preview).
-    geometry_preview: Option<Rc<geometry_preview::GeometryPreview>>,
     /// The save-query dialog's connection and database pickers.
     save_connection_combo: Option<Entity<ComboBox>>,
     save_database_combo: Option<Entity<ComboBox>>,
@@ -3773,7 +3769,6 @@ impl AppView {
             new_key_score_input: None,
             key_ttl_dialog: None,
             key_ttl_input: None,
-            geometry_preview: None,
             save_connection_combo: None,
             save_database_combo: None,
             database_cache,

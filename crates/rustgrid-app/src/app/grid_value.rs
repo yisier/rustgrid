@@ -29,17 +29,15 @@ enum EditorTab {
     Hex,
     Image,
     Geometry,
-    Web,
 }
 
 impl EditorTab {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 5] = [
         Self::Text,
         Self::Json,
         Self::Hex,
         Self::Image,
         Self::Geometry,
-        Self::Web,
     ];
 
     fn id(self) -> &'static str {
@@ -49,7 +47,6 @@ impl EditorTab {
             Self::Hex => "hex",
             Self::Image => "image",
             Self::Geometry => "geometry",
-            Self::Web => "web",
         }
     }
 
@@ -60,7 +57,6 @@ impl EditorTab {
             Self::Hex => t!("grid.editor.tab.hex").to_string(),
             Self::Image => t!("grid.editor.tab.image").to_string(),
             Self::Geometry => t!("grid.editor.tab.geometry").to_string(),
-            Self::Web => t!("grid.editor.tab.web").to_string(),
         }
     }
 }
@@ -112,11 +108,14 @@ pub(super) struct ValueEditor {
     geometry_swap: bool,
     geometry_auto_swapped: bool,
     image: Option<Arc<Image>>,
+    /// The 图形 tab shows the page/selection layer instead of the selected cell.
+    geometry_layer: bool,
+    layer_plot: Option<geometry_preview::LayerPlot>,
 }
 
 impl GridView {
-    /// F2 / toolbar 单元格编辑器: open the cell editor on the cursor cell, or save and close it
-    /// when it is already open (closing any in-place editor first).
+    /// F2 / toolbar / context menu 编辑: open the cell editor on the cursor cell, or save and
+    /// close it when it is already open (closing any in-place editor first).
     pub(super) fn open_value_editor(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.value_editor.is_some() {
             self.save_value_editor(window, cx);
@@ -169,6 +168,8 @@ impl GridView {
             geometry_swap: snapshot.geometry_swap,
             geometry_auto_swapped: snapshot.geometry_auto_swapped,
             image: snapshot.image,
+            geometry_layer: false,
+            layer_plot: None,
         });
         cx.notify();
     }
@@ -276,6 +277,12 @@ impl GridView {
             panel.json_error = None;
             panel.tab_error = None;
         }
+        let refresh_layer = tab == EditorTab::Geometry
+            && self
+                .value_editor
+                .as_ref()
+                .is_some_and(|panel| panel.geometry_layer);
+        let layer_plot = refresh_layer.then(|| self.layer_geometry_plot());
         let Some(panel) = self.value_editor.as_mut() else {
             return;
         };
@@ -301,6 +308,11 @@ impl GridView {
                 panel.active_tab = EditorTab::Image;
                 panel.focus_pending = Some(EditorFocus::Panel);
             }
+            EditorTab::Geometry if layer_plot.is_some() => {
+                panel.active_tab = EditorTab::Geometry;
+                panel.layer_plot = layer_plot;
+                panel.focus_pending = Some(EditorFocus::Panel);
+            }
             other => {
                 panel.active_tab = other;
                 panel.focus_pending = Some(EditorFocus::Panel);
@@ -311,7 +323,35 @@ impl GridView {
 
     fn toggle_editor_geometry_swap(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(panel) = self.value_editor.as_mut() {
-            panel.geometry_swap = !panel.geometry_swap;
+            if panel.active_tab == EditorTab::Geometry
+                && panel.geometry_layer
+                && let Some(plot) = panel.layer_plot.as_mut()
+            {
+                plot.swap_xy = !plot.swap_xy;
+            } else {
+                panel.geometry_swap = !panel.geometry_swap;
+            }
+            cx.notify();
+        }
+    }
+
+    /// The 图形 tab's view switch: the selected cell or the current page/selection layer.
+    fn set_editor_geometry_layer(&mut self, layer: bool, cx: &mut Context<'_, Self>) {
+        if self
+            .value_editor
+            .as_ref()
+            .is_some_and(|panel| panel.geometry_layer == layer)
+        {
+            return;
+        }
+        let plot = layer.then(|| self.layer_geometry_plot());
+        if let Some(panel) = self.value_editor.as_mut() {
+            panel.geometry_layer = layer;
+            if let Some(plot) = plot {
+                panel.layer_plot = Some(plot);
+            }
+            panel.tab_error = None;
+            panel.focus_pending = Some(EditorFocus::Panel);
             cx.notify();
         }
     }
@@ -388,6 +428,11 @@ impl GridView {
             .as_ref()
             .map(|panel| panel.active_tab)
             .unwrap_or(EditorTab::Text);
+        let refresh_layer = self
+            .value_editor
+            .as_ref()
+            .is_some_and(|panel| panel.active_tab == EditorTab::Geometry && panel.geometry_layer);
+        let layer_plot = refresh_layer.then(|| self.layer_geometry_plot());
         let Some(panel) = self.value_editor.as_mut() else {
             return;
         };
@@ -402,6 +447,9 @@ impl GridView {
         panel.image = snapshot.image;
         panel.tab_error = None;
         panel.json_error = None;
+        if let Some(plot) = layer_plot {
+            panel.layer_plot = Some(plot);
+        }
         panel
             .editor
             .update(cx, |editor, cx| editor.set_text(snapshot.value.clone(), cx));
@@ -492,11 +540,10 @@ impl GridView {
         let geometry_srid = value_editor.geometry_srid;
         let geometry_swap = value_editor.geometry_swap;
         let geometry_auto_swapped = value_editor.geometry_auto_swapped;
-        let hint = if editable {
-            t!("grid.value_editor.hint_edit").to_string()
-        } else {
-            t!("grid.value_editor.hint_read").to_string()
-        };
+        let geometry_layer = value_editor.geometry_layer;
+        let layer_plot = (active_tab == EditorTab::Geometry && geometry_layer)
+            .then(|| value_editor.layer_plot.clone())
+            .flatten();
 
         let mut tabs = div().flex().flex_row().items_center().h_full();
         for tab in EditorTab::ALL {
@@ -556,19 +603,46 @@ impl GridView {
                     .overflow_hidden()
                     .child(tabs),
             )
-            .child(
+            .child({
+                let save_shortcut = shortcut_label("secondary-s", cx.platform_info().os);
+                let save_button = editor_header_action(
+                    theme,
+                    "editor-save",
+                    "icons/save.svg",
+                    t!("grid.editor.save").to_string(),
+                    format!("{} ({save_shortcut})", t!("grid.editor.save")),
+                    editable,
+                    true,
+                    cx.listener(|this, _event, window, cx| this.save_value_editor(window, cx)),
+                );
+                let close_button = editor_header_action(
+                    theme,
+                    "editor-close",
+                    "icons/cross.svg",
+                    t!("grid.editor.close").to_string(),
+                    format!("{} (Esc)", t!("grid.editor.close")),
+                    true,
+                    false,
+                    cx.listener(|this, _event, window, cx| this.close_value_editor(window, cx)),
+                );
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .flex_none()
-                    .gap_2()
-                    .pr_3()
-                    .text_size(px(11.0))
-                    .text_color(rgb(theme.text_muted))
-                    .child(div().text_color(rgb(theme.text)).child(column))
-                    .child(hint),
-            );
+                    .gap_1()
+                    .pr_2()
+                    .child(
+                        div()
+                            .px_1()
+                            .whitespace_nowrap()
+                            .text_size(px(11.0))
+                            .text_color(rgb(theme.text_muted))
+                            .child(column.clone()),
+                    )
+                    .child(save_button)
+                    .child(close_button)
+            });
 
         let text_body = div()
             .flex()
@@ -662,20 +736,225 @@ impl GridView {
         };
 
         let geometry_text = text_editor.read(cx).text().to_string();
-        let geometry_preview = geometry_preview::preview_from_wkt(&geometry_text, geometry_srid);
-        let geometry_body = match geometry_preview {
-            Some(preview) => {
-                let srid_text = preview
-                    .srid
-                    .map(|srid| srid.to_string())
-                    .unwrap_or_else(|| t!("grid.geometry.srid_unknown").to_string());
-                let copy_wkt = geometry_text.clone();
-                let mut body = div()
+        let geometry_body = if geometry_layer {
+            match layer_plot {
+                Some(plot) => {
+                    let srid_text = srid_list_text(&plot.srids);
+                    let header = div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .flex_none()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_3()
+                                .min_w(px(0.0))
+                                .child(geometry_mode_toggle(theme, true, cx))
+                                .child(editor_stat(
+                                    theme,
+                                    t!("grid.geometry.feature_count_label").to_string(),
+                                    t!("grid.geometry.feature_count", count = plot.features.len())
+                                        .to_string(),
+                                ))
+                                .when(plot.skipped > 0, |left| {
+                                    left.child(editor_stat(
+                                        theme,
+                                        t!("grid.geometry.skipped_label").to_string(),
+                                        plot.skipped.to_string(),
+                                    ))
+                                })
+                                .child(editor_stat(
+                                    theme,
+                                    t!("grid.geometry.srid").to_string(),
+                                    srid_text,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .flex_none()
+                                .child(ui::popup_button(
+                                    "editor-geometry-swap",
+                                    t!("grid.geometry.swap_xy").to_string(),
+                                    false,
+                                    theme,
+                                    cx.listener(|this, _event, _window, cx| {
+                                        this.toggle_editor_geometry_swap(cx)
+                                    }),
+                                )),
+                        );
+                    let mut body = div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .min_w(px(0.0))
+                        .gap_1()
+                        .px_3()
+                        .pt_1()
+                        .pb_2()
+                        .child(header);
+                    if !plot.layers.is_empty() {
+                        let mut legend = div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_x_3()
+                            .gap_y_1()
+                            .flex_none()
+                            .text_size(px(11.0));
+                        for (name, color, count) in &plot.layers {
+                            legend = legend.child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .w(px(8.0))
+                                            .h(px(8.0))
+                                            .rounded_full()
+                                            .bg(rgb(geometry_preview::preview_color(*color))),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(theme.text))
+                                            .child(format!("{name} ({count})")),
+                                    ),
+                            );
+                        }
+                        body = body.child(legend);
+                    }
+                    if plot.features.is_empty() {
+                        body = body.child(editor_message(
+                            theme,
+                            t!("grid.editor.no_geometry").to_string(),
+                        ));
+                    } else {
+                        body = body.child(geometry_preview::geometry_canvas_flex(
+                            theme,
+                            plot.features.clone(),
+                            plot.swap_xy,
+                        ));
+                    }
+                    if plot.auto_swapped && plot.swap_xy {
+                        body = body.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.0))
+                                .text_color(rgb(theme.text_muted))
+                                .child(t!("grid.geometry.auto_swapped").to_string()),
+                        );
+                    }
+                    body.into_any_element()
+                }
+                None => editor_message(theme, t!("grid.editor.no_geometry").to_string()),
+            }
+        } else {
+            match geometry_preview::preview_from_wkt(&geometry_text, geometry_srid) {
+                Some(preview) => {
+                    let srid_text = preview
+                        .srid
+                        .map(|srid| srid.to_string())
+                        .unwrap_or_else(|| t!("grid.geometry.srid_unknown").to_string());
+                    let copy_wkt = geometry_text.clone();
+                    let header = div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .flex_none()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_3()
+                                .min_w(px(0.0))
+                                .child(geometry_mode_toggle(theme, false, cx))
+                                .child(editor_stat(
+                                    theme,
+                                    t!("grid.geometry.type").to_string(),
+                                    preview.kind.to_string(),
+                                ))
+                                .child(editor_stat(
+                                    theme,
+                                    t!("grid.geometry.srid").to_string(),
+                                    srid_text,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .flex_none()
+                                .child(ui::popup_button(
+                                    "editor-geometry-swap",
+                                    t!("grid.geometry.swap_xy").to_string(),
+                                    false,
+                                    theme,
+                                    cx.listener(|this, _event, _window, cx| {
+                                        this.toggle_editor_geometry_swap(cx)
+                                    }),
+                                ))
+                                .child(ui::popup_button(
+                                    "editor-geometry-copy",
+                                    t!("grid.geometry.copy_wkt").to_string(),
+                                    false,
+                                    theme,
+                                    move |_event, _window, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            copy_wkt.clone(),
+                                        ));
+                                    },
+                                )),
+                        );
+                    let mut body = div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .min_w(px(0.0))
+                        .gap_1()
+                        .px_3()
+                        .pt_1()
+                        .pb_2()
+                        .child(header)
+                        .child(geometry_preview::geometry_canvas_flex(
+                            theme,
+                            preview.features.clone(),
+                            geometry_swap,
+                        ));
+                    if geometry_auto_swapped && geometry_swap {
+                        body = body.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.0))
+                                .text_color(rgb(theme.text_muted))
+                                .child(t!("grid.geometry.auto_swapped").to_string()),
+                        );
+                    }
+                    body.into_any_element()
+                }
+                None => div()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h(px(0.0))
-                    .min_w(px(0.0))
                     .gap_1()
                     .px_3()
                     .pt_1()
@@ -685,111 +964,16 @@ impl GridView {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .justify_between()
-                            .gap_2()
+                            .gap_3()
                             .flex_none()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_3()
-                                    .text_size(px(11.0))
-                                    .child(editor_stat(
-                                        theme,
-                                        t!("grid.geometry.type").to_string(),
-                                        preview.kind.to_string(),
-                                    ))
-                                    .child(editor_stat(
-                                        theme,
-                                        t!("grid.geometry.srid").to_string(),
-                                        srid_text,
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(ui::popup_button(
-                                        "editor-geometry-swap",
-                                        t!("grid.geometry.swap_xy").to_string(),
-                                        false,
-                                        theme,
-                                        cx.listener(|this, _event, _window, cx| {
-                                            this.toggle_editor_geometry_swap(cx)
-                                        }),
-                                    ))
-                                    .child(ui::popup_button(
-                                        "editor-geometry-copy",
-                                        t!("grid.geometry.copy_wkt").to_string(),
-                                        false,
-                                        theme,
-                                        move |_event, _window, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                copy_wkt.clone(),
-                                            ));
-                                        },
-                                    )),
-                            ),
+                            .child(geometry_mode_toggle(theme, false, cx)),
                     )
-                    .child(geometry_preview::geometry_canvas_flex(
+                    .child(editor_message(
                         theme,
-                        preview.features.clone(),
-                        geometry_swap,
-                    ));
-                if geometry_auto_swapped && geometry_swap {
-                    body = body.child(
-                        div()
-                            .flex_none()
-                            .text_size(px(11.0))
-                            .text_color(rgb(theme.text_muted))
-                            .child(t!("grid.geometry.auto_swapped").to_string()),
-                    );
-                }
-                body.into_any_element()
+                        t!("grid.geometry.unparsable").to_string(),
+                    ))
+                    .into_any_element(),
             }
-            None => editor_message(theme, t!("grid.geometry.unparsable").to_string()),
-        };
-
-        let web_text = text_editor.read(cx).text();
-        let web_trimmed = web_text.trim();
-        let web_body = if (web_trimmed.starts_with("http://")
-            || web_trimmed.starts_with("https://"))
-            && !web_trimmed.contains(char::is_whitespace)
-        {
-            let url = web_trimmed.to_string();
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h(px(0.0))
-                .items_start()
-                .gap_2()
-                .p_3()
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(rgb(theme.text_muted))
-                        .child(t!("grid.editor.tab.web").to_string()),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(rgb(theme.text))
-                        .child(SelectableText::new("cell-editor-web-url", url.clone())),
-                )
-                .child(ui::popup_button(
-                    "cell-editor-open-browser",
-                    t!("grid.editor.open_browser").to_string(),
-                    true,
-                    theme,
-                    move |_event, _window, cx| cx.open_url(&url),
-                ))
-                .into_any_element()
-        } else {
-            editor_message(theme, t!("grid.editor.not_web").to_string())
         };
 
         let body = match active_tab {
@@ -798,7 +982,6 @@ impl GridView {
             EditorTab::Hex => hex_body,
             EditorTab::Image => image_body,
             EditorTab::Geometry => geometry_body,
-            EditorTab::Web => web_body,
         };
         let mut content = div()
             .flex()
@@ -832,7 +1015,7 @@ impl GridView {
                 .border_color(rgb(theme.border))
                 .bg(rgb(theme.input_bg))
                 .track_focus(&panel_focus)
-                // Ctrl/⌘+Enter saves and Esc closes; captured before the editor sees them.
+                // Ctrl/⌘+S saves and Esc closes; captured before the editor sees them.
                 .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     let keystroke = &event.keystroke;
                     let secondary = keystroke.modifiers.control || keystroke.modifiers.platform;
@@ -840,7 +1023,9 @@ impl GridView {
                         cx.stop_propagation();
                         this.close_value_editor(window, cx);
                     } else if (keystroke.key == "f2" && !secondary)
-                        || (keystroke.key == "enter" && secondary)
+                        || (keystroke.key.eq_ignore_ascii_case("s")
+                            && secondary
+                            && !keystroke.modifiers.shift)
                     {
                         cx.stop_propagation();
                         this.save_value_editor(window, cx);
@@ -850,6 +1035,140 @@ impl GridView {
                 .child(content)
                 .into_any_element(),
         )
+    }
+}
+
+/// A compact flat action for the cell editor's header (save / close), with a shortcut tooltip.
+#[allow(clippy::too_many_arguments)]
+fn editor_header_action(
+    theme: Theme,
+    id: &'static str,
+    icon: &'static str,
+    label: String,
+    tooltip: String,
+    enabled: bool,
+    accent: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let color = if enabled {
+        if accent { theme.brand } else { theme.text }
+    } else {
+        theme.text_muted
+    };
+    let mut action = div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .h(px(22.0))
+        .px_2()
+        .rounded_sm()
+        .whitespace_nowrap()
+        .text_size(px(11.5))
+        .text_color(rgb(color))
+        .tooltip(ui::text_tooltip(tooltip))
+        .child(
+            svg()
+                .path(icon)
+                .w(px(13.0))
+                .h(px(13.0))
+                .flex_none()
+                .text_color(rgb(color)),
+        )
+        .child(label);
+    if enabled {
+        action = action
+            .cursor_pointer()
+            .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
+            .on_click(on_click);
+    }
+    action
+}
+
+fn geometry_mode_button(
+    theme: Theme,
+    id: &'static str,
+    label: String,
+    active: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .h(px(20.0))
+        .px_2()
+        .rounded_sm()
+        .cursor_pointer()
+        .whitespace_nowrap()
+        .text_size(px(11.0))
+        .font_weight(if active {
+            FontWeight::MEDIUM
+        } else {
+            FontWeight::NORMAL
+        })
+        .text_color(rgb(if active {
+            theme.brand
+        } else {
+            theme.text_muted
+        }))
+        .bg(rgb(if active {
+            theme.brand_muted
+        } else {
+            theme.toolbar_bg
+        }))
+        .border_1()
+        .border_color(rgb(if active { theme.brand } else { theme.border }))
+        .hover(move |style| {
+            style.bg(rgb(if active {
+                theme.brand_muted
+            } else {
+                theme.tree_hover_bg
+            }))
+        })
+        .on_click(on_click)
+        .child(label)
+}
+
+/// The 图形 tab's 当前单元格 / 图层 switch.
+fn geometry_mode_toggle(
+    theme: Theme,
+    layer: bool,
+    cx: &mut Context<'_, GridView>,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .flex_none()
+        .child(geometry_mode_button(
+            theme,
+            "editor-geometry-mode-cell",
+            t!("grid.editor.geometry.cell").to_string(),
+            !layer,
+            cx.listener(|this, _event, _window, cx| this.set_editor_geometry_layer(false, cx)),
+        ))
+        .child(geometry_mode_button(
+            theme,
+            "editor-geometry-mode-layer",
+            t!("grid.editor.geometry.layer").to_string(),
+            layer,
+            cx.listener(|this, _event, _window, cx| this.set_editor_geometry_layer(true, cx)),
+        ))
+}
+
+fn srid_list_text(srids: &[u32]) -> String {
+    if srids.is_empty() {
+        t!("grid.geometry.srid_unknown").to_string()
+    } else {
+        srids
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 

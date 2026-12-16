@@ -1,17 +1,14 @@
-//! Spatial value preview: decodes a geometry cell (or a page's geometry cells) into a native
-//! drawing plus its WKT/SRID details.
+//! Spatial plotting for the cell editor's 图形 tab: decodes a geometry cell (or a page's geometry
+//! cells for the layer view) into a native GPUI path drawing plus its SRID details.
 //!
 //! Drivers hand spatial columns over as [`CellValue::Geometry`]; engines that expose WKT text for
-//! a spatial-typed column (or any text cell that parses as WKT) work too. The dialog draws through
+//! a spatial-typed column (or any text cell that parses as WKT) work too. The plot draws through
 //! GPUI's path API, so no WebView or map-tile dependency is needed. The "swap X/Y" switch matches
 //! MySQL's latitude/longitude axis order for geographic SRIDs to the usual longitude/latitude
 //! plotting order; it is turned on automatically when the coordinates clearly use that order.
 
-use super::dialogs::DIALOG_ENTRANCE;
 use super::*;
 use gpui::{PathBuilder, point};
-use gpui_kit::base::SelectableText;
-use gpui_kit::component::WindowExt;
 use rustgrid_core::spatial::{
     Coord, Geometry, GeometryKind, decode_geometry_text, is_spatial_type, looks_like_wkt, parse_wkt,
 };
@@ -30,24 +27,22 @@ pub(super) struct PreviewFeature {
     pub color: usize,
 }
 
+/// The colour of a layer feature's column (the 图形 tab's legend uses the same one).
+pub(super) fn preview_color(index: usize) -> u32 {
+    PREVIEW_COLORS[index % PREVIEW_COLORS.len()]
+}
+
+/// A whole-page (or multi-row selection) geometry layer for the 图形 tab's 图层 view.
 #[derive(Clone)]
-pub(super) struct GeometryPreview {
-    /// A whole-page (or selection) layer preview rather than a single cell.
-    pub layer: bool,
-    pub column: String,
-    /// 1-based displayed row number for a cell preview.
-    pub row: Option<usize>,
-    pub column_type: String,
-    pub srids: Vec<u32>,
+pub(super) struct LayerPlot {
     pub features: Vec<PreviewFeature>,
+    /// Legend: `(column name, colour index, feature count)`.
+    pub layers: Vec<(String, usize, usize)>,
+    pub srids: Vec<u32>,
     /// Geometry values that could not be decoded for drawing.
     pub skipped: usize,
-    /// The cell's WKT, when this is a cell preview.
-    pub wkt: Option<String>,
     pub swap_xy: bool,
     pub auto_swapped: bool,
-    /// Layer legend: `(column name, colour index, feature count)`.
-    pub layers: Vec<(String, usize, usize)>,
 }
 
 /// One decoded WKT value ready for drawing (the geometry tab and the cell preview share it).
@@ -56,7 +51,6 @@ pub(super) struct WktPreview {
     pub features: Vec<PreviewFeature>,
     pub srid: Option<u32>,
     pub swap_xy: bool,
-    pub auto_swapped: bool,
     pub kind: &'static str,
 }
 
@@ -73,7 +67,6 @@ pub(super) fn preview_from_wkt(wkt: &str, stored_srid: Option<u32>) -> Option<Wk
         features: vec![feature],
         srid,
         swap_xy: auto_swapped,
-        auto_swapped,
         kind,
     })
 }
@@ -97,20 +90,8 @@ fn geometry_canvas_div(theme: Theme, features: Vec<PreviewFeature>, swap: bool) 
         )
 }
 
-/// A natively painted plot of the given geometry features, auto-fitted to its bounds. Shared by
-/// the cell preview dialog and the cell editor's 图形 tab.
-pub(super) fn geometry_canvas(
-    theme: Theme,
-    features: Vec<PreviewFeature>,
-    swap: bool,
-    height: f32,
-) -> AnyElement {
-    geometry_canvas_div(theme, features, swap)
-        .h(px(height))
-        .into_any_element()
-}
-
-/// The same plot filling its flex parent, for the cell editor's 图形 tab.
+/// A natively painted plot of the given geometry features, auto-fitted to its bounds, filling
+/// its flex parent (the cell editor's 图形 tab).
 pub(super) fn geometry_canvas_flex(
     theme: Theme,
     features: Vec<PreviewFeature>,
@@ -144,11 +125,6 @@ pub(super) fn cell_geometry_value(
 }
 
 impl GridView {
-    /// Whether the displayed cell holds a geometry value (or WKT text in a spatial column).
-    pub(super) fn cell_is_geometry(&self, row: usize, col: usize) -> bool {
-        self.cell_geometry(row, col).is_some()
-    }
-
     fn cell_geometry(&self, row: usize, col: usize) -> Option<(String, Option<u32>)> {
         if col >= self.state.visible_columns {
             return None;
@@ -162,51 +138,9 @@ impl GridView {
         cell_geometry_value(cell, column)
     }
 
-    /// Whether the current page has any spatial column or geometry cell, enabling 图层预览.
-    pub(super) fn has_geometry_cells(&self) -> bool {
-        if self
-            .state
-            .columns
-            .iter()
-            .take(self.state.visible_columns)
-            .any(|column| is_spatial_type(&column.data_type))
-        {
-            return true;
-        }
-        let rows = self.display_row_count().min(100);
-        (0..rows)
-            .any(|row| (0..self.state.visible_columns).any(|col| self.cell_is_geometry(row, col)))
-    }
-
-    pub(super) fn geometry_preview_for_cell(
-        &self,
-        row: usize,
-        col: usize,
-    ) -> Option<GeometryPreview> {
-        let (wkt, cell_srid) = self.cell_geometry(row, col)?;
-        let column = self.state.columns.get(col)?;
-        let preview = preview_from_wkt(&wkt, cell_srid);
-        let (srid, features, auto_swapped, skipped) = match preview {
-            Some(preview) => (preview.srid, preview.features, preview.auto_swapped, 0),
-            None => (cell_srid, Vec::new(), false, 1),
-        };
-        let srids: Vec<u32> = srid.into_iter().collect();
-        Some(GeometryPreview {
-            layer: false,
-            column: column.name.clone(),
-            row: Some(row + 1),
-            column_type: column.data_type.clone(),
-            srids,
-            features,
-            skipped,
-            wkt: Some(wkt),
-            swap_xy: auto_swapped,
-            auto_swapped,
-            layers: Vec::new(),
-        })
-    }
-
-    pub(super) fn geometry_preview_for_layer(&self) -> GeometryPreview {
+    /// Every displayable geometry of the selected records (when more than one row is selected)
+    /// else of the current page, one colour per column — the 图形 tab's 图层 view.
+    pub(super) fn layer_geometry_plot(&self) -> LayerPlot {
         let data_rows: Vec<usize> = (0..self.display_row_count())
             .filter(|row| matches!(self.row_at(*row), Some(GridRow::Data(_))))
             .collect();
@@ -275,21 +209,13 @@ impl GridView {
             }
         }
         let auto_swapped = features_should_swap(&features, &srids);
-        GeometryPreview {
-            layer: true,
-            column: layers
-                .first()
-                .map(|(name, _, _)| name.clone())
-                .unwrap_or_default(),
-            row: None,
-            column_type: String::new(),
-            srids,
+        LayerPlot {
             features,
+            layers,
+            srids,
             skipped,
-            wkt: None,
             swap_xy: auto_swapped,
             auto_swapped,
-            layers,
         }
     }
 }
@@ -621,261 +547,6 @@ fn paint_polygon(window: &mut Window, plot: &Plot, rings: &[Vec<Coord>], color: 
     }
 }
 
-// ── dialog ────────────────────────────────────────────────────────────────────────────────────
-
-impl AppView {
-    pub(super) fn open_geometry_preview_dialog(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let app = cx.entity();
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let Some(preview) = app.read(cx).geometry_preview.clone() else {
-                return dialog.title(String::new());
-            };
-            let theme = app.read(cx).theme;
-            let title = if preview.layer {
-                t!("grid.geometry.layer_preview").to_string()
-            } else {
-                t!("grid.geometry.preview").to_string()
-            };
-            let content_app = app.clone();
-            let swap_app = app.downgrade();
-            let close_app = app.downgrade();
-            let on_close = app.downgrade();
-            let copy_wkt = preview.wkt.clone();
-            let has_features = !preview.features.is_empty();
-
-            let mut footer = div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_end()
-                .gap_2()
-                .w_full();
-            if has_features {
-                footer = footer.child(ui::button(
-                    "geometry-swap",
-                    t!("grid.geometry.swap_xy").to_string(),
-                    ButtonKind::Normal,
-                    theme,
-                    move |_event, _window, cx| {
-                        let _ = swap_app.update(cx, |app, cx| {
-                            if let Some(preview) = app.geometry_preview.as_mut() {
-                                let mut copy = (**preview).clone();
-                                copy.swap_xy = !copy.swap_xy;
-                                *preview = Rc::new(copy);
-                                cx.notify();
-                            }
-                        });
-                    },
-                ));
-            }
-            if let Some(text) = copy_wkt {
-                footer = footer.child(ui::button(
-                    "geometry-copy-wkt",
-                    t!("grid.geometry.copy_wkt").to_string(),
-                    ButtonKind::Normal,
-                    theme,
-                    move |_event, _window, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                    },
-                ));
-            }
-            footer = footer.child(ui::button(
-                "geometry-close",
-                t!("grid.geometry.close").to_string(),
-                ButtonKind::Default,
-                theme,
-                move |_event, _window, cx| {
-                    let _ = close_app.update(cx, |app, cx| {
-                        app.geometry_preview = None;
-                        cx.notify();
-                    });
-                },
-            ));
-
-            dialog
-                .entrance(DIALOG_ENTRANCE)
-                .title(title)
-                .w(px(700.0))
-                .centered()
-                .content(move |content, _window, cx| {
-                    let body = content_app.update(cx, |app, _| app.geometry_preview_body());
-                    content.child(body)
-                })
-                .footer(footer)
-                .on_close(move |_, _, cx| {
-                    let _ = on_close.update(cx, |app, cx| {
-                        app.geometry_preview = None;
-                        cx.notify();
-                    });
-                })
-        });
-    }
-
-    fn geometry_preview_body(&self) -> AnyElement {
-        let theme = self.theme;
-        let Some(preview) = self.geometry_preview.clone() else {
-            return div().into_any_element();
-        };
-        let mut body = div().flex().flex_col().gap_3().p_4();
-
-        // Metadata chips: column / row / type / SRID.
-        let mut stats = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap_x_4()
-            .gap_y_1();
-        let stat = |label: String, value: String| {
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(rgb(theme.text_muted))
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(rgb(theme.text))
-                        .child(value),
-                )
-        };
-        if preview.layer {
-            stats = stats.child(stat(
-                t!("grid.geometry.feature_count_label").to_string(),
-                t!(
-                    "grid.geometry.feature_count",
-                    count = preview.features.len()
-                )
-                .to_string(),
-            ));
-            if preview.skipped > 0 {
-                stats = stats.child(stat(
-                    t!("grid.geometry.skipped_label").to_string(),
-                    preview.skipped.to_string(),
-                ));
-            }
-        } else {
-            stats = stats
-                .child(stat(
-                    t!("grid.geometry.column").to_string(),
-                    preview.column.clone(),
-                ))
-                .child(stat(
-                    t!("grid.geometry.row").to_string(),
-                    preview.row.map(|row| row.to_string()).unwrap_or_default(),
-                ))
-                .child(stat(
-                    t!("grid.geometry.type").to_string(),
-                    preview.column_type.clone(),
-                ));
-        }
-        let srid_text = if preview.srids.is_empty() {
-            t!("grid.geometry.srid_unknown").to_string()
-        } else {
-            preview
-                .srids
-                .iter()
-                .map(u32::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        stats = stats.child(stat(t!("grid.geometry.srid").to_string(), srid_text));
-        body = body.child(stats);
-
-        if preview.layer {
-            let mut legend = div().flex().flex_row().flex_wrap().items_center().gap_x_4();
-            for (name, color, count) in &preview.layers {
-                legend = legend.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            div()
-                                .w(px(8.0))
-                                .h(px(8.0))
-                                .rounded_full()
-                                .bg(rgb(PREVIEW_COLORS[*color % PREVIEW_COLORS.len()])),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(rgb(theme.text))
-                                .child(format!("{name} ({count})")),
-                        ),
-                );
-            }
-            body = body.child(legend);
-        }
-
-        if preview.features.is_empty() {
-            body = body.child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(rgb(theme.text_muted))
-                    .child(t!("grid.geometry.unparsable").to_string()),
-            );
-        } else {
-            body = body.child(geometry_canvas(
-                theme,
-                preview.features.clone(),
-                preview.swap_xy,
-                340.0,
-            ));
-            if preview.auto_swapped && preview.swap_xy {
-                body = body.child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(rgb(theme.text_muted))
-                        .child(t!("grid.geometry.auto_swapped").to_string()),
-                );
-            }
-        }
-
-        if let Some(wkt) = preview.wkt.clone() {
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(theme.text_muted))
-                            .child(t!("grid.geometry.wkt").to_string()),
-                    )
-                    .child(
-                        div()
-                            .id("geometry-wkt-scroll")
-                            .max_h(px(110.0))
-                            .overflow_y_scroll()
-                            .p_2()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(rgb(theme.border))
-                            .bg(rgb(theme.input_bg))
-                            .text_size(px(11.5))
-                            .font_family("Consolas")
-                            .text_color(rgb(theme.text))
-                            .child(SelectableText::new("geometry-wkt-text", wkt)),
-                    ),
-            );
-        }
-        body.into_any_element()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -942,7 +613,6 @@ mod tests {
         let preview = preview_from_wkt("SRID=4326;POINT(39.9 116.4)", None).unwrap();
         assert_eq!(preview.srid, Some(4326));
         assert!(preview.swap_xy);
-        assert!(preview.auto_swapped);
         assert!(preview_from_wkt("not geometry", None).is_none());
     }
 
