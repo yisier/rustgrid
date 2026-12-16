@@ -508,6 +508,7 @@ pub(super) fn search_schema_expanded_default(
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn snapshot_database(
     database: &DatabaseNode,
     index: usize,

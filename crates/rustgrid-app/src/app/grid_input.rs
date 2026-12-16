@@ -830,15 +830,6 @@ impl GridView {
         if row >= self.display_row_count() || col >= self.state.visible_columns {
             return;
         }
-        // Spatial cells open the geometry preview on the explicit edit gesture (double-click /
-        // Enter) and never enter the in-place text editor: a plain WKT string cannot be bound to a
-        // spatial column and typing a character does nothing there.
-        if self.cell_is_geometry(row, col) {
-            if initial.is_none() {
-                self.open_cell_geometry_preview(row, col, cx);
-            }
-            return;
-        }
         // A read-only grid has no edit mode, but its cells still have to be readable and
         // copyable: the explicit edit gesture (double-click / Enter) opens the value in a
         // read-only in-place field, where a substring can be selected and copied. Typing a

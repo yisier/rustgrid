@@ -50,6 +50,78 @@ pub(super) struct GeometryPreview {
     pub layers: Vec<(String, usize, usize)>,
 }
 
+/// One decoded WKT value ready for drawing (the geometry tab and the cell preview share it).
+#[derive(Clone)]
+pub(super) struct WktPreview {
+    pub features: Vec<PreviewFeature>,
+    pub srid: Option<u32>,
+    pub swap_xy: bool,
+    pub auto_swapped: bool,
+    pub kind: &'static str,
+}
+
+/// Parse WKT/EWKT (or hex EWKB) text into a drawable preview. The `stored_srid` is the SRID
+/// carried by the cell itself, used when the text has none of its own.
+pub(super) fn preview_from_wkt(wkt: &str, stored_srid: Option<u32>) -> Option<WktPreview> {
+    let geometry = parse_wkt(wkt).or_else(|| decode_geometry_text(wkt))?;
+    let kind = geometry.type_name();
+    let srid = stored_srid.or(geometry.srid);
+    let feature = PreviewFeature { geometry, color: 0 };
+    let srids: Vec<u32> = srid.into_iter().collect();
+    let auto_swapped = features_should_swap(std::slice::from_ref(&feature), &srids);
+    Some(WktPreview {
+        features: vec![feature],
+        srid,
+        swap_xy: auto_swapped,
+        auto_swapped,
+        kind,
+    })
+}
+
+fn geometry_canvas_div(theme: Theme, features: Vec<PreviewFeature>, swap: bool) -> Div {
+    div()
+        .w_full()
+        .rounded_md()
+        .overflow_hidden()
+        .border_1()
+        .border_color(rgb(theme.border))
+        .bg(rgb(theme.row_alt_bg))
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _cx| {
+                    paint_preview(window, bounds, &features, swap, &theme);
+                },
+            )
+            .size_full(),
+        )
+}
+
+/// A natively painted plot of the given geometry features, auto-fitted to its bounds. Shared by
+/// the cell preview dialog and the cell editor's 图形 tab.
+pub(super) fn geometry_canvas(
+    theme: Theme,
+    features: Vec<PreviewFeature>,
+    swap: bool,
+    height: f32,
+) -> AnyElement {
+    geometry_canvas_div(theme, features, swap)
+        .h(px(height))
+        .into_any_element()
+}
+
+/// The same plot filling its flex parent, for the cell editor's 图形 tab.
+pub(super) fn geometry_canvas_flex(
+    theme: Theme,
+    features: Vec<PreviewFeature>,
+    swap: bool,
+) -> AnyElement {
+    geometry_canvas_div(theme, features, swap)
+        .flex_1()
+        .min_h(px(0.0))
+        .into_any_element()
+}
+
 /// Decode a grid cell as a spatial value when it carries geometry data: a driver-decoded
 /// [`CellValue::Geometry`], or WKT/EWKT/hex EWKB text (in a spatial-typed column, or any text that
 /// parses as WKT). Returns canonical WKT and the SRID.
@@ -113,18 +185,12 @@ impl GridView {
     ) -> Option<GeometryPreview> {
         let (wkt, cell_srid) = self.cell_geometry(row, col)?;
         let column = self.state.columns.get(col)?;
-        let parsed = parse_wkt(&wkt);
-        let srid = cell_srid.or_else(|| parsed.as_ref().and_then(|geometry| geometry.srid));
-        let mut skipped = 0;
-        let features = match parsed {
-            Some(geometry) => vec![PreviewFeature { geometry, color: 0 }],
-            None => {
-                skipped = 1;
-                Vec::new()
-            }
+        let preview = preview_from_wkt(&wkt, cell_srid);
+        let (srid, features, auto_swapped, skipped) = match preview {
+            Some(preview) => (preview.srid, preview.features, preview.auto_swapped, 0),
+            None => (cell_srid, Vec::new(), false, 1),
         };
         let srids: Vec<u32> = srid.into_iter().collect();
-        let auto_swapped = features_should_swap(&features, &srids);
         Some(GeometryPreview {
             layer: false,
             column: column.name.clone(),
@@ -225,27 +291,6 @@ impl GridView {
             auto_swapped,
             layers,
         }
-    }
-
-    /// Open the preview dialog for a cell. Called from a GridView listener, so updating AppView
-    /// here does not re-enter an AppView update.
-    pub(super) fn open_cell_geometry_preview(
-        &mut self,
-        row: usize,
-        col: usize,
-        cx: &mut Context<'_, Self>,
-    ) -> bool {
-        let Some(preview) = self.geometry_preview_for_cell(row, col) else {
-            return false;
-        };
-        let Some(app) = self.app.upgrade() else {
-            return false;
-        };
-        app.update(cx, |app, cx| {
-            app.geometry_preview = Some(Rc::new(preview));
-            cx.notify();
-        });
-        true
     }
 }
 
@@ -782,27 +827,12 @@ impl AppView {
                     .child(t!("grid.geometry.unparsable").to_string()),
             );
         } else {
-            let features = preview.features.clone();
-            let swap = preview.swap_xy;
-            body = body.child(
-                div()
-                    .w_full()
-                    .h(px(340.0))
-                    .rounded_md()
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(rgb(theme.border))
-                    .bg(rgb(theme.row_alt_bg))
-                    .child(
-                        canvas(
-                            |_, _, _| (),
-                            move |bounds, (), window, _cx| {
-                                paint_preview(window, bounds, &features, swap, &theme);
-                            },
-                        )
-                        .size_full(),
-                    ),
-            );
+            body = body.child(geometry_canvas(
+                theme,
+                preview.features.clone(),
+                preview.swap_xy,
+                340.0,
+            ));
             if preview.auto_swapped && preview.swap_xy {
                 body = body.child(
                     div()
@@ -896,6 +926,24 @@ mod tests {
             cell_geometry_value(&CellValue::Text("hello".into()), &column("note", "text"))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn preview_from_wkt_carries_srid_and_kind() {
+        let preview = preview_from_wkt("LINESTRING(0 0,1 1)", Some(4326)).unwrap();
+        assert_eq!(preview.kind, "LINESTRING");
+        assert_eq!(preview.srid, Some(4326));
+        assert!(!preview.swap_xy);
+        let preview = preview_from_wkt("POINT(39.9 116.4)", None).unwrap();
+        assert_eq!(preview.kind, "POINT");
+        assert_eq!(preview.srid, None);
+        assert!(!preview.swap_xy);
+
+        let preview = preview_from_wkt("SRID=4326;POINT(39.9 116.4)", None).unwrap();
+        assert_eq!(preview.srid, Some(4326));
+        assert!(preview.swap_xy);
+        assert!(preview.auto_swapped);
+        assert!(preview_from_wkt("not geometry", None).is_none());
     }
 
     #[test]

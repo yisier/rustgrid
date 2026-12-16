@@ -1599,6 +1599,7 @@ impl AppView {
                         )
                     };
                     let for_filter = grid.clone();
+                    let for_editor = grid.clone();
                     let for_delete = grid.clone();
                     let for_duplicate = grid.clone();
                     let for_copy = grid.clone();
@@ -1625,6 +1626,23 @@ impl AppView {
                             ))
                             .child(PopupMenuItem::separator());
                     }
+                    items = items.child(if has_selection {
+                        self.context_item(
+                            "grid-ctx-cell-editor",
+                            t!("grid.cell_editor").to_string(),
+                            cx.listener(move |this, _event, window, cx| {
+                                this.context_menu = None;
+                                for_editor
+                                    .update(cx, |grid, cx| grid.open_value_editor(window, cx));
+                                cx.notify();
+                            }),
+                        )
+                    } else {
+                        self.context_item_disabled(
+                            "grid-ctx-cell-editor",
+                            t!("grid.cell_editor").to_string(),
+                        )
+                    });
                     if cell_geometry || has_geometry {
                         if cell_geometry && let Some((row, col)) = cell {
                             let for_geometry = grid.clone();

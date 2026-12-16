@@ -1345,14 +1345,22 @@ shadcn chrome described above. Implemented today:
 
 24. Spatial fields (`crates/rustgrid-core/src/spatial.rs` + `app/geometry_preview.rs`): drivers
     decode geometry columns into readable WKT instead of raw bytes. `CellValue::Geometry { wkt,
-    srid }` carries the value; the grid shows its WKT, and double-click / Enter opens 几何预览,
-    while the grid context menu adds 几何预览 and 图层预览 (the current page or a multi-row
-    selection, one colour per field). The preview is drawn natively with GPUI paths (point,
-    line, polygon with holes, every Multi* and collections; no map tiles or WebView), auto-fits
-    the coordinates, shows the column/type/SRID, copies the WKT, and offers a 交换 X/Y switch —
-    turned on automatically when a geographic SRID's coordinates clearly use MySQL/MariaDB's
-    latitude/longitude order. Geometry cells do not enter the in-place editor or a writable value
-    editor, so a plain WKT string is never bound to a spatial column. Supported decoders:
+    srid }` carries the value; the grid shows its WKT. Double-click / Enter keeps entering the
+    in-place cell editor as before; the grid context menu adds 几何预览 and 图层预览 (the current
+    page or a multi-row selection, one colour per field). The preview is drawn natively with GPUI
+    paths (point, line, polygon with holes, every Multi* and collections; no map tiles or
+    WebView), auto-fits the coordinates, shows the column/type/SRID, copies the WKT, and offers a
+    交换 X/Y switch — turned on automatically when a geographic SRID's coordinates clearly use
+    MySQL/MariaDB's latitude/longitude order. The bottom 单元格编辑器 (`app/grid_value.rs`, F2 /
+    the toolbar and context menu 单元格编辑器 item) is a Navicat-style panel with 文本 / JSON /
+    十六进制 /
+    图像 / 图形 / 网页 tabs for the selected cell: 文本 is the editable multi-line editor for
+    long values (issue #80), JSON pretty-prints and edits valid JSON (refusing to save invalid
+    JSON), 十六进制 dumps bytes as hex/ASCII, 图像 previews binary images, data URIs and SVG, 图形
+    embeds the same geometry plot with 交换 X/Y / 复制 WKT, and 网页 opens http(s) URLs in the
+    browser. Every tab is always shown; inapplicable tabs explain themselves. The panel follows
+    the grid cursor, stages edits through the normal commit path, and stays read-only on
+    non-editable grids. Supported decoders:
     MySQL/MariaDB's 4-byte SRID + WKB (5.7, 8.x, MariaDB 10/11), PostGIS EWKB (binary/hex text;
     sqlx's `?` custom type OID falls back to hex EWKB), SQL Server's CLR `geometry`/`geography`
     UDT bytes (version 1/2, Z/M, direct query results use `sys.dm_exec_describe_first_result_set`

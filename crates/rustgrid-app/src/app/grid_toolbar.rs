@@ -100,6 +100,16 @@ impl GridView {
                 false,
                 cx.listener(|this, _event, window, cx| this.toggle_grid_find(window, cx)),
             ))
+            .child(self.grid_tool_button(
+                "grid-cell-editor",
+                "icons/text.svg",
+                t!("grid.cell_editor").to_string(),
+                theme.text,
+                !key_value && self.state.selection.is_some() && self.state.visible_columns > 0,
+                self.value_editor.is_some(),
+                false,
+                cx.listener(|this, _event, window, cx| this.open_value_editor(window, cx)),
+            ))
             .child({
                 // The 字段筛选 item toggles the popup; while the popup is open its click-away
                 // backdrop covers this button too, so a second press dismisses rather than
