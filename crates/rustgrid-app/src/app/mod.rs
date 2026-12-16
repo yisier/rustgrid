@@ -19,7 +19,7 @@ use gpui::{
 };
 use rustgrid_config::{
     AppSettings, ConfigStore, ConnectionGroup, DEFAULT_EDITOR_FONT_SIZE, FieldLayout, GroupEntry,
-    LanguageSetting, ThemeSetting, UpdateSource,
+    LanguageSetting, ThemeSetting, UpdateSource, WindowGeometry,
 };
 use rustgrid_core::{
     AccountKind, BackupObjectKind, CellValue, CollectionDefinition, ColumnInfo, Connection,
@@ -2847,6 +2847,12 @@ pub struct AppView {
     /// Restore the previous session at startup: connections, query tabs, open databases and table
     /// tabs (Options → General, 启动时恢复). Read once at startup, like the settings themselves.
     restore_session: bool,
+    /// Remember the main window's size, position and maximized state between launches
+    /// (Options → General, 记住窗口大小和位置; on by default).
+    remember_window_bounds: bool,
+    /// The main window's latest geometry, updated on resize/move/maximize and persisted on close
+    /// while `remember_window_bounds` is on.
+    window_geometry: Option<WindowGeometry>,
     /// Open connections, databases, tables and the other tree/list objects with a single click
     /// (Options → General, 单击模式; off means double-click, the default).
     single_click_open: bool,
@@ -2989,6 +2995,9 @@ pub struct AppView {
     options_preserve_object_search: bool,
     /// The staged 常规 page toggle (restore the session at the next start), applied on OK.
     options_restore_session: bool,
+    /// The staged 常规 page toggle (remember the main window's bounds and maximized state),
+    /// applied on OK.
+    options_remember_window_bounds: bool,
     /// The staged 常规 page toggle (single-click opens objects), applied on OK.
     options_single_click_open: bool,
     /// The staged 数据 page data directory, applied on OK. Empty means no valid value.
@@ -3344,6 +3353,7 @@ mod user_create;
 mod view;
 mod view_view;
 mod widgets;
+mod window_geometry;
 mod workspace;
 
 use info_pane::{InfoPane, SidebarHost};
@@ -3462,6 +3472,16 @@ pub(crate) fn load_startup_settings(config: &ConfigStore) -> AppSettings {
         let _ = config.save_settings(&settings);
     }
     settings
+}
+
+/// The main window's opening bounds and target display: the remembered geometry when it is still
+/// visible, else the default centered window. Called before the window opens.
+pub(crate) fn startup_window_location(
+    remember: bool,
+    saved: Option<WindowGeometry>,
+    cx: &App,
+) -> (WindowBounds, Option<gpui::DisplayId>) {
+    window_geometry::startup_window_location(remember, saved, cx)
 }
 
 impl AppView {
@@ -3585,6 +3605,7 @@ impl AppView {
         .detach();
         cx.on_app_quit(|view, cx| {
             view.save_session_now(cx);
+            view.persist_main_window_close(None);
             async {}
         })
         .detach();
@@ -3858,6 +3879,8 @@ impl AppView {
             shortcuts: settings.shortcuts.clone(),
             preserve_object_search: settings.preserve_object_search,
             restore_session: settings.restore_session,
+            remember_window_bounds: settings.remember_window_bounds,
+            window_geometry: settings.window_geometry,
             single_click_open: settings.single_click_open,
             max_statements_per_run: settings.max_statements_per_run,
             stop_on_error: settings.stop_on_error,
@@ -4008,6 +4031,7 @@ impl AppView {
             options_grid_auto_save: settings.grid_auto_save,
             options_preserve_object_search: settings.preserve_object_search,
             options_restore_session: settings.restore_session,
+            options_remember_window_bounds: settings.remember_window_bounds,
             options_single_click_open: settings.single_click_open,
             options_data_dir: data_dir,
             options_data_dir_input: None,
@@ -4500,6 +4524,12 @@ impl AppView {
             max_statements_per_run: self.max_statements_per_run,
             stop_on_error: self.stop_on_error,
             update_source: self.update_source,
+            remember_window_bounds: self.remember_window_bounds,
+            window_geometry: if self.remember_window_bounds {
+                self.window_geometry
+            } else {
+                None
+            },
         }) {
             // Preferences failing to persist is not worth a modal; note it in the log line only.
             let _ = error;
@@ -5683,8 +5713,10 @@ impl Render for AppView {
         // keep its initial rows-per-column. Observe bounds and force a follow-up frame so the
         // count is recomputed from the freshly measured scroll viewport.
         if self.window_bounds_subscription.is_none() {
+            self.capture_window_geometry(window);
             self.window_bounds_subscription =
                 Some(cx.observe_window_bounds(window, |this, window, cx| {
+                    this.capture_window_geometry(window);
                     // The cached object pane / grids don't re-render on their own when the
                     // viewport changes, so notify them (the pane's rows-per-column and the
                     // grids' scrollbar extents depend on it).

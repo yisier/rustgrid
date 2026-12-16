@@ -22,9 +22,7 @@ mod win_resize;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{
-    AppContext, Bounds, TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions, px, size,
-};
+use gpui::{AppContext, TaskExt as _, TitlebarOptions, WindowOptions, px};
 use gpui_kit::component::TitleBar;
 use rustgrid_core::{BuiltinDriverSource, DriverRegistry};
 
@@ -68,6 +66,8 @@ fn main() {
 
     let settings = app::load_startup_settings(&config);
     rust_i18n::set_locale(settings.language.locale());
+    let remember_window_bounds = settings.remember_window_bounds;
+    let saved_window_geometry = settings.window_geometry;
 
     application().with_assets(Assets).run(move |cx| {
         #[cfg(target_os = "macos")]
@@ -93,7 +93,8 @@ fn main() {
         gpui_kit::base::TooltipDefaults::new()
             .with_show_delay(Duration::from_millis(400))
             .install(cx);
-        let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
+        let (window_bounds, display_id) =
+            app::startup_window_location(remember_window_bounds, saved_window_geometry, cx);
         let registry = registry.clone();
         let config = config.clone();
         let runtime = runtime.clone();
@@ -104,7 +105,8 @@ fn main() {
         // the task would cancel the request, so detach it.
         gpui_kit::open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(window_bounds),
+                display_id,
                 titlebar: Some(TitlebarOptions {
                     title: Some(t!("app.title").to_string().into()),
                     ..TitleBar::title_bar_options()
@@ -134,10 +136,13 @@ fn main() {
                 // The kit title bar's close button posts `WM_CLOSE` (and macOS' native close goes
                 // through the same hook), so the unsaved-work confirmation has to live here rather
                 // than on a custom button. It covers Alt+F4 as well.
-                window.on_window_should_close(cx, move |_window, cx| {
+                window.on_window_should_close(cx, move |window, cx| {
                     let mut allow = true;
                     let _ = weak.update(cx, |app, cx| {
                         allow = app.should_close_main_window(cx);
+                        if allow {
+                            app.persist_main_window_close(Some(window));
+                        }
                     });
                     allow
                 });

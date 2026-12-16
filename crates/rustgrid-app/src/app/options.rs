@@ -458,6 +458,7 @@ impl AppView {
         self.options_shortcuts = self.shortcuts.clone();
         self.options_preserve_object_search = self.preserve_object_search;
         self.options_restore_session = self.restore_session;
+        self.options_remember_window_bounds = self.remember_window_bounds;
         self.options_single_click_open = self.single_click_open;
         self.options_stop_on_error = self.stop_on_error;
         self.options_update_source = self.update_source;
@@ -1053,6 +1054,7 @@ impl AppView {
         self.shortcuts = self.options_shortcuts.clone();
         self.preserve_object_search = self.options_preserve_object_search;
         self.restore_session = self.options_restore_session;
+        self.remember_window_bounds = self.options_remember_window_bounds;
         self.single_click_open = self.options_single_click_open;
         self.stop_on_error = self.options_stop_on_error;
         self.update_source = self.options_update_source;
@@ -2089,6 +2091,30 @@ impl AppView {
                     .child(
                         toggle_row(
                             theme,
+                            "options-remember-window-bounds",
+                            t!("options.general.remember_window_bounds").to_string(),
+                            Some(t!("options.general.remember_window_bounds_hint").to_string()),
+                            self.options_remember_window_bounds,
+                            true,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            self.copy_label_menu(
+                                t!("options.general.remember_window_bounds").to_string(),
+                                cx,
+                            ),
+                        )
+                        .on_click(cx.listener(
+                            |this, _event, _window, cx| {
+                                this.options_remember_window_bounds =
+                                    !this.options_remember_window_bounds;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        toggle_row(
+                            theme,
                             "options-single-click-open",
                             t!("options.general.single_click_open").to_string(),
                             Some(t!("options.general.single_click_open_hint").to_string()),
@@ -2376,6 +2402,7 @@ impl AppView {
             || self.options_shortcuts != self.shortcuts
             || self.options_preserve_object_search != self.preserve_object_search
             || self.options_restore_session != self.restore_session
+            || self.options_remember_window_bounds != self.remember_window_bounds
             || self.options_single_click_open != self.single_click_open
             || self.options_stop_on_error != self.stop_on_error
             || self.options_data_dir_changed()
@@ -2420,6 +2447,7 @@ impl AppView {
                     this.options_shortcuts.clear();
                     this.options_preserve_object_search = true;
                     this.options_restore_session = true;
+                    this.options_remember_window_bounds = true;
                     this.options_single_click_open = false;
                     this.options_stop_on_error = false;
                     this.options_update_source = UpdateSource::default();

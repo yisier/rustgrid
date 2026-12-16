@@ -544,6 +544,7 @@ impl AppView {
     /// Ask before closing the main window when there is unsaved work.
     pub(super) fn request_quit(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.should_close_main_window(cx) {
+            self.persist_main_window_close(Some(window));
             window.remove_window();
         }
     }
@@ -569,6 +570,7 @@ impl AppView {
             });
             return;
         }
+        self.persist_main_window_close(None);
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         });
@@ -603,7 +605,10 @@ impl AppView {
         cx: &mut Context<'_, Self>,
     ) {
         match action {
-            PendingAction::Quit => window.remove_window(),
+            PendingAction::Quit => {
+                self.persist_main_window_close(Some(window));
+                window.remove_window();
+            }
             PendingAction::Disconnect { index } => self.disconnect(index, cx),
             PendingAction::DisconnectMany { indexes } => self.disconnect_many(indexes, cx),
             PendingAction::CloseQuery { index } => self.close_query_now(index, cx),
