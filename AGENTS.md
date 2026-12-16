@@ -1357,12 +1357,15 @@ shadcn chrome described above. Implemented today:
     map tiles or WebView), auto-fits the coordinates, and the 交换 X/Y switch turns on
     automatically when a geographic SRID's coordinates clearly use MySQL/MariaDB's
     latitude/longitude order. The panel's top-right has 保存 (Ctrl/⌘+S; stages and closes) and
-    关闭 (Esc; discards and closes) actions whose hover tooltips show the shortcuts; F2 still
-    toggles. The panel follows the grid cursor, stages edits through the normal commit path, and
-    stays read-only on non-editable grids. Query result grids (including group-query pages) hide
-    the grid toolbar, so their result tab bar carries the same 编辑 action at its right end
-    (F2, double-click and the context menu also work there); a single-table query result stays
-    editable like a table, while other results open the panel read-only. Supported decoders:
+    关闭 (Esc; discards and closes) actions whose hover tooltips show the shortcuts; 保存 stays
+    muted and disabled until the active text/JSON editor differs from the loaded value (undoing
+    back to it disables it again, and merely switching tabs/formatting JSON never counts), and
+    F2 still toggles. The panel follows the grid cursor, stages edits through the normal commit
+    path, and stays read-only on non-editable grids. Query result grids (including group-query
+    pages) hide the grid toolbar, so their result tab bar carries the same 编辑 action at its
+    right end (F2, double-click and the context menu also work there); a single-table query
+    result stays editable like a table, while other results open the panel read-only. Supported
+    decoders:
     MySQL/MariaDB's 4-byte SRID + WKB (5.7, 8.x, MariaDB 10/11), PostGIS EWKB (binary/hex text;
     sqlx's `?` custom type OID falls back to hex EWKB), SQL Server's CLR `geometry`/`geography`
     UDT bytes (version 1/2, Z/M, direct query results use `sys.dm_exec_describe_first_result_set`

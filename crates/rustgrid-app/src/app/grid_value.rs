@@ -108,6 +108,8 @@ pub(super) struct ValueEditor {
     geometry_swap: bool,
     geometry_auto_swapped: bool,
     image: Option<Arc<Image>>,
+    /// Whether the text or JSON editor holds a value different from the loaded cell.
+    dirty: bool,
 }
 
 impl GridView {
@@ -139,7 +141,14 @@ impl GridView {
             readonly: !self.state.editable,
             ..Default::default()
         };
-        let editor = cx.new(|cx| ui::SqlEditor::new(cx).options(options));
+        let weak = self.self_weak.clone();
+        let editor = cx.new(|cx| {
+            ui::SqlEditor::new(cx)
+                .options(options)
+                .on_change(Rc::new(move |_text, cx| {
+                    let _ = weak.update(cx, |grid, cx| grid.editor_content_changed(cx));
+                }))
+        });
         editor.update(cx, |editor, cx| {
             editor.set_text(snapshot.value.clone(), cx);
             // Focus it as soon as it exists: the very next key belongs to the panel.
@@ -165,6 +174,7 @@ impl GridView {
             geometry_swap: snapshot.geometry_swap,
             geometry_auto_swapped: snapshot.geometry_auto_swapped,
             image: snapshot.image,
+            dirty: false,
         });
         cx.notify();
     }
@@ -302,7 +312,30 @@ impl GridView {
                 panel.focus_pending = Some(EditorFocus::Panel);
             }
         }
+        self.editor_content_changed(cx);
         cx.notify();
+    }
+
+    /// Keep the header's 保存 action honest: it lights only while the active text/JSON editor
+    /// differs from the value the panel loaded (or from the pretty JSON it loaded into the JSON
+    /// tab). Read-only programmatic `set_text` calls suppress `on_change`, so loading/paging tabs
+    /// and switching cells never dirty the panel.
+    fn editor_content_changed(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(panel) = self.value_editor.as_mut() else {
+            return;
+        };
+        let text_dirty = panel.editor.read(cx).text() != panel.original.as_str();
+        let json_dirty = panel.active_tab == EditorTab::Json
+            && panel.json_error.is_none()
+            && panel
+                .json_editor
+                .as_ref()
+                .is_some_and(|editor| editor.read(cx).text() != panel.json_baseline.as_str());
+        let dirty = text_dirty || json_dirty;
+        if panel.dirty != dirty {
+            panel.dirty = dirty;
+            cx.notify();
+        }
     }
 
     fn toggle_editor_geometry_swap(&mut self, cx: &mut Context<'_, Self>) {
@@ -398,6 +431,7 @@ impl GridView {
         panel.image = snapshot.image;
         panel.tab_error = None;
         panel.json_error = None;
+        panel.dirty = false;
         panel
             .editor
             .update(cx, |editor, cx| editor.set_text(snapshot.value.clone(), cx));
@@ -488,6 +522,7 @@ impl GridView {
         let geometry_srid = value_editor.geometry_srid;
         let geometry_swap = value_editor.geometry_swap;
         let geometry_auto_swapped = value_editor.geometry_auto_swapped;
+        let dirty = value_editor.dirty;
 
         let mut tabs = div().flex().flex_row().items_center().h_full();
         for tab in EditorTab::ALL {
@@ -555,7 +590,7 @@ impl GridView {
                     "icons/save.svg",
                     t!("grid.editor.save").to_string(),
                     format!("{} ({save_shortcut})", t!("grid.editor.save")),
-                    editable,
+                    editable && dirty,
                     true,
                     cx.listener(|this, _event, window, cx| this.save_value_editor(window, cx)),
                 );
@@ -936,7 +971,14 @@ fn prepare_json_panel(
                     readonly: !editable,
                     ..Default::default()
                 };
-                let editor = cx.new(|cx| ui::SqlEditor::new(cx).options(options));
+                let weak = cx.weak_entity();
+                let editor = cx.new(|cx| {
+                    ui::SqlEditor::new(cx)
+                        .options(options)
+                        .on_change(Rc::new(move |_text, cx| {
+                            let _ = weak.update(cx, |grid, cx| grid.editor_content_changed(cx));
+                        }))
+                });
                 editor.update(cx, |editor, cx| editor.set_text(pretty, cx));
                 panel.json_editor = Some(editor);
             }
