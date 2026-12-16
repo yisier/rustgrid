@@ -21,7 +21,7 @@ The query editor is a full SQL workspace: write, format, run and keep results as
 
 - Every statement that returns rows gets a **Result N** tag beside **Info**; click a tag to switch grids. The result strip scrolls and shows ◀ / ▶ when the tags do not fit.
 - The result grid reuses the table grid's rows, selection and editing, but hides the table toolbar (WHERE, sort, field layout and import/export belong to table browsing). The **Edit** action at the right end of the result tab bar opens the bottom **Edit** panel (the same **Text / JSON / Hex / Image / Geometry** tabs, **Save** / **Close** and **F2**) for the selected cell; **F2** and the cell context menu's **Edit** also work.
-- Results that map to one table are editable: double-click or **Enter** edits in place, and the Edit panel's **Save** stages a change for the normal grid save. Other results are read-only: double-click opens a read-only in-place field for selecting and copying text, and the Edit panel opens read-only with **Save** disabled.
+- Results that map to one table are editable: double-click or **Enter** edits in place, and the Edit panel's **Save** applies and commits the change immediately while keeping the panel open. Other results are read-only: double-click opens a read-only in-place field for selecting and copying text, and the Edit panel opens read-only with **Save** disabled.
 - Query grids page on the client: the whole result is held by the tab, and paging does not re-run the statement.
 - **Export Results** writes one result set, or several selected results into one `.xlsx` workbook (one sheet per result). Other formats keep one file per result.
 
