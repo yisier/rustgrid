@@ -1351,17 +1351,18 @@ shadcn chrome described above. Implemented today:
     tabs for the selected cell: 文本 is the editable multi-line editor for long values (issue
     #80), JSON pretty-prints and edits valid JSON (refusing to save invalid JSON), 十六进制 dumps
     bytes as hex/ASCII, 图像 previews binary images, data URIs and SVG, and 图形 embeds the native
-    geometry plot with a 当前单元格 / 图层 switch: 当前单元格 shows the selected geometry with its
-    type/SRID, 交换 X/Y and 复制 WKT, while 图层 plots the current page (or a multi-row selection)
-    one colour per geometry column with a legend and feature/skip counts. There is no separate
-    geometry/layer preview dialog or context-menu entry. The plot draws through GPUI's path API
-    (point, line, polygon with holes, every Multi* and collections; no map tiles or WebView),
-    auto-fits the coordinates, and the 交换 X/Y switch turns on automatically when a geographic
-    SRID's coordinates clearly use MySQL/MariaDB's latitude/longitude order. The panel's top-right
-    has 保存 (Ctrl/⌘+S; stages and closes) and 关闭 (Esc; discards and closes) actions whose hover
-    tooltips show the shortcuts; F2 still toggles. The panel follows the grid cursor, stages
-    edits through the normal commit path, and stays read-only on non-editable grids. Supported
-    decoders:
+    geometry plot for the selected cell with its type/SRID, 交换 X/Y and 复制 WKT. There is no
+    separate geometry/layer preview dialog, context-menu entry or layer view. The plot draws
+    through GPUI's path API (point, line, polygon with holes, every Multi* and collections; no
+    map tiles or WebView), auto-fits the coordinates, and the 交换 X/Y switch turns on
+    automatically when a geographic SRID's coordinates clearly use MySQL/MariaDB's
+    latitude/longitude order. The panel's top-right has 保存 (Ctrl/⌘+S; stages and closes) and
+    关闭 (Esc; discards and closes) actions whose hover tooltips show the shortcuts; F2 still
+    toggles. The panel follows the grid cursor, stages edits through the normal commit path, and
+    stays read-only on non-editable grids. Query result grids (including group-query pages) hide
+    the grid toolbar, so their result tab bar carries the same 编辑 action at its right end
+    (F2, double-click and the context menu also work there); a single-table query result stays
+    editable like a table, while other results open the panel read-only. Supported decoders:
     MySQL/MariaDB's 4-byte SRID + WKB (5.7, 8.x, MariaDB 10/11), PostGIS EWKB (binary/hex text;
     sqlx's `?` custom type OID falls back to hex EWKB), SQL Server's CLR `geometry`/`geography`
     UDT bytes (version 1/2, Z/M, direct query results use `sys.dm_exec_describe_first_result_set`

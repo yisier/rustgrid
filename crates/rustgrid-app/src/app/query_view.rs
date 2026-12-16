@@ -359,6 +359,21 @@ impl AppView {
             cx,
         );
 
+        // The 编辑 action lives at the right of this bar (query result grids hide the grid
+        // toolbar), and targets the grid on the active 结果 / connection page.
+        let active_grid_id = if let Some(batch) = query.batch.as_ref() {
+            query
+                .active_result
+                .checked_sub(1)
+                .and_then(|index| batch.targets.get(index))
+                .and_then(|target| target.active_grid_id())
+        } else {
+            query
+                .active_result
+                .checked_sub(1)
+                .and_then(|index| query.result_grids.get(index).copied().flatten())
+        };
+
         let mut strip = div()
             .id("query-result-tab-strip")
             .flex()
@@ -433,6 +448,47 @@ impl AppView {
         bar = bar.child(strip);
         if show_arrows {
             bar = bar.child(self.query_result_scroll_button(query_index, false, cx));
+        }
+        let active_grid = active_grid_id.and_then(|id| {
+            self.grids
+                .iter()
+                .find(|grid| grid.read(cx).state.id == id)
+                .cloned()
+        });
+        if let Some(grid) = active_grid {
+            let shortcut = self
+                .command_shortcut_label("grid.edit_value", cx.platform_info().os)
+                .unwrap_or_else(|| "F2".to_string());
+            let tooltip = format!("{} ({shortcut})", t!("grid.cell_editor"));
+            bar = bar.child(
+                div()
+                    .id("query-result-edit")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .h(px(20.0))
+                    .px_2()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .text_size(px(11.5))
+                    .text_color(rgb(theme.text))
+                    .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                    .tooltip(ui::text_tooltip(tooltip))
+                    .on_click(cx.listener(move |_this, _event, window, cx| {
+                        grid.update(cx, |grid, cx| grid.open_value_editor(window, cx));
+                        cx.notify();
+                    }))
+                    .child(
+                        svg()
+                            .path("icons/text.svg")
+                            .w(px(13.0))
+                            .h(px(13.0))
+                            .flex_none()
+                            .text_color(rgb(theme.text)),
+                    )
+                    .child(t!("grid.cell_editor").to_string()),
+            );
         }
         bar.child(measure.absolute().inset_0()).into_any_element()
     }

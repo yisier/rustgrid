@@ -27,24 +27,6 @@ pub(super) struct PreviewFeature {
     pub color: usize,
 }
 
-/// The colour of a layer feature's column (the 图形 tab's legend uses the same one).
-pub(super) fn preview_color(index: usize) -> u32 {
-    PREVIEW_COLORS[index % PREVIEW_COLORS.len()]
-}
-
-/// A whole-page (or multi-row selection) geometry layer for the 图形 tab's 图层 view.
-#[derive(Clone)]
-pub(super) struct LayerPlot {
-    pub features: Vec<PreviewFeature>,
-    /// Legend: `(column name, colour index, feature count)`.
-    pub layers: Vec<(String, usize, usize)>,
-    pub srids: Vec<u32>,
-    /// Geometry values that could not be decoded for drawing.
-    pub skipped: usize,
-    pub swap_xy: bool,
-    pub auto_swapped: bool,
-}
-
 /// One decoded WKT value ready for drawing (the geometry tab and the cell preview share it).
 #[derive(Clone)]
 pub(super) struct WktPreview {
@@ -121,102 +103,6 @@ pub(super) fn cell_geometry_value(
             Some((geometry.to_wkt(), geometry.srid))
         }
         _ => None,
-    }
-}
-
-impl GridView {
-    fn cell_geometry(&self, row: usize, col: usize) -> Option<(String, Option<u32>)> {
-        if col >= self.state.visible_columns {
-            return None;
-        }
-        let GridRow::Data(data) = self.row_at(row)? else {
-            return None;
-        };
-        let source = self.state.source_col(col);
-        let cell = self.state.rows.get(data)?.get(source)?;
-        let column = self.state.columns.get(col)?;
-        cell_geometry_value(cell, column)
-    }
-
-    /// Every displayable geometry of the selected records (when more than one row is selected)
-    /// else of the current page, one colour per column — the 图形 tab's 图层 view.
-    pub(super) fn layer_geometry_plot(&self) -> LayerPlot {
-        let data_rows: Vec<usize> = (0..self.display_row_count())
-            .filter(|row| matches!(self.row_at(*row), Some(GridRow::Data(_))))
-            .collect();
-        // A multi-row selection previews just those records; otherwise the whole current page.
-        let selected: Vec<usize> = self
-            .state
-            .selection
-            .as_ref()
-            .map(|selection| {
-                let mut rows: Vec<usize> = selection
-                    .row_indices()
-                    .into_iter()
-                    .filter(|row| data_rows.contains(row))
-                    .collect();
-                rows.sort_unstable();
-                rows.dedup();
-                rows
-            })
-            .unwrap_or_default();
-        let rows = if selected.len() > 1 {
-            selected
-        } else {
-            data_rows
-        };
-
-        const MAX_FEATURES: usize = 2000;
-        let mut features = Vec::new();
-        let mut layers: Vec<(String, usize, usize)> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        let mut srids: Vec<u32> = Vec::new();
-        let mut skipped = 0;
-        'outer: for row in rows {
-            for col in 0..self.state.visible_columns {
-                let Some((wkt, cell_srid)) = self.cell_geometry(row, col) else {
-                    continue;
-                };
-                let Some(column) = self.state.columns.get(col) else {
-                    continue;
-                };
-                if features.len() >= MAX_FEATURES {
-                    skipped += 1;
-                    break 'outer;
-                }
-                let parsed = parse_wkt(&wkt);
-                let Some(geometry) = parsed else {
-                    skipped += 1;
-                    continue;
-                };
-                let srid = cell_srid.or(geometry.srid);
-                let key = (srid, wkt.clone());
-                if !seen.insert(key) {
-                    continue;
-                }
-                if let Some(srid) = srid
-                    && !srids.contains(&srid)
-                {
-                    srids.push(srid);
-                }
-                let color = col % PREVIEW_COLORS.len();
-                if let Some(entry) = layers.iter_mut().find(|(_, index, _)| *index == color) {
-                    entry.2 += 1;
-                } else {
-                    layers.push((column.name.clone(), color, 1));
-                }
-                features.push(PreviewFeature { geometry, color });
-            }
-        }
-        let auto_swapped = features_should_swap(&features, &srids);
-        LayerPlot {
-            features,
-            layers,
-            srids,
-            skipped,
-            swap_xy: auto_swapped,
-            auto_swapped,
-        }
     }
 }
 
