@@ -22,7 +22,7 @@ Russian ones.
   ([#101](https://github.com/yisier/rustgrid/issues/101)).
 - Spatial: geometry columns show as WKT and preview natively in the Edit panel's Geometry tab with SRID
   and Swap X/Y; SQL export and backups use the engine's spatial constructors, and non-ASCII text no
-  longer breaks parsing.
+  longer breaks parsing ([#100](https://github.com/yisier/rustgrid/issues/100)).
 - Connections: Test Connection can be stopped, and a blank connection name is generated.
 - The main window remembers its size, position and maximized state with Restore on startup
   ([#103](https://github.com/yisier/rustgrid/issues/103)).
@@ -37,7 +37,8 @@ Russian ones.
 
 - MySQL: servers without a usable `INFORMATION_SCHEMA` list tables, show data and design tables
   ([#91](https://github.com/yisier/rustgrid/issues/91)).
-- MySQL: filter values use standard SQL literals, so servers such as Doris accept them.
+- MySQL: filter values use standard SQL literals, so servers such as Doris accept them
+  ([#104](https://github.com/yisier/rustgrid/issues/104)).
 - Connection Tree: branches can collapse while searching
   ([#102](https://github.com/yisier/rustgrid/issues/102)).
 
