@@ -4323,6 +4323,9 @@ impl AppView {
                 input.set_placeholder(t!("backup.object_search").to_string(), cx);
             });
         }
+        if let Some(manager) = self.extension_manager.as_ref() {
+            manager.update(cx, |manager, cx| manager.retranslate(cx));
+        }
     }
 
     /// Show or hide the right-hand object-info pane and remember the choice, so the next launch

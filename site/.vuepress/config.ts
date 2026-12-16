@@ -32,6 +32,7 @@ export default defineUserConfig({
       'guide/views.html',
       'guide/functions.html',
       'guide/users.html',
+      'guide/extensions.html',
       'guide/engines.html',
       'guide/settings.html',
       'guide/shortcuts.html'
@@ -112,6 +113,7 @@ export default defineUserConfig({
             '/guide/views.html',
             '/guide/functions.html',
             '/guide/users.html',
+            '/guide/extensions.html',
           ],
         },
         {
@@ -164,6 +166,7 @@ export default defineUserConfig({
                 '/guide/views.html',
                 '/guide/functions.html',
                 '/guide/users.html',
+                '/guide/extensions.html',
               ],
             },
             {
@@ -216,6 +219,7 @@ export default defineUserConfig({
                 '/zh/guide/views.html',
                 '/zh/guide/functions.html',
                 '/zh/guide/users.html',
+                '/zh/guide/extensions.html',
               ],
             },
             {

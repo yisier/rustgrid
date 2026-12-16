@@ -175,6 +175,22 @@ impl ExtensionManager {
         cx.notify();
     }
 
+    /// Re-translate the cached input placeholders and repaint after a UI language change. The
+    /// search and comment fields are built once, so without this their placeholders keep the
+    /// language that was active when the window (or the action form) was created, while the
+    /// title, filters and buttons re-render in the new one.
+    pub(super) fn retranslate(&mut self, cx: &mut Context<'_, Self>) {
+        self.search_input.update(cx, |input, cx| {
+            input.set_placeholder(t!("extension.search").to_string(), cx);
+        });
+        if let Some(input) = self.comment_input.clone() {
+            input.update(cx, |input, cx| {
+                input.set_placeholder(t!("extension.comment_placeholder").to_string(), cx);
+            });
+        }
+        cx.notify();
+    }
+
     /// Fetch the extension list and the database's schemas.
     pub(super) fn load(&mut self, cx: &mut Context<'_, Self>) {
         let connection = self.connection.clone();
