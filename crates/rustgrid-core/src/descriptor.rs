@@ -1016,17 +1016,24 @@ pub fn is_member_list_type(data_type: &str) -> bool {
 
 /// Whether a column type is numeric (integers, floating point, decimal). Listed explicitly rather
 /// than by suffix: `point`/`multipoint` are geometry types that a suffix test would read as
-/// integers.
+/// integers. The type may carry a MySQL-style modifier (`int(11)`, `decimal(20,6) unsigned`), as
+/// `ColumnInfo` reports `column_type`, so only its base word is compared.
 pub fn is_numeric_type(data_type: &str) -> bool {
-    let data_type = data_type.trim().to_ascii_lowercase();
+    let lowered = data_type.trim().to_ascii_lowercase();
+    let base = lowered
+        .split(|character: char| character == '(' || character.is_ascii_whitespace())
+        .next()
+        .unwrap_or_default();
     matches!(
-        data_type.as_str(),
+        base,
         "tinyint"
             | "smallint"
             | "mediumint"
             | "int"
             | "integer"
             | "bigint"
+            | "largeint"
+            | "hugeint"
             | "serial"
             | "decimal"
             | "numeric"
@@ -1038,6 +1045,49 @@ pub fn is_numeric_type(data_type: &str) -> bool {
             | "bit"
             | "year"
     )
+}
+
+/// Whether `value` is one bare SQL numeric literal (an optional sign, digits with an optional
+/// decimal point, and an optional exponent). Used to inline values for numeric columns as numbers
+/// and to keep any other text quoted, so a filter value can never become SQL syntax.
+pub fn is_numeric_literal(value: &str) -> bool {
+    let bytes = value.trim().as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    let mut index = 0;
+    if matches!(bytes[index], b'+' | b'-') {
+        index += 1;
+    }
+    let mut digits = 0;
+    while index < bytes.len() && bytes[index].is_ascii_digit() {
+        index += 1;
+        digits += 1;
+    }
+    if index < bytes.len() && bytes[index] == b'.' {
+        index += 1;
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            index += 1;
+            digits += 1;
+        }
+    }
+    if digits == 0 {
+        return false;
+    }
+    if index < bytes.len() && matches!(bytes[index], b'e' | b'E') {
+        index += 1;
+        if index < bytes.len() && matches!(bytes[index], b'+' | b'-') {
+            index += 1;
+        }
+        let exponent_start = index;
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            index += 1;
+        }
+        if index == exponent_start {
+            return false;
+        }
+    }
+    index == bytes.len()
 }
 
 /// The character a MySQL string literal's backslash escape stands for. Unknown escapes are the
@@ -1165,8 +1215,23 @@ mod tests {
         assert!(is_numeric_type("int"));
         assert!(is_numeric_type("BIGINT"));
         assert!(is_numeric_type("decimal"));
+        assert!(is_numeric_type("int(11)"));
+        assert!(is_numeric_type("LARGEINT(40)"));
+        assert!(is_numeric_type("hugeint"));
+        assert!(is_numeric_type("decimal(20,6) unsigned"));
         assert!(!is_numeric_type("varchar"));
+        assert!(!is_numeric_type("varchar(64)"));
         assert!(!is_numeric_type("enum"));
+
+        assert!(is_numeric_literal("34160273"));
+        assert!(is_numeric_literal(" -3.14 "));
+        assert!(is_numeric_literal(".5"));
+        assert!(is_numeric_literal("1e-5"));
+        assert!(!is_numeric_literal(""));
+        assert!(!is_numeric_literal("."));
+        assert!(!is_numeric_literal("1e"));
+        assert!(!is_numeric_literal("0x10"));
+        assert!(!is_numeric_literal("1 OR 1=1"));
 
         let items = parse_member_list("'high','slow'");
         assert_eq!(items, vec!["high", "slow"]);

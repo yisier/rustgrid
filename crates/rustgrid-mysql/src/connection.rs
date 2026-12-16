@@ -11,8 +11,8 @@ use rustgrid_core::{
     ObjectPrivilegeRow, PageRequest, PrivilegeCatalog, QueryResult, Result, RoutineDetails,
     RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, ScriptSession, TableInfo,
     TableOptions, TablePage, TableSchema, TableStatus, TriggerDef, UserAccount, UserDetails,
-    UserEdit, ViewDetails, ViewEdit, format_member_list, is_member_list_type, is_numeric_type,
-    parse_member_list,
+    UserEdit, ViewDetails, ViewEdit, format_member_list, is_member_list_type, is_numeric_literal,
+    is_numeric_type, parse_member_list,
 };
 use sqlx::mysql::{MySqlColumn, MySqlRow};
 use sqlx::{
@@ -421,13 +421,12 @@ impl MysqlConnection {
         &self,
         connection: &mut MySqlConnection,
         sql: String,
-        binds: &[String],
+        binds: &[BoundValue<'_>],
     ) -> Result<u64> {
         let row = if self.text_protocol() {
             // A proxy that rejected the catalog's prepared statements rejects every
             // COM_STMT_PREPARE, so the count runs as one text statement.
-            let values: Vec<BoundValue> = binds.iter().map(|bind| BoundValue::Text(bind)).collect();
-            let sql = text_statement(&sql, &values);
+            let sql = text_statement(&sql, binds);
             sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
                 .fetch_one(&mut *connection)
                 .await
@@ -435,7 +434,12 @@ impl MysqlConnection {
         } else {
             let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
             for bind in binds {
-                query = query.bind(bind);
+                match bind {
+                    BoundValue::Text(value) | BoundValue::Numeric(value) => {
+                        query = query.bind(*value);
+                    }
+                    BoundValue::Number(value) => query = query.bind(*value),
+                }
             }
             query
                 .fetch_one(&mut *connection)
@@ -1067,7 +1071,8 @@ impl Connection for MysqlConnection {
         let mut connection = self.database_connection(database).await?;
         let qualified = self.table_ref(database, table);
 
-        let (where_clause, binds) = filter_clause(&page.filter);
+        let (where_clause, binds) = filter_clause_with(&page.filter, &columns);
+        let count_values: Vec<BoundValue> = binds.iter().map(FilterBind::bound).collect();
 
         let total_rows = if page.skip_total {
             None
@@ -1075,7 +1080,7 @@ impl Connection for MysqlConnection {
             self.scalar_u64(
                 &mut connection,
                 format!("SELECT COUNT(*) FROM {qualified}{where_clause}"),
-                &binds,
+                &count_values,
             )
             .await
             .ok()
@@ -1105,8 +1110,7 @@ impl Connection for MysqlConnection {
         let rows = if self.text_protocol() {
             // The same proxy restriction: every bound statement becomes one text statement with
             // the page's filter values and LIMIT/OFFSET inlined.
-            let mut values: Vec<BoundValue> =
-                binds.iter().map(|bind| BoundValue::Text(bind)).collect();
+            let mut values: Vec<BoundValue> = binds.iter().map(FilterBind::bound).collect();
             if !starrocks {
                 values.push(BoundValue::Number(page.page_size as i64));
                 values.push(BoundValue::Number(page.offset() as i64));
@@ -1119,7 +1123,7 @@ impl Connection for MysqlConnection {
         } else {
             let mut query = sqlx::query(sqlx::AssertSqlSafe(page_sql));
             for bind in &binds {
-                query = query.bind(bind);
+                query = query.bind(bind.value.clone());
             }
             if !starrocks {
                 query = query.bind(page.page_size as i64).bind(page.offset() as i64);
@@ -1160,13 +1164,19 @@ impl Connection for MysqlConnection {
         filter: &[FilterNode],
     ) -> Result<Option<u64>> {
         let qualified = self.table_ref(database, table);
-        let (where_clause, binds) = filter_clause(filter);
+        let (where_clause, binds) = if filter.is_empty() {
+            (String::new(), Vec::new())
+        } else {
+            let columns = self.columns(database, table).await?;
+            filter_clause_with(filter, &columns)
+        };
+        let values: Vec<BoundValue> = binds.iter().map(FilterBind::bound).collect();
         let mut connection = self.database_connection(database).await?;
         let total = self
             .scalar_u64(
                 &mut connection,
                 format!("SELECT COUNT(*) FROM {qualified}{where_clause}"),
-                &binds,
+                &values,
             )
             .await?;
         Ok(Some(total))
@@ -3760,6 +3770,9 @@ fn quote_mysql_string(value: &str) -> String {
 /// renders it as a literal.
 pub(crate) enum BoundValue<'a> {
     Text(&'a str),
+    /// A value compared with a numeric column: written as a bare numeric literal in text SQL when
+    /// it is one, otherwise as an ordinary string literal.
+    Numeric(&'a str),
     Number(i64),
 }
 
@@ -3767,25 +3780,67 @@ impl BoundValue<'_> {
     fn literal(&self) -> String {
         match self {
             Self::Text(value) => bound_text_literal(value),
+            Self::Numeric(value) => {
+                if is_numeric_literal(value) {
+                    value.trim().to_string()
+                } else {
+                    bound_text_literal(value)
+                }
+            }
             Self::Number(value) => value.to_string(),
         }
     }
 }
 
-/// A bound string as a text-protocol literal. A UTF-8 hex literal with a charset introducer is
-/// valid whatever the server's `sql_mode` says about quotes and backslashes, and behaves like the
-/// bound string it replaces (a non-binary string in the connection's utf8mb4 charset).
-fn bound_text_literal(value: &str) -> String {
-    use std::fmt::Write as _;
+/// A bound value in a generated statement as the text protocol sees it: a comparison against a
+/// numeric column can be written as a bare number, while every other value is a standard quoted
+/// SQL string literal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FilterBind {
+    pub value: String,
+    pub numeric: bool,
+}
 
-    if value.is_empty() {
-        return "''".to_string();
+impl FilterBind {
+    fn text(value: String) -> Self {
+        Self {
+            value,
+            numeric: false,
+        }
     }
-    let mut out = String::with_capacity(value.len() * 2 + 10);
-    out.push_str("_utf8mb4 0x");
-    for byte in value.as_bytes() {
-        let _ = write!(out, "{byte:02x}");
+
+    fn column(value: String, numeric: bool) -> Self {
+        Self { value, numeric }
     }
+
+    fn bound(&self) -> BoundValue<'_> {
+        if self.numeric {
+            BoundValue::Numeric(&self.value)
+        } else {
+            BoundValue::Text(&self.value)
+        }
+    }
+}
+
+/// A bound value as a standard single-quoted SQL literal for the text protocol. Single quotes use
+/// SQL's doubled form (valid under `NO_BACKSLASH_ESCAPES` too), while backslashes and control
+/// characters use MySQL's standard escapes for the default mode.
+fn bound_text_literal(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('\'');
+    for character in value.chars() {
+        match character {
+            '\'' => out.push_str("''"),
+            '\\' => out.push_str("\\\\"),
+            '\0' => out.push_str("\\0"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{1a}' => out.push_str("\\Z"),
+            _ => out.push(character),
+        }
+    }
+    out.push('\'');
     out
 }
 
@@ -3859,9 +3914,17 @@ fn order_clause(page: &PageRequest) -> String {
 
 /// Build the ` WHERE ...` fragment for a page request's filter tree, together with the values to
 /// bind in placeholder order.
+#[cfg(test)]
 fn filter_clause(filter: &[FilterNode]) -> (String, Vec<String>) {
-    let mut binds: Vec<String> = Vec::new();
-    match filter_fragment(filter, &mut binds) {
+    let (clause, binds) = filter_clause_with(filter, &[]);
+    (clause, binds.into_iter().map(|bind| bind.value).collect())
+}
+
+/// The `WHERE` fragment for a filter tree with the table's columns, so each comparison knows whether
+/// it targets a numeric column and can be written as a bare number in a text-protocol statement.
+fn filter_clause_with(filter: &[FilterNode], columns: &[ColumnInfo]) -> (String, Vec<FilterBind>) {
+    let mut binds: Vec<FilterBind> = Vec::new();
+    match filter_fragment(filter, columns, &mut binds) {
         Some(expr) => (format!(" WHERE {expr}"), binds),
         None => (String::new(), Vec::new()),
     }
@@ -3869,17 +3932,22 @@ fn filter_clause(filter: &[FilterNode]) -> (String, Vec<String>) {
 
 /// Render one sibling list as an `AND`/`OR` joined expression, or `None` when nothing enabled is
 /// left to filter on. Binds are appended in placeholder order; a skipped node never adds any.
-fn filter_fragment(filter: &[FilterNode], binds: &mut Vec<String>) -> Option<String> {
+fn filter_fragment(
+    filter: &[FilterNode],
+    columns: &[ColumnInfo],
+    binds: &mut Vec<FilterBind>,
+) -> Option<String> {
     let mut clauses: Vec<String> = Vec::new();
 
     for node in filter {
         let piece = match node {
-            FilterNode::Condition(condition) => condition_piece(condition, binds),
+            FilterNode::Condition(condition) => condition_piece(condition, columns, binds),
             FilterNode::Group(group) => {
                 if !group.enabled {
                     None
                 } else {
-                    filter_fragment(&group.children, binds).map(|inner| format!("({inner})"))
+                    filter_fragment(&group.children, columns, binds)
+                        .map(|inner| format!("({inner})"))
                 }
             }
         };
@@ -3903,7 +3971,11 @@ fn filter_fragment(filter: &[FilterNode], binds: &mut Vec<String>) -> Option<Str
 
 /// Render a single condition, or `None` when it is disabled/incomplete (in which case nothing is
 /// bound either).
-fn condition_piece(condition: &FilterCondition, binds: &mut Vec<String>) -> Option<String> {
+fn condition_piece(
+    condition: &FilterCondition,
+    columns: &[ColumnInfo],
+    binds: &mut Vec<FilterBind>,
+) -> Option<String> {
     if !condition.enabled || condition.column.is_empty() {
         return None;
     }
@@ -3916,53 +3988,57 @@ fn condition_piece(condition: &FilterCondition, binds: &mut Vec<String>) -> Opti
     }
 
     let column = quote_identifier(&condition.column);
+    let numeric = columns
+        .iter()
+        .find(|column| column.name.eq_ignore_ascii_case(&condition.column))
+        .is_some_and(|column| is_numeric_type(&column.data_type));
     let piece = match operator {
         FilterOperator::Equal => {
-            binds.push(condition.value.clone());
+            binds.push(FilterBind::column(condition.value.clone(), numeric));
             format!("{column} = ?")
         }
         FilterOperator::NotEqual => {
-            binds.push(condition.value.clone());
+            binds.push(FilterBind::column(condition.value.clone(), numeric));
             format!("{column} <> ?")
         }
         FilterOperator::LessThan => {
-            binds.push(condition.value.clone());
+            binds.push(FilterBind::column(condition.value.clone(), numeric));
             format!("{column} < ?")
         }
         FilterOperator::LessOrEqual => {
-            binds.push(condition.value.clone());
+            binds.push(FilterBind::column(condition.value.clone(), numeric));
             format!("{column} <= ?")
         }
         FilterOperator::GreaterThan => {
-            binds.push(condition.value.clone());
+            binds.push(FilterBind::column(condition.value.clone(), numeric));
             format!("{column} > ?")
         }
         FilterOperator::GreaterOrEqual => {
-            binds.push(condition.value.clone());
+            binds.push(FilterBind::column(condition.value.clone(), numeric));
             format!("{column} >= ?")
         }
         FilterOperator::Contains => {
-            binds.push(format!("%{}%", condition.value));
+            binds.push(FilterBind::text(format!("%{}%", condition.value)));
             format!("{column} LIKE ?")
         }
         FilterOperator::NotContains => {
-            binds.push(format!("%{}%", condition.value));
+            binds.push(FilterBind::text(format!("%{}%", condition.value)));
             format!("{column} NOT LIKE ?")
         }
         FilterOperator::StartsWith => {
-            binds.push(format!("{}%", condition.value));
+            binds.push(FilterBind::text(format!("{}%", condition.value)));
             format!("{column} LIKE ?")
         }
         FilterOperator::NotStartsWith => {
-            binds.push(format!("{}%", condition.value));
+            binds.push(FilterBind::text(format!("{}%", condition.value)));
             format!("{column} NOT LIKE ?")
         }
         FilterOperator::EndsWith => {
-            binds.push(format!("%{}", condition.value));
+            binds.push(FilterBind::text(format!("%{}", condition.value)));
             format!("{column} LIKE ?")
         }
         FilterOperator::NotEndsWith => {
-            binds.push(format!("%{}", condition.value));
+            binds.push(FilterBind::text(format!("%{}", condition.value)));
             format!("{column} NOT LIKE ?")
         }
         FilterOperator::IsNull => format!("{column} IS NULL"),
@@ -3970,13 +4046,13 @@ fn condition_piece(condition: &FilterCondition, binds: &mut Vec<String>) -> Opti
         FilterOperator::IsEmpty => format!("({column} IS NULL OR {column} = '')"),
         FilterOperator::IsNotEmpty => format!("({column} IS NOT NULL AND {column} <> '')"),
         FilterOperator::Between => {
-            binds.push(condition.value.clone());
-            binds.push(condition.value2.clone());
+            binds.push(FilterBind::column(condition.value.clone(), numeric));
+            binds.push(FilterBind::column(condition.value2.clone(), numeric));
             format!("{column} BETWEEN ? AND ?")
         }
         FilterOperator::NotBetween => {
-            binds.push(condition.value.clone());
-            binds.push(condition.value2.clone());
+            binds.push(FilterBind::column(condition.value.clone(), numeric));
+            binds.push(FilterBind::column(condition.value2.clone(), numeric));
             format!("{column} NOT BETWEEN ? AND ?")
         }
         FilterOperator::InList => {
@@ -3985,7 +4061,11 @@ fn condition_piece(condition: &FilterCondition, binds: &mut Vec<String>) -> Opti
                 return None;
             }
             let placeholders = vec!["?"; values.len()].join(", ");
-            binds.extend(values);
+            binds.extend(
+                values
+                    .into_iter()
+                    .map(|value| FilterBind::column(value, numeric)),
+            );
             format!("{column} IN ({placeholders})")
         }
         FilterOperator::NotInList => {
@@ -3994,7 +4074,11 @@ fn condition_piece(condition: &FilterCondition, binds: &mut Vec<String>) -> Opti
                 return None;
             }
             let placeholders = vec!["?"; values.len()].join(", ");
-            binds.extend(values);
+            binds.extend(
+                values
+                    .into_iter()
+                    .map(|value| FilterBind::column(value, numeric)),
+            );
             format!("{column} NOT IN ({placeholders})")
         }
     };
@@ -4693,10 +4777,10 @@ mod foreign_key_rule_tests {
 #[cfg(test)]
 mod tests {
     use super::{
-        CellKind, Engine, column_sql, default_order_clause, filter_clause, format_default,
-        index_sql, is_fractional_type, is_information_schema_text_error, order_clause,
-        parse_show_column_type, returns_result_set, schema_sql, split_statements,
-        table_options_sql, trigger_sql,
+        BoundValue, CellKind, Engine, FilterBind, column_sql, default_order_clause, filter_clause,
+        filter_clause_with, format_default, index_sql, is_fractional_type,
+        is_information_schema_text_error, order_clause, parse_show_column_type, returns_result_set,
+        schema_sql, split_statements, table_options_sql, text_statement, trigger_sql,
     };
     use rustgrid_core::{
         CheckDef, ColumnDef, ColumnInfo, Error, FilterCondition, FilterConjunction, FilterGroup,
@@ -5345,6 +5429,79 @@ mod tests {
         );
         // Without a primary key the engine's natural order is left alone.
         assert_eq!(default_order_clause(&[column("name", false)]), "");
+    }
+
+    #[test]
+    fn text_literals_are_standard_sql_strings_and_numbers() {
+        let sql = text_statement(
+            "SELECT * FROM `mca`.`media_material_tsa` WHERE `advertiser_id` = ? AND `name` = ?",
+            &[BoundValue::Numeric("34160273"), BoundValue::Text("o'ne\\x")],
+        );
+        assert_eq!(
+            sql,
+            "SELECT * FROM `mca`.`media_material_tsa` WHERE `advertiser_id` = 34160273 \
+             AND `name` = 'o''ne\\\\x'"
+        );
+        assert!(!sql.contains("_utf8mb4"));
+        assert!(!sql.contains("0x"));
+        // A non-numeric value in a numeric column stays quoted instead of becoming SQL syntax.
+        let fallback = text_statement(
+            "SELECT * FROM `t` WHERE `id` = ?",
+            &[BoundValue::Numeric("1 OR 1=1")],
+        );
+        assert_eq!(fallback, "SELECT * FROM `t` WHERE `id` = '1 OR 1=1'");
+        assert_eq!(
+            text_statement("SELECT ?", &[BoundValue::Text("")]),
+            "SELECT ''"
+        );
+    }
+
+    #[test]
+    fn filter_clause_marks_numeric_columns() {
+        let columns = [
+            ColumnInfo {
+                name: "advertiser_id".to_string(),
+                data_type: "LARGEINT(40)".to_string(),
+                nullable: false,
+                primary_key: false,
+                auto_increment: false,
+                generated: false,
+                comment: String::new(),
+            },
+            ColumnInfo {
+                name: "name".to_string(),
+                data_type: "varchar(64)".to_string(),
+                nullable: true,
+                primary_key: false,
+                auto_increment: false,
+                generated: false,
+                comment: String::new(),
+            },
+        ];
+        let filter = vec![
+            node("advertiser_id", FilterOperator::Equal, "34160273"),
+            node("name", FilterOperator::Equal, "o'ne"),
+        ];
+        let (clause, binds) = filter_clause_with(&filter, &columns);
+        assert_eq!(clause, " WHERE `advertiser_id` = ? AND `name` = ?");
+        assert_eq!(
+            binds,
+            vec![
+                FilterBind {
+                    value: "34160273".to_string(),
+                    numeric: true,
+                },
+                FilterBind {
+                    value: "o'ne".to_string(),
+                    numeric: false,
+                },
+            ]
+        );
+        // LIKE patterns stay quoted strings even on a numeric column.
+        let like = vec![node("advertiser_id", FilterOperator::Contains, "34")];
+        let (_, binds) = filter_clause_with(&like, &columns);
+        assert!(!binds[0].numeric);
+        assert_eq!(binds[0].value, "%34%");
     }
 
     #[test]

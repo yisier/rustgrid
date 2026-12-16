@@ -896,10 +896,7 @@ async fn page_runs_as_one_text_statement_after_the_proxy_fallback() {
         !statement.contains('?'),
         "bound values are inlined: {statement}"
     );
-    assert!(
-        statement.contains("`name` = _utf8mb4 0x6f276e65"),
-        "{statement}"
-    );
+    assert!(statement.contains("`name` = 'o''ne'"), "{statement}");
     assert!(statement.contains("LIMIT 10 OFFSET 0"), "{statement}");
     assert_eq!(
         queries
@@ -909,6 +906,67 @@ async fn page_runs_as_one_text_statement_after_the_proxy_fallback() {
         1,
         "only the catalog probe is prepared (the database is selected with COM_INIT_DB): {queries:#?}"
     );
+}
+
+#[tokio::test]
+async fn numeric_filter_is_inlined_as_a_bare_number_in_text_protocol() {
+    let proxy = Proxy::start();
+    let connection = proxy_connection(proxy.port).await;
+
+    // The catalog fallback marks the session, so the page runs as one text statement.
+    connection.list_tables("shop").await.expect("list tables");
+    let mut id = FilterCondition::new("id");
+    id.operator = FilterOperator::Equal;
+    id.value = "34160273".to_string();
+    let mut name = FilterCondition::new("name");
+    name.operator = FilterOperator::Equal;
+    name.value = "o'ne".to_string();
+    let filter = vec![FilterNode::Condition(id), FilterNode::Condition(name)];
+    let page = PageRequest {
+        filter: filter.clone(),
+        ..PageRequest::new(0, 10)
+    };
+    connection
+        .fetch_page("shop", "users", page)
+        .await
+        .expect("numeric filter through the text protocol");
+    // The fixture answers every SELECT with an OK packet, so the count only needs to reach the
+    // wire as the same standard filter statement.
+    let _ = connection.count_rows("shop", "users", &filter).await;
+    connection.close().await.unwrap();
+
+    let queries = proxy.stop();
+    let statement = queries
+        .iter()
+        .find(|sql| sql.starts_with("SELECT * FROM `users`"))
+        .expect("the page is a text statement");
+    assert!(
+        statement.contains("`id` = 34160273"),
+        "numeric filter must be a bare number: {statement}"
+    );
+    assert!(
+        statement.contains("`name` = 'o''ne'"),
+        "string filter must be a standard SQL literal: {statement}"
+    );
+    let counts: Vec<&String> = queries
+        .iter()
+        .filter(|sql| sql.starts_with("SELECT COUNT(*) FROM `users`"))
+        .collect();
+    assert_eq!(counts.len(), 2, "{queries:#?}");
+    for count in counts {
+        assert!(
+            count.contains("`id` = 34160273"),
+            "the count uses the same filter literal: {count}"
+        );
+    }
+    for sql in &queries {
+        if sql.starts_with("SELECT") || sql.starts_with("SHOW") {
+            assert!(
+                !sql.contains("_utf8mb4") && !sql.contains("0x"),
+                "Doris cannot parse charset-introduced hex literals: {sql}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

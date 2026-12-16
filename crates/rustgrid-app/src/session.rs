@@ -7,7 +7,8 @@ use gpui::ScrollHandle;
 use rustgrid_core::{
     CellValue, ColumnInfo, Connection, ConnectionProfile, DriverDialect, FilterCondition,
     FilterConjunction, FilterNode, FilterOperator, QueryResult, RoutineDetails, RoutineInfo,
-    RoutineKind, SortColumn, TableInfo, TableStatus, ViewDetails,
+    RoutineKind, SortColumn, TableInfo, TableStatus, ViewDetails, is_numeric_literal,
+    is_numeric_type,
 };
 
 #[derive(Default)]
@@ -1340,7 +1341,7 @@ pub(crate) fn page_display_sql(
     let relation = display_table_reference(dialect, database, table);
 
     let mut sql = format!("SELECT * FROM {relation}");
-    sql.push_str(&filter_display_clause(filters, dialect));
+    sql.push_str(&filter_display_clause(filters, dialect, columns));
 
     let mut order = sorts
         .iter()
@@ -1380,24 +1381,33 @@ pub(crate) fn page_display_sql(
 }
 
 /// A human-readable ` WHERE ...` for the status bar. Values are inlined here, unlike the
-/// parameterized query the driver builds.
-fn filter_display_clause(filter: &[FilterNode], dialect: DriverDialect) -> String {
-    match filter_display_fragment(filter, dialect) {
+/// parameterized query the driver builds; a numeric column's literal is written bare the way the
+/// driver's text protocol writes it.
+fn filter_display_clause(
+    filter: &[FilterNode],
+    dialect: DriverDialect,
+    columns: &[ColumnInfo],
+) -> String {
+    match filter_display_fragment(filter, dialect, columns) {
         Some(expr) => format!(" WHERE {expr}"),
         None => String::new(),
     }
 }
 
-fn filter_display_fragment(filter: &[FilterNode], dialect: DriverDialect) -> Option<String> {
+fn filter_display_fragment(
+    filter: &[FilterNode],
+    dialect: DriverDialect,
+    columns: &[ColumnInfo],
+) -> Option<String> {
     let mut clauses: Vec<String> = Vec::new();
     for node in filter {
         let piece = match node {
-            FilterNode::Condition(condition) => condition_display(condition, dialect),
+            FilterNode::Condition(condition) => condition_display(condition, dialect, columns),
             FilterNode::Group(group) => {
                 if !group.enabled {
                     None
                 } else {
-                    filter_display_fragment(&group.children, dialect)
+                    filter_display_fragment(&group.children, dialect, columns)
                         .map(|inner| format!("({inner})"))
                 }
             }
@@ -1418,7 +1428,21 @@ fn filter_display_fragment(filter: &[FilterNode], dialect: DriverDialect) -> Opt
     (!clauses.is_empty()).then(|| clauses.join(" "))
 }
 
-fn condition_display(condition: &FilterCondition, dialect: DriverDialect) -> Option<String> {
+/// A filter value as the status statement shows it: a bare number for a numeric column, an
+/// ordinary quoted string otherwise.
+fn display_filter_value(value: &str, numeric: bool) -> String {
+    if numeric && is_numeric_literal(value) {
+        value.trim().to_string()
+    } else {
+        quote_literal(value)
+    }
+}
+
+fn condition_display(
+    condition: &FilterCondition,
+    dialect: DriverDialect,
+    columns: &[ColumnInfo],
+) -> Option<String> {
     if !condition.enabled || condition.column.is_empty() {
         return None;
     }
@@ -1430,7 +1454,11 @@ fn condition_display(condition: &FilterCondition, dialect: DriverDialect) -> Opt
         return None;
     }
     let column = dialect.quote_identifier(&condition.column);
-    let value = quote_literal(&condition.value);
+    let numeric = columns
+        .iter()
+        .find(|column| column.name.eq_ignore_ascii_case(&condition.column))
+        .is_some_and(|column| is_numeric_type(&column.data_type));
+    let value = display_filter_value(&condition.value, numeric);
     let piece = match operator {
         FilterOperator::Equal => format!("{column} = {value}"),
         FilterOperator::NotEqual => format!("{column} <> {value}"),
@@ -1474,11 +1502,11 @@ fn condition_display(condition: &FilterCondition, dialect: DriverDialect) -> Opt
         FilterOperator::IsNotEmpty => format!("({column} IS NOT NULL AND {column} <> '')"),
         FilterOperator::Between => format!(
             "{column} BETWEEN {value} AND {}",
-            quote_literal(&condition.value2)
+            display_filter_value(&condition.value2, numeric)
         ),
         FilterOperator::NotBetween => format!(
             "{column} NOT BETWEEN {value} AND {}",
-            quote_literal(&condition.value2)
+            display_filter_value(&condition.value2, numeric)
         ),
         FilterOperator::InList => {
             let values = condition.list_values();
@@ -1487,7 +1515,7 @@ fn condition_display(condition: &FilterCondition, dialect: DriverDialect) -> Opt
             }
             let list = values
                 .iter()
-                .map(|item| quote_literal(item))
+                .map(|item| display_filter_value(item, numeric))
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("{column} IN ({list})")
@@ -1499,7 +1527,7 @@ fn condition_display(condition: &FilterCondition, dialect: DriverDialect) -> Opt
             }
             let list = values
                 .iter()
-                .map(|item| quote_literal(item))
+                .map(|item| display_filter_value(item, numeric))
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("{column} NOT IN ({list})")
@@ -2101,6 +2129,57 @@ mod tests {
             ),
             "SELECT * FROM [app].[dbo].[users] WHERE [name] = 'ann' ORDER BY [id] DESC \
              OFFSET 0 ROWS FETCH NEXT 20 ROWS ONLY"
+        );
+    }
+
+    #[test]
+    fn the_status_statement_writes_numeric_filters_as_numbers() {
+        let mut advertiser = columns(&["advertiser_id"])[0].clone();
+        advertiser.data_type = "LARGEINT(40)".to_string();
+        let mut name = columns(&["name"])[0].clone();
+        name.data_type = "varchar(64)".to_string();
+        let filter = vec![
+            FilterNode::Condition(FilterCondition {
+                column: "advertiser_id".to_string(),
+                operator: FilterOperator::Equal,
+                value: "34160273".to_string(),
+                ..FilterCondition::default()
+            }),
+            FilterNode::Condition(FilterCondition {
+                column: "name".to_string(),
+                operator: FilterOperator::Equal,
+                value: "o'ne".to_string(),
+                ..FilterCondition::default()
+            }),
+        ];
+        assert_eq!(
+            page_display_sql(
+                DriverDialect::Mysql,
+                "mca",
+                "media_material_tsa",
+                &filter,
+                &[],
+                &[advertiser.clone(), name.clone()],
+                0,
+                1000,
+            ),
+            "SELECT * FROM `mca`.`media_material_tsa` \
+             WHERE `advertiser_id` = 34160273 AND `name` = 'o''ne' LIMIT 0,1000"
+        );
+        // Without column metadata the value is still a quoted string rather than bare SQL.
+        assert_eq!(
+            page_display_sql(
+                DriverDialect::Mysql,
+                "mca",
+                "media_material_tsa",
+                &filter[..1],
+                &[],
+                &[],
+                0,
+                1000,
+            ),
+            "SELECT * FROM `mca`.`media_material_tsa` WHERE `advertiser_id` = '34160273' \
+             LIMIT 0,1000"
         );
     }
 
