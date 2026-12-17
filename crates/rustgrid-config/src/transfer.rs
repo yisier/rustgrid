@@ -300,6 +300,8 @@ pub fn parse(content: &str, format: SourceFormat) -> Result<ParsedConnections, T
 }
 
 /// Parse a file's contents with the path context needed for project-relative DataGrip settings.
+/// `$ProjectFileDir$` is only resolved when the file sits in a `.idea` directory (so its parent's
+/// parent is the IntelliJ project root); any other location fails that macro instead of guessing.
 pub fn parse_file(
     content: &str,
     format: SourceFormat,
@@ -309,11 +311,22 @@ pub fn parse_file(
         return parse(content, format);
     }
     let absolute = std::path::absolute(path).ok();
-    let project_dir = absolute
-        .as_deref()
-        .and_then(Path::parent)
-        .and_then(Path::parent);
+    let project_dir = absolute.as_deref().and_then(datagrip_project_dir);
     parse_datagrip(content, project_dir)
+}
+
+/// The IntelliJ project root for a project's `.idea/dataSources.xml` (or another file directly in
+/// `.idea`), or `None` when the path is elsewhere and the project root cannot be inferred.
+fn datagrip_project_dir(data_sources_path: &Path) -> Option<&Path> {
+    let idea_dir = data_sources_path.parent()?;
+    let is_idea_dir = idea_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case(".idea"));
+    if !is_idea_dir {
+        return None;
+    }
+    idea_dir.parent()
 }
 
 /// Whether `content` looks like DataGrip/IntelliJ IDEA's "Copy DataSource" clipboard payload
@@ -1233,8 +1246,13 @@ fn datagrip_connection(
             } else {
                 path.trim().to_owned()
             };
-            database =
-                Some(expand_datagrip_macros(&path, project_dir)?).filter(|value| !value.is_empty());
+            let path = expand_datagrip_macros(&path, project_dir)?;
+            if path.trim().is_empty() || path.trim() == ":memory:" || path.contains('\0') {
+                return Err(TransferError::DataGrip(
+                    DataGripIssue::InvalidSqliteFilename,
+                ));
+            }
+            database = Some(path);
         }
         "sqlserver" => {
             // jTDS embeds the real sub-protocol in `rest` (`jdbc:jtds:sqlserver://...`), so the
@@ -1982,18 +2000,25 @@ fn expand_datagrip_macros(
 
 /// Finds a `$NAME$` token still left in a DataGrip path after the known macros were expanded.
 /// A macro name is a short identifier, so this only flags a `$...$` span that looks like one —
-/// a literal `$` elsewhere in the value (a password, an escaped character) does not match.
+/// a literal `$` elsewhere in the value (a password, an escaped character) does not match. Every
+/// span is scanned so a literal `$` earlier in the value cannot hide a later unknown macro.
 fn unresolved_macro(value: &str) -> Option<&str> {
-    let start = value.find('$')?;
-    let rest = &value[start + 1..];
-    let end = rest.find('$')?;
-    let name = &rest[..end];
-    let looks_like_macro = !name.is_empty()
-        && name.len() <= 64
-        && name
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || character == '_');
-    looks_like_macro.then(|| &value[start..start + end + 2])
+    let bytes = value.as_bytes();
+    let mut search = 0;
+    while let Some(offset) = value[search..].find('$') {
+        let start = search + offset;
+        let name_start = start + 1;
+        let name_len = bytes[name_start..]
+            .iter()
+            .take(65)
+            .take_while(|byte| byte.is_ascii_alphanumeric() || **byte == b'_')
+            .count();
+        if (1..=64).contains(&name_len) && bytes.get(name_start + name_len) == Some(&b'$') {
+            return Some(&value[start..=name_start + name_len]);
+        }
+        search = name_start;
+    }
+    None
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3046,11 +3071,29 @@ mod tests {
 
     #[test]
     fn datagrip_rejects_an_unknown_path_macro() {
-        let xml =
-            "<data-source><jdbc-url>jdbc:sqlite:$MODULE_DIR$/data/app.db</jdbc-url></data-source>";
+        for url in [
+            "jdbc:sqlite:$MODULE_DIR$/data/app.db",
+            "jdbc:sqlite:/data/$price/$MODULE_DIR$/app.db",
+        ] {
+            let xml = format!("<data-source><jdbc-url>{url}</jdbc-url></data-source>");
+            let parsed = parse(&xml, SourceFormat::DataGrip).unwrap();
+            assert!(parsed.connections.is_empty(), "{url}");
+            assert!(
+                parsed.source_errors[0].to_string().contains("$MODULE_DIR$"),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn datagrip_ignores_a_literal_dollar_without_a_macro() {
+        let xml = "<data-source><jdbc-url>jdbc:sqlite:/data/cost$/app.db</jdbc-url></data-source>";
         let parsed = parse(xml, SourceFormat::DataGrip).unwrap();
-        assert!(parsed.connections.is_empty());
-        assert!(parsed.source_errors[0].to_string().contains("$MODULE_DIR$"));
+        assert_eq!(parsed.connections.len(), 1);
+        assert_eq!(
+            parsed.connections[0].database.as_deref(),
+            Some("/data/cost$/app.db")
+        );
     }
 
     #[test]
@@ -3070,6 +3113,22 @@ mod tests {
                 .to_string()
                 .contains("$ProjectFileDir$")
         );
+
+        // A copy of dataSources.xml outside a project's `.idea` directory must not guess its
+        // grandparent as the project root: the macro stays unresolved instead.
+        for outside in [
+            project.join("dataSources.xml"),
+            project.join("config").join("dataSources.xml"),
+        ] {
+            let parsed = parse_file(xml, SourceFormat::DataGrip, &outside).unwrap();
+            assert!(parsed.connections.is_empty());
+            assert_eq!(parsed.skipped, 1);
+            assert!(
+                parsed.source_errors[0]
+                    .to_string()
+                    .contains("$ProjectFileDir$")
+            );
+        }
     }
 
     #[test]
@@ -3130,6 +3189,8 @@ mod tests {
                 "mode=ro and mode=rw",
             ),
             ("sqlite:file:/data/app.db?mode=rwc", "mode=ro and mode=rw"),
+            ("sqlite::memory:", "valid on-disk SQLite filename"),
+            ("sqlite:", "valid on-disk SQLite filename"),
             ("sqlserver://db;instanceName=REPORTING", "explicit TCP port"),
             (r"sqlserver://db\REPORTING", "explicit TCP port"),
             ("postgresql://db/app?sslmode=allow", "sslmode=allow"),
