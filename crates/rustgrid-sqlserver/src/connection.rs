@@ -825,6 +825,93 @@ impl Connection for SqlServerConnection {
         self.execute_batch(Some(database), &sql).await
     }
 
+    async fn copy_table(
+        &self,
+        database: &str,
+        table: &str,
+        new_name: &str,
+        include_data: bool,
+    ) -> Result<()> {
+        let (schema, bare) = self.resolve_object(database, table).await?;
+        let (new_schema, new_bare) = match split_schema(new_name) {
+            Some((new_schema, new_bare)) => (new_schema.to_string(), new_bare.to_string()),
+            None => (schema.clone(), new_name.to_string()),
+        };
+        let source = qualified_name(database, &schema, &bare);
+        let target = qualified_name(database, &new_schema, &new_bare);
+        let mut schema_def = self.table_schema(database, table).await?;
+        // Constraint names are schema-scoped in SQL Server, so the copy gets fresh names.
+        for (index, item) in schema_def.indexes.iter_mut().enumerate() {
+            if !item.primary && !item.name.trim().is_empty() {
+                item.name = copy_identifier(&new_bare, "IX", index);
+            }
+        }
+        for (index, key) in schema_def.unique_keys.iter_mut().enumerate() {
+            if !key.name.trim().is_empty() {
+                key.name = copy_identifier(&new_bare, "UQ", index);
+            }
+        }
+        for (index, check) in schema_def.checks.iter_mut().enumerate() {
+            if !check.name.trim().is_empty() {
+                check.name = copy_identifier(&new_bare, "CK", index);
+            }
+        }
+        for (index, foreign_key) in schema_def.foreign_keys.iter_mut().enumerate() {
+            if !foreign_key.name.trim().is_empty() {
+                foreign_key.name = copy_identifier(&new_bare, "FK", index);
+            }
+            if foreign_key.referenced_table == bare
+                && (foreign_key.referenced_schema.trim().is_empty()
+                    || foreign_key
+                        .referenced_schema
+                        .trim()
+                        .eq_ignore_ascii_case(&schema))
+            {
+                foreign_key.referenced_table = new_bare.clone();
+            }
+        }
+        schema_def.triggers.clear();
+        let create = self.table_schema_sql(
+            database,
+            &format!("{new_schema}.{new_bare}"),
+            None,
+            &schema_def,
+        );
+        self.execute_batch(Some(database), &create).await?;
+        if include_data {
+            let names = schema_def
+                .columns
+                .iter()
+                .filter(|column| column.generated.trim().is_empty())
+                .map(|column| quote_identifier(&column.name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if !names.is_empty() {
+                let has_identity = schema_def
+                    .columns
+                    .iter()
+                    .any(|column| column.auto_increment && column.generated.trim().is_empty());
+                let insert = format!("INSERT INTO {target} ({names}) SELECT {names} FROM {source}");
+                let sql = if has_identity {
+                    // `SET IDENTITY_INSERT` must share a plain-text batch with the INSERT.
+                    format!(
+                        "SET IDENTITY_INSERT {target} ON; {insert}; SET IDENTITY_INSERT {target} OFF"
+                    )
+                } else {
+                    insert
+                };
+                let mut client = self.acquire().await?;
+                use_database(&mut client, database).await?;
+                if let Err(error) = run_plain_batch(&mut client, &sql).await {
+                    let _ = run_plain_batch(&mut client, &format!("DROP TABLE IF EXISTS {target}"))
+                        .await;
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn database_options(&self, name: &str) -> Result<DatabaseOptions> {
         let sql = "SELECT collation_name, SUSER_NAME(owner_sid), \
                           CONVERT(nvarchar(20), recovery_model_desc), \
@@ -2623,6 +2710,14 @@ fn routine_keyword(definition: &str) -> &'static str {
 fn trim_statement(sql: &str) -> String {
     let trimmed = sql.trim().trim_end_matches(';').trim();
     trimmed.to_string()
+}
+
+/// A fresh constraint/index name for a copied table, within SQL Server's 128-character limit.
+fn copy_identifier(base: &str, kind: &str, index: usize) -> String {
+    let tail = format!("_{kind}{index}");
+    let max_base = 128usize.saturating_sub(tail.chars().count());
+    let prefix: String = base.chars().take(max_base).collect();
+    format!("{prefix}{tail}")
 }
 
 fn escape_literal_part(value: &str) -> String {

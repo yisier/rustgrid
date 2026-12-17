@@ -760,6 +760,14 @@ impl AppView {
                     },
                     os,
                 );
+                let delete_shortcut = self.command_shortcut_label(
+                    if pane == RowPane::Objects {
+                        "objects.delete"
+                    } else {
+                        "tree.delete"
+                    },
+                    os,
+                );
                 items = items.child(
                     self.context_item_shortcut(
                         "table-open",
@@ -818,9 +826,10 @@ impl AppView {
                             }),
                         ))
                         .child(PopupMenuItem::separator())
-                        .child(self.context_item(
+                        .child(self.context_item_shortcut(
                             "view-drop",
                             t!("view.delete").to_string(),
+                            delete_shortcut.clone(),
                             cx.listener(move |this, _event, _window, cx| {
                                 this.context_menu = None;
                                 this.confirm_delete_view(ci, di, view_drop_name.clone(), cx);
@@ -865,9 +874,10 @@ impl AppView {
                             }),
                         ))
                         .child(PopupMenuItem::separator())
-                        .child(self.context_item(
+                        .child(self.context_item_shortcut(
                             "table-drop",
                             t!("redis.key.delete").to_string(),
+                            delete_shortcut.clone(),
                             cx.listener(move |this, _event, _window, cx| {
                                 this.context_menu = None;
                                 let selected = this.objects_selection.contains(&drop_name);
@@ -929,10 +939,20 @@ impl AppView {
                                 this.context_menu = None;
                                 this.open_import_wizard(ci, di, Some(import_target.clone()), cx);
                             }),
-                        ))
+                        ));
+                    if !documents {
+                        items = items.child(self.copy_table_submenu_item(
+                            ci,
+                            di,
+                            name.clone(),
+                            window,
+                            cx,
+                        ));
+                    }
+                    items = items
                         .child(PopupMenuItem::separator())
                         .child(
-                            self.context_item(
+                            self.context_item_shortcut(
                                 "table-drop",
                                 t!(if documents {
                                     "object.delete_collection"
@@ -940,6 +960,7 @@ impl AppView {
                                     "object.delete_table"
                                 })
                                 .to_string(),
+                                delete_shortcut.clone(),
                                 cx.listener(move |this, _event, _window, cx| {
                                     this.context_menu = None;
                                     // Drop every selected table, not just the right-clicked one (when
@@ -2242,6 +2263,46 @@ impl AppView {
         label: String,
     ) -> PopupMenuItem {
         PopupMenuItem::new(label).disabled(true)
+    }
+
+    /// The table context menu's 复制 submenu: duplicate the table with its structure and data, or
+    /// its structure only. The copy gets the next free `-copy[N]` name.
+    fn copy_table_submenu_item(
+        &self,
+        connection_index: usize,
+        database_index: usize,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> PopupMenuItem {
+        let choices = [
+            (t!("object.copy_structure_and_data").to_string(), true),
+            (t!("object.copy_structure_only").to_string(), false),
+        ];
+        let mut items = Vec::new();
+        for (label, include_data) in choices {
+            let target = name.clone();
+            items.push(PopupMenuItem::new(label).on_click(cx.listener(
+                move |this, _event, _window, cx| {
+                    this.context_menu = None;
+                    this.copy_table(
+                        connection_index,
+                        database_index,
+                        target.clone(),
+                        include_data,
+                        cx,
+                    );
+                },
+            )));
+        }
+        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+            let mut menu = menu.min_w(px(150.0));
+            for item in items {
+                menu = menu.item(item);
+            }
+            menu
+        });
+        PopupMenuItem::submenu(t!("object.copy_table").to_string(), menu)
     }
 
     /// The 转储 SQL 文件 submenu: the dump modes, each starting a `.sql` dump of the database,

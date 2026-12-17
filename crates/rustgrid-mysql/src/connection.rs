@@ -1528,6 +1528,53 @@ impl Connection for MysqlConnection {
         Ok(())
     }
 
+    async fn copy_table(
+        &self,
+        database: &str,
+        table: &str,
+        new_name: &str,
+        include_data: bool,
+    ) -> Result<()> {
+        let source = self.table_ref(database, table);
+        let target = self.table_ref(database, new_name);
+        // Read the columns first, so the copy does not hold two pooled connections at once.
+        let columns = if include_data {
+            Some(self.columns(database, table).await?)
+        } else {
+            None
+        };
+        let mut connection = self.database_connection(database).await?;
+        let create = format!("CREATE TABLE {target} LIKE {source}");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(create))
+            .execute(&mut *connection)
+            .await
+            .map_err(map_query_error)?;
+        if let Some(columns) = columns {
+            // Generated columns are computed by the new table itself, so they cannot be inserted.
+            let names = columns
+                .iter()
+                .filter(|column| !column.generated)
+                .map(|column| quote_identifier(&column.name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if !names.is_empty() {
+                let insert = format!("INSERT INTO {target} ({names}) SELECT {names} FROM {source}");
+                if let Err(error) = sqlx::raw_sql(sqlx::AssertSqlSafe(insert))
+                    .execute(&mut *connection)
+                    .await
+                {
+                    let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                        "DROP TABLE IF EXISTS {target}"
+                    )))
+                    .execute(&mut *connection)
+                    .await;
+                    return Err(map_query_error(error));
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn database_options(&self, name: &str) -> Result<DatabaseOptions> {
         let mut connection = self.database_connection(name).await?;
         if self.needs_database() {

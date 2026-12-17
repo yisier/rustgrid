@@ -775,6 +775,61 @@ impl Connection for PostgresConnection {
         self.run_text(Some(database), &sql).await.map(|_| ())
     }
 
+    async fn copy_table(
+        &self,
+        database: &str,
+        table: &str,
+        new_name: &str,
+        include_data: bool,
+    ) -> Result<()> {
+        let (schema, bare) = self.resolve_object(database, table).await?;
+        let (new_schema, new_bare) = match split_qualified(new_name) {
+            Some((new_schema, new_bare)) => (new_schema.to_string(), new_bare.to_string()),
+            None => (schema.clone(), new_name.to_string()),
+        };
+        let source = qualify(&schema, &bare);
+        let target = qualify(&new_schema, &new_bare);
+        // LIKE … INCLUDING ALL copies columns, defaults, identity/generated flags, constraints,
+        // indexes, comments and storage options; PostgreSQL generates fresh constraint/index names
+        // for the new table.
+        let create = format!("CREATE TABLE {target} (LIKE {source} INCLUDING ALL)");
+        self.run_text(Some(database), &create).await?;
+        if include_data {
+            let columns = self.columns(database, table).await?;
+            // Generated columns are recomputed by the target table and reject explicit values.
+            let names = columns
+                .iter()
+                .filter(|column| !column.generated)
+                .map(|column| quote_identifier(&column.name))
+                .collect::<Vec<_>>();
+            if !names.is_empty() {
+                let names = names.join(", ");
+                let always_identity = self
+                    .always_identity_columns(database, &schema, &bare)
+                    .await?;
+                let overriding = if always_identity.iter().any(|name| {
+                    columns
+                        .iter()
+                        .any(|column| &column.name == name && !column.generated)
+                }) {
+                    " OVERRIDING SYSTEM VALUE"
+                } else {
+                    ""
+                };
+                let insert = format!(
+                    "INSERT INTO {target} ({names}){overriding} SELECT {names} FROM {source}"
+                );
+                if let Err(error) = self.run_text(Some(database), &insert).await {
+                    let _ = self
+                        .run_text(Some(database), &format!("DROP TABLE IF EXISTS {target}"))
+                        .await;
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn database_options(&self, name: &str) -> Result<DatabaseOptions> {
         let pool = self.pool(None).await?;
         let row = sqlx::query(

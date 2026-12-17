@@ -489,6 +489,41 @@ impl Connection for ClickHouseConnection {
         .await
     }
 
+    async fn copy_table(
+        &self,
+        database: &str,
+        table: &str,
+        new_name: &str,
+        include_data: bool,
+    ) -> Result<()> {
+        self.ensure_writable()?;
+        let source = helpers::table_ref(database, table);
+        let target = helpers::table_ref(database, new_name);
+        // `CREATE TABLE new AS old` keeps the source table's columns and engine.
+        self.execute_sql(&format!("CREATE TABLE {target} AS {source}"))
+            .await?;
+        if include_data {
+            let columns = self.columns(database, table).await?;
+            // MATERIALIZED / ALIAS / EPHEMERAL columns are computed and cannot be inserted.
+            let names = columns
+                .iter()
+                .filter(|column| !column.generated)
+                .map(|column| helpers::quote_identifier(&column.name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if !names.is_empty() {
+                let insert = format!("INSERT INTO {target} ({names}) SELECT {names} FROM {source}");
+                if let Err(error) = self.execute_sql(&insert).await {
+                    let _ = self
+                        .execute_sql(&format!("DROP TABLE IF EXISTS {target}"))
+                        .await;
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// ClickHouse databases have no charset, collation or owner to edit; the dialog only asks for
     /// the name, so there is nothing to load or diff.
     async fn database_options(&self, _name: &str) -> Result<DatabaseOptions> {

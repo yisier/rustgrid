@@ -26,16 +26,16 @@ use super::{
     GridFindPrev, GridFirstCell, GridInsertRow, GridLastCell, GridNextCell, GridPageDown,
     GridPageUp, GridPrevCell, GridRefresh, GridRowEnd, GridRowStart, GridSelectPageDown,
     GridSelectPageUp, MoveLinesDown, MoveLinesUp, NewQueryTab, NextTab, OBJECT_LIST_CONTEXT,
-    ObjectDown, ObjectEnd, ObjectFocusSearch, ObjectHome, ObjectLeft, ObjectOpen, ObjectPageDown,
-    ObjectPageUp, ObjectRename, ObjectRight, ObjectSelectAll, ObjectUp, OpenTransferConfig,
-    PAGE_CONTEXT, PasteBackupFile, PasteQueryFile, PrevTab, QUERY_EDITOR_CONTEXT,
-    QUERY_LIST_CONTEXT, QueryFocusSearch, Quit, ROW_FORM_CONTEXT, RefreshPage, RenameBackupFile,
-    RenameQueryFile, RunQuery, RunSelectedQuery, SaveDesign, SaveQuery, SaveRowForm,
-    SelectAllBackups, SelectAllOccurrences, SelectAllQueries, SelectAllStatusSql,
-    SelectAllTransfers, SwapLineUp, TRANSFER_LIST_CONTEXT, TREE_CONTEXT, ToggleComment,
-    TreeCollapse, TreeDown, TreeEnd, TreeExpand, TreeFocusSearch, TreeHome, TreeOpen, TreePageDown,
-    TreePageUp, TreeRename, TreeSelectAll, TreeUp, USER_LIST_CONTEXT, UndoDesign, UserFocusSearch,
-    WORKSPACE_CONTEXT,
+    ObjectCopy, ObjectDelete, ObjectDown, ObjectEnd, ObjectFocusSearch, ObjectHome, ObjectLeft,
+    ObjectOpen, ObjectPageDown, ObjectPageUp, ObjectPaste, ObjectRename, ObjectRight,
+    ObjectSelectAll, ObjectUp, OpenTransferConfig, PAGE_CONTEXT, PasteBackupFile, PasteQueryFile,
+    PrevTab, QUERY_EDITOR_CONTEXT, QUERY_LIST_CONTEXT, QueryFocusSearch, Quit, ROW_FORM_CONTEXT,
+    RefreshPage, RenameBackupFile, RenameQueryFile, RunQuery, RunSelectedQuery, SaveDesign,
+    SaveQuery, SaveRowForm, SelectAllBackups, SelectAllOccurrences, SelectAllQueries,
+    SelectAllStatusSql, SelectAllTransfers, SwapLineUp, TRANSFER_LIST_CONTEXT, TREE_CONTEXT,
+    ToggleComment, TreeCollapse, TreeCopy, TreeDelete, TreeDown, TreeEnd, TreeExpand,
+    TreeFocusSearch, TreeHome, TreeOpen, TreePageDown, TreePageUp, TreePaste, TreeRename,
+    TreeSelectAll, TreeUp, USER_LIST_CONTEXT, UndoDesign, UserFocusSearch, WORKSPACE_CONTEXT,
 };
 
 /// Where a command lives, for grouping the 快捷键 page.
@@ -224,6 +224,14 @@ pub(super) const COMMANDS: &[Command] = &[
     ),
     tree_command!("tree.open", "keymap.tree.open", &["enter"], TreeOpen),
     tree_command!("tree.rename", "keymap.tree.rename", &["f2"], TreeRename),
+    tree_command!("tree.copy", "keymap.tree.copy", &["secondary-c"], TreeCopy),
+    tree_command!(
+        "tree.paste",
+        "keymap.tree.paste",
+        &["secondary-v"],
+        TreePaste
+    ),
+    tree_command!("tree.delete", "keymap.tree.delete", &["delete"], TreeDelete),
     tree_command!(
         "tree.select_all",
         "keymap.tree.select_all",
@@ -270,6 +278,24 @@ pub(super) const COMMANDS: &[Command] = &[
         "keymap.objects.rename",
         &["f2"],
         ObjectRename
+    ),
+    object_command!(
+        "objects.copy",
+        "keymap.objects.copy",
+        &["secondary-c"],
+        ObjectCopy
+    ),
+    object_command!(
+        "objects.paste",
+        "keymap.objects.paste",
+        &["secondary-v"],
+        ObjectPaste
+    ),
+    object_command!(
+        "objects.delete",
+        "keymap.objects.delete",
+        &["delete"],
+        ObjectDelete
     ),
     object_command!(
         "objects.select_all",

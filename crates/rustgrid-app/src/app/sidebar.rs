@@ -1228,6 +1228,54 @@ impl TreePane {
         cx.notify();
     }
 
+    /// Ctrl/Cmd+C remembers the selected tree table for Ctrl/Cmd+V duplication.
+    fn tree_copy(&mut self, cx: &mut Context<'_, Self>) {
+        let Some((connection_index, database_index, name, is_view)) = self.selected_table.clone()
+        else {
+            return;
+        };
+        if is_view {
+            return;
+        }
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        app.update(cx, |app, _| {
+            app.set_table_clipboard(connection_index, database_index, name);
+        });
+    }
+
+    /// Ctrl/Cmd+V duplicates the remembered table (structure and data).
+    fn tree_paste(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(app) = self.app.upgrade() {
+            app.update(cx, |app, cx| app.paste_table_clipboard(cx));
+        }
+    }
+
+    /// Delete asks for confirmation on the selected tree table or view.
+    fn tree_delete(&mut self, cx: &mut Context<'_, Self>) {
+        let Some((connection_index, database_index, name, is_view)) = self.selected_table.clone()
+        else {
+            return;
+        };
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        app.update(cx, |app, cx| {
+            if is_view {
+                app.confirm_delete_view(connection_index, database_index, name, cx);
+            } else {
+                app.delete_confirm = Some(DeleteConfirm::Tables {
+                    connection_index,
+                    database_index,
+                    names: vec![name],
+                });
+                cx.notify();
+            }
+        });
+        cx.notify();
+    }
+
     /// Enter/click activation for a structural tree row.
     fn activate_tree_id(&mut self, id: &str, cx: &mut Context<'_, Self>) {
         let Some(app) = self.app.upgrade() else {
@@ -3448,6 +3496,11 @@ impl Render for TreePane {
                         cx.listener(|this, _: &TreeRename, window, cx| {
                             this.tree_rename(window, cx)
                         }),
+                    )
+                    .on_action(cx.listener(|this, _: &TreeCopy, _window, cx| this.tree_copy(cx)))
+                    .on_action(cx.listener(|this, _: &TreePaste, _window, cx| this.tree_paste(cx)))
+                    .on_action(
+                        cx.listener(|this, _: &TreeDelete, _window, cx| this.tree_delete(cx)),
                     )
                     .on_action(
                         cx.listener(|this, _: &TreeSelectAll, _window, cx| {

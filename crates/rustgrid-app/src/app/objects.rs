@@ -592,11 +592,13 @@ impl AppView {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .child(self.toolbar_item(
+                    .child(self.toolbar_item_action(
                         "obj-open",
                         "icons/tables.svg",
                         open_label.clone(),
                         open_enabled,
+                        &ObjectOpen,
+                        Some(OBJECT_LIST_CONTEXT),
                         cx.listener(move |this, _event, _window, cx| {
                             let Some((connection_index, database_index, name, is_view)) =
                                 object_selection(&pane_for_open, cx)
@@ -686,11 +688,13 @@ impl AppView {
                             ))
                     })
                     .child(toolbar_separator(theme))
-                    .child(self.toolbar_item(
+                    .child(self.toolbar_item_action(
                         "obj-delete",
                         "icons/delete_table.svg",
                         delete_label.clone(),
                         delete_enabled,
+                        &ObjectDelete,
+                        Some(OBJECT_LIST_CONTEXT),
                         cx.listener(move |this, _event, _window, cx| {
                             let (connection_index, database_index, is_view) =
                                 object_scope(&pane_for_delete, cx);
@@ -1032,11 +1036,13 @@ impl AppView {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .child(self.toolbar_item(
+                    .child(self.toolbar_item_action(
                         "view-open",
                         "icons/views.svg",
                         t!("view.open").to_string(),
                         has_selection,
+                        &ObjectOpen,
+                        Some(OBJECT_LIST_CONTEXT),
                         cx.listener(move |this, _event, _window, cx| {
                             let Some((connection_index, database_index, name, _)) =
                                 object_selection(&pane_for_open, cx)
@@ -1091,11 +1097,13 @@ impl AppView {
                         }),
                     ))
                     .child(toolbar_separator(theme))
-                    .child(self.toolbar_item(
+                    .child(self.toolbar_item_action(
                         "view-delete",
                         "icons/delete_table.svg",
                         t!("view.delete").to_string(),
                         has_selection,
+                        &ObjectDelete,
+                        Some(OBJECT_LIST_CONTEXT),
                         cx.listener(move |this, _event, _window, cx| {
                             let Some((connection_index, database_index, name, _)) =
                                 object_selection(&pane_for_delete, cx)
@@ -2957,6 +2965,92 @@ impl ObjectPane {
         }
     }
 
+    /// Ctrl/Cmd+C remembers the selected table for Ctrl/Cmd+V duplication.
+    fn object_copy(&mut self, cx: &mut Context<'_, Self>) {
+        if self.category != Category::Tables {
+            return;
+        }
+        let Some(name) = self.selected.clone().or_else(|| {
+            self.app
+                .upgrade()
+                .and_then(|app| app.read(cx).objects_selection.items().into_iter().next())
+        }) else {
+            return;
+        };
+        let connection_index = self.connection_index;
+        let database_index = self.database_index;
+        if let Some(app) = self.app.upgrade() {
+            app.update(cx, |app, _| {
+                if !app.driver_supports(connection_index, DriverCapability::KeyValue)
+                    && !app.driver_supports(connection_index, DriverCapability::Documents)
+                {
+                    app.set_table_clipboard(connection_index, database_index, name);
+                }
+            });
+        }
+    }
+
+    /// Ctrl/Cmd+V duplicates the remembered table (structure and data).
+    fn object_paste(&mut self, cx: &mut Context<'_, Self>) {
+        if self.category != Category::Tables {
+            return;
+        }
+        if let Some(app) = self.app.upgrade() {
+            app.update(cx, |app, cx| app.paste_table_clipboard(cx));
+        }
+    }
+
+    /// Delete asks for confirmation on the selected object(s), like the toolbar's delete button.
+    fn object_delete(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let connection_index = self.connection_index;
+        let database_index = self.database_index;
+        let single = self.selected.clone();
+        let selected = app.read(cx).objects_selection.items();
+        match self.category {
+            Category::Tables => {
+                let mut names = selected;
+                if names.is_empty() {
+                    let Some(name) = single else {
+                        return;
+                    };
+                    names.push(name);
+                }
+                app.update(cx, |app, cx| {
+                    app.delete_confirm = Some(DeleteConfirm::Tables {
+                        connection_index,
+                        database_index,
+                        names,
+                    });
+                    cx.notify();
+                });
+            }
+            Category::Views => {
+                if let Some(name) = single {
+                    app.update(cx, |app, cx| {
+                        app.confirm_delete_view(connection_index, database_index, name, cx);
+                    });
+                }
+            }
+            Category::Functions => {
+                if let (Some(name), Some(kind)) = (single, self.selected_routine) {
+                    app.update(cx, |app, cx| {
+                        app.confirm_delete_routine(
+                            connection_index,
+                            database_index,
+                            name,
+                            kind,
+                            cx,
+                        );
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Enter opens the selected object as a double-click does.
     fn object_open(&mut self, cx: &mut Context<'_, Self>) {
         let Some(name) = self.selected.clone() else {
@@ -3296,6 +3390,9 @@ impl Render for ObjectPane {
             .on_action(
                 cx.listener(|this, _: &ObjectRename, window, cx| this.object_rename(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &ObjectCopy, _window, cx| this.object_copy(cx)))
+            .on_action(cx.listener(|this, _: &ObjectPaste, _window, cx| this.object_paste(cx)))
+            .on_action(cx.listener(|this, _: &ObjectDelete, _window, cx| this.object_delete(cx)))
             .on_action(
                 cx.listener(|this, _: &ObjectSelectAll, _window, cx| this.object_select_all(cx)),
             )

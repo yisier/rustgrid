@@ -131,6 +131,16 @@ impl OdbcConnection {
         quoted
     }
 
+    /// The insertable column list of a table: computed/generated columns are left out.
+    fn column_list(&self, columns: &[ColumnInfo]) -> String {
+        columns
+            .iter()
+            .filter(|column| !column.generated)
+            .map(|column| self.quote(&column.name))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     /// Compare two metadata identifiers. `SQL_IC_SENSITIVE` keeps the exact match first; every
     /// other mode falls back to an ASCII-case-insensitive comparison (column names from
     /// `SELECT *` and from the catalog can differ in case on some drivers).
@@ -1213,6 +1223,123 @@ impl Connection for OdbcConnection {
 
     async fn rename_table(&self, database: &str, table: &str, new_name: &str) -> Result<()> {
         self.run_statement(&self.rename_table_sql(database, table, new_name))
+    }
+
+    async fn copy_table(
+        &self,
+        database: &str,
+        table: &str,
+        new_name: &str,
+        include_data: bool,
+    ) -> Result<()> {
+        let lower = self.engine.to_ascii_lowercase();
+        let source = self.qualify(database, table);
+        let target = self.qualify(database, new_name);
+        match lower.as_str() {
+            "mysql" | "mariadb" => {
+                self.run_statement(&format!("CREATE TABLE {target} LIKE {source}"))?;
+                if include_data {
+                    let columns = self.columns(database, table).await?;
+                    let names = self.column_list(&columns);
+                    if !names.is_empty()
+                        && let Err(error) = self.run_statement(&format!(
+                            "INSERT INTO {target} ({names}) SELECT {names} FROM {source}"
+                        ))
+                    {
+                        let _ = self.run_statement(&format!("DROP TABLE IF EXISTS {target}"));
+                        return Err(error);
+                    }
+                }
+            }
+            "postgresql" | "postgres" => {
+                self.run_statement(&format!(
+                    "CREATE TABLE {target} (LIKE {source} INCLUDING ALL)"
+                ))?;
+                if include_data {
+                    let columns = self.columns(database, table).await?;
+                    let names = self.column_list(&columns);
+                    if !names.is_empty()
+                        && let Err(error) = self.run_statement(&format!(
+                            "INSERT INTO {target} ({names}) SELECT {names} FROM {source}"
+                        ))
+                    {
+                        let _ = self.run_statement(&format!("DROP TABLE IF EXISTS {target}"));
+                        return Err(error);
+                    }
+                }
+            }
+            "sqlserver" => {
+                self.run_statement(&format!("SELECT * INTO {target} FROM {source} WHERE 1 = 0"))?;
+                if include_data {
+                    let columns = self.columns(database, table).await?;
+                    let names = self.column_list(&columns);
+                    if !names.is_empty() {
+                        let has_identity = columns
+                            .iter()
+                            .any(|column| column.auto_increment && !column.generated);
+                        if has_identity {
+                            self.run_statement(&format!("SET IDENTITY_INSERT {target} ON"))?;
+                        }
+                        let insert = self.run_statement(&format!(
+                            "INSERT INTO {target} ({names}) SELECT {names} FROM {source}"
+                        ));
+                        if has_identity {
+                            let _ =
+                                self.run_statement(&format!("SET IDENTITY_INSERT {target} OFF"));
+                        }
+                        if let Err(error) = insert {
+                            let _ = self.run_statement(&format!("DROP TABLE IF EXISTS {target}"));
+                            return Err(error);
+                        }
+                    }
+                }
+            }
+            "clickhouse" => {
+                self.run_statement(&format!("CREATE TABLE {target} AS {source}"))?;
+                if include_data {
+                    let columns = self.columns(database, table).await?;
+                    let names = self.column_list(&columns);
+                    if !names.is_empty()
+                        && let Err(error) = self.run_statement(&format!(
+                            "INSERT INTO {target} ({names}) SELECT {names} FROM {source}"
+                        ))
+                    {
+                        let _ = self.run_statement(&format!("DROP TABLE IF EXISTS {target}"));
+                        return Err(error);
+                    }
+                }
+            }
+            "oracle" => {
+                self.run_statement(&format!(
+                    "CREATE TABLE {target} AS SELECT * FROM {source} WHERE 1 = 0"
+                ))?;
+                if include_data {
+                    let columns = self.columns(database, table).await?;
+                    let names = self.column_list(&columns);
+                    if !names.is_empty()
+                        && let Err(error) = self.run_statement(&format!(
+                            "INSERT INTO {target} ({names}) SELECT {names} FROM {source}"
+                        ))
+                    {
+                        let _ = self.run_statement(&format!("DROP TABLE {target}"));
+                        return Err(error);
+                    }
+                }
+            }
+            _ => {
+                self.run_statement(&format!(
+                    "CREATE TABLE {target} AS SELECT * FROM {source} WHERE 1 = 0"
+                ))?;
+                if include_data
+                    && let Err(error) =
+                        self.run_statement(&format!("INSERT INTO {target} SELECT * FROM {source}"))
+                {
+                    let _ = self.run_statement(&format!("DROP TABLE IF EXISTS {target}"));
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
     }
 
     async fn database_options(&self, _name: &str) -> Result<DatabaseOptions> {

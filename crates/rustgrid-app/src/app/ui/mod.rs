@@ -181,6 +181,7 @@ pub(super) fn toolbar_item(
     theme: Theme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let tooltip = label.clone();
     let color = if enabled {
         theme.text
     } else {
@@ -192,6 +193,7 @@ pub(super) fn toolbar_item(
         .small()
         .disabled(!enabled)
         .on_click(on_click)
+        .tooltip(tooltip)
         .child(
             svg()
                 .path(icon)

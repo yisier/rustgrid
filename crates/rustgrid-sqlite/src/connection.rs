@@ -573,6 +573,83 @@ impl Connection for SqliteConnection {
         self.run_sql(&sql).await
     }
 
+    async fn copy_table(
+        &self,
+        database: &str,
+        table: &str,
+        new_name: &str,
+        include_data: bool,
+    ) -> Result<()> {
+        let mut schema = self.table_schema(database, table).await?;
+        // SQLite index names are database-wide, so the copied indexes need fresh names.
+        let existing_indexes: Vec<String> =
+            sqlx::query("SELECT name FROM sqlite_master WHERE type = 'index' AND name IS NOT NULL")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(map_query_error)?
+                .iter()
+                .filter_map(|row| row.try_get::<String, _>(0).ok())
+                .collect();
+        let mut used: Vec<String> = existing_indexes;
+        for index in schema.indexes.iter_mut().filter(|index| !index.primary) {
+            if index.name.trim().is_empty() {
+                continue;
+            }
+            let base = format!("{new_name}_{}", index.name);
+            let mut candidate = base.clone();
+            let mut number = 1u64;
+            while used.iter().any(|name| name == &candidate) {
+                candidate = format!("{base}_{number}");
+                number += 1;
+            }
+            used.push(candidate.clone());
+            index.name = candidate;
+        }
+        // A self-referencing foreign key should point at the copied table.
+        for foreign_key in &mut schema.foreign_keys {
+            if foreign_key.referenced_table == table {
+                foreign_key.referenced_table = new_name.to_string();
+            }
+        }
+        schema.triggers.clear();
+        let create = self.table_schema_sql(database, new_name, None, &schema);
+        let mut transaction = self.pool.begin().await.map_err(map_query_error)?;
+        let outcome: Result<()> = async {
+            for statement in split_statements(&create) {
+                let statement = statement.trim();
+                if !statement.is_empty() {
+                    exec_sql(&mut transaction, statement).await?;
+                }
+            }
+            if include_data {
+                let names = schema
+                    .columns
+                    .iter()
+                    .filter(|column| column.generated.trim().is_empty())
+                    .map(|column| quote_identifier(&column.name))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if !names.is_empty() {
+                    let insert = format!(
+                        "INSERT INTO {} ({names}) SELECT {names} FROM {}",
+                        quote_identifier(new_name),
+                        quote_identifier(table)
+                    );
+                    exec_sql(&mut transaction, &insert).await?;
+                }
+            }
+            Ok(())
+        }
+        .await;
+        match outcome {
+            Ok(()) => transaction.commit().await.map_err(map_query_error),
+            Err(error) => {
+                let _ = transaction.rollback().await;
+                Err(error)
+            }
+        }
+    }
+
     async fn database_options(&self, _name: &str) -> Result<DatabaseOptions> {
         Ok(DatabaseOptions {
             charset: "UTF-8".to_string(),
@@ -1883,13 +1960,14 @@ fn map_query_error(error: sqlx::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::{
-        create_table_statement, filter_clause, order_clause, parse_declared_type, quote_identifier,
-        returns_result_set, split_statements,
+        SqliteConnection, create_table_statement, filter_clause, order_clause, parse_declared_type,
+        quote_identifier, returns_result_set, split_statements,
     };
     use rustgrid_core::{
-        ColumnDef, FilterCondition, FilterConjunction, FilterGroup, FilterNode, FilterOperator,
-        PageRequest, SortColumn, TableSchema,
+        ColumnDef, Connection, FilterCondition, FilterConjunction, FilterGroup, FilterNode,
+        FilterOperator, PageRequest, SortColumn, TableSchema,
     };
+    use sqlx::SqlitePool;
 
     fn condition(column: &str, operator: FilterOperator, value: &str) -> FilterCondition {
         FilterCondition {
@@ -2034,6 +2112,49 @@ mod tests {
         let sql = create_table_statement("users", &schema);
         assert!(sql.contains("\"id\" integer PRIMARY KEY AUTOINCREMENT"));
         assert!(sql.contains("\"name\" text"));
+    }
+
+    #[tokio::test]
+    async fn copies_table_structure_and_data_or_structure_only() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE \"users\" (\"id\" integer PRIMARY KEY AUTOINCREMENT, \"name\" text NOT NULL); \
+             INSERT INTO \"users\" (\"name\") VALUES ('a'), ('b'); \
+             CREATE INDEX \"idx_users_name\" ON \"users\" (\"name\");",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let connection = SqliteConnection::new(pool.clone());
+
+        connection
+            .copy_table("main", "users", "users-copy", true)
+            .await
+            .unwrap();
+        let rows: Vec<(i64, String)> =
+            sqlx::query_as("SELECT \"id\", \"name\" FROM \"users-copy\" ORDER BY \"id\"")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(rows, vec![(1, "a".to_string()), (2, "b".to_string())]);
+        let indexes: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'users-copy' \
+             AND name NOT LIKE 'sqlite_%'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(indexes, vec!["users-copy_idx_users_name".to_string()]);
+
+        connection
+            .copy_table("main", "users", "users-copy1", false)
+            .await
+            .unwrap();
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM \"users-copy1\"")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
     }
 
     #[test]

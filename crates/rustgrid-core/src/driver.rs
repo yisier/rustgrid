@@ -521,6 +521,18 @@ pub trait Connection: Send + Sync {
     /// Rename a table within its database.
     async fn rename_table(&self, database: &str, table: &str, new_name: &str) -> Result<()>;
 
+    /// Copy a table's structure, and when `include_data` is set its rows too, into `new_name` in
+    /// the same database.
+    async fn copy_table(
+        &self,
+        _database: &str,
+        _table: &str,
+        _new_name: &str,
+        _include_data: bool,
+    ) -> Result<()> {
+        Err(Error::Query("This engine cannot copy tables.".to_string()))
+    }
+
     /// Load a database's current editable options (charset/collation/owner/recovery/…), so the
     /// Edit Database dialog can show them and diff the user's changes.
     async fn database_options(&self, name: &str) -> Result<DatabaseOptions>;

@@ -2731,6 +2731,108 @@ impl AppView {
         .detach();
     }
 
+    /// Remember a table for Ctrl+C / Ctrl+V duplication.
+    pub(super) fn set_table_clipboard(
+        &mut self,
+        connection_index: usize,
+        database_index: usize,
+        name: String,
+    ) {
+        self.table_clipboard = Some(TableClipboard {
+            connection_index,
+            database_index,
+            name,
+        });
+    }
+
+    /// Duplicate the copied table (structure and data) in the database it came from.
+    pub(super) fn paste_table_clipboard(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(clipboard) = self.table_clipboard.clone() else {
+            return;
+        };
+        self.copy_table(
+            clipboard.connection_index,
+            clipboard.database_index,
+            clipboard.name,
+            true,
+            cx,
+        );
+    }
+
+    /// Copy a table's structure (and rows when `include_data` is true) into the next free
+    /// `<name>-copy[N]` table, replacing the list afterwards.
+    pub(super) fn copy_table(
+        &mut self,
+        connection_index: usize,
+        database_index: usize,
+        name: String,
+        include_data: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.driver_supports(connection_index, DriverCapability::KeyValue)
+            || self.driver_supports(connection_index, DriverCapability::Documents)
+        {
+            return;
+        }
+        let Some(connection) = self.connection_arc(connection_index) else {
+            return;
+        };
+        let Some(database) = self.database_name(connection_index, database_index) else {
+            return;
+        };
+        let existing = self.loaded_table_names(connection_index, database_index);
+        let new_name = copy_table_name(&name, &existing);
+        self.begin_busy(
+            t!("object.copying_table", name = new_name.clone()).to_string(),
+            cx,
+        );
+
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let result = match runtime
+                .spawn(async move {
+                    connection
+                        .copy_table(&database, &name, &new_name, include_data)
+                        .await
+                })
+                .await
+            {
+                Ok(inner) => inner,
+                Err(error) => Err(Error::other(error)),
+            };
+
+            let _ = this.update(cx, |view, cx| {
+                view.end_busy(cx);
+                match result {
+                    Ok(()) => view.reload_tables(connection_index, database_index, cx),
+                    Err(error) => view.error_dialog = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The object names currently loaded for one database, used to choose a free copy name.
+    fn loaded_table_names(&self, connection_index: usize, database_index: usize) -> Vec<String> {
+        self.connections
+            .get(connection_index)
+            .and_then(|node| match &node.databases {
+                Loadable::Loaded(databases) => databases.get(database_index),
+                _ => None,
+            })
+            .and_then(|database| match &database.tables {
+                Loadable::Loaded(tables) => Some(
+                    tables
+                        .iter()
+                        .map(|table| table.name.clone())
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
     /// Re-fetch a database's table list, e.g. after a table was dropped or renamed.
     pub(super) fn reload_tables(
         &mut self,
@@ -2828,6 +2930,24 @@ impl AppView {
     }
 }
 
+/// The automatic name of a copied table: `<source>-copy`, then `<source>-copy1`,
+/// `<source>-copy2`, ... skipping names already present in `existing`. A schema prefix stays in
+/// place (`dbo.users` → `dbo.users-copy`).
+fn copy_table_name(source: &str, existing: &[String]) -> String {
+    let first = format!("{source}-copy");
+    if !existing.iter().any(|name| name == &first) {
+        return first;
+    }
+    let mut number = 1u64;
+    loop {
+        let candidate = format!("{source}-copy{number}");
+        if !existing.iter().any(|name| name == &candidate) {
+            return candidate;
+        }
+        number += 1;
+    }
+}
+
 /// Apply a connection's `visible_databases` filter to the server's `list_databases()` result.
 ///
 /// An empty `visible` list means every server database is shown. When `visible` is non-empty,
@@ -2888,6 +3008,25 @@ mod tests {
                 name: (*name).to_string(),
             })
             .collect()
+    }
+
+    #[test]
+    fn copied_tables_get_a_unique_copy_suffix() {
+        let existing = vec!["users".to_string()];
+        assert_eq!(copy_table_name("users", &existing), "users-copy");
+        let existing = vec![
+            "users".to_string(),
+            "users-copy".to_string(),
+            "users-copy1".to_string(),
+        ];
+        assert_eq!(copy_table_name("users", &existing), "users-copy2");
+        assert_eq!(
+            copy_table_name(
+                "dbo.users",
+                &["dbo.users".to_string(), "dbo.users-copy".to_string()]
+            ),
+            "dbo.users-copy1"
+        );
     }
 
     #[test]

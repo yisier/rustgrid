@@ -706,6 +706,81 @@ impl Connection for OracleConnection {
         self.run_text(&sql).await.map(|_| ())
     }
 
+    async fn copy_table(
+        &self,
+        database: &str,
+        table: &str,
+        new_name: &str,
+        include_data: bool,
+    ) -> Result<()> {
+        let (schema, bare) = self.resolve(table);
+        let (new_schema, new_bare) = match crate::helpers::split_qualified(new_name) {
+            Some((new_schema, new_bare)) => (new_schema.to_string(), new_bare.to_string()),
+            None => (schema.clone(), new_name.to_string()),
+        };
+        let mut schema_def = self.table_schema(database, table).await?;
+        // Oracle object names belong to the schema, so constraints and indexes need fresh names.
+        for (index, item) in schema_def.indexes.iter_mut().enumerate() {
+            if !item.primary && !item.name.trim().is_empty() {
+                item.name = copy_identifier(&new_bare, "IX", index);
+            }
+        }
+        for (index, key) in schema_def.unique_keys.iter_mut().enumerate() {
+            if !key.name.trim().is_empty() {
+                key.name = copy_identifier(&new_bare, "UQ", index);
+            }
+        }
+        for (index, check) in schema_def.checks.iter_mut().enumerate() {
+            if !check.name.trim().is_empty() {
+                check.name = copy_identifier(&new_bare, "CK", index);
+            }
+        }
+        for (index, foreign_key) in schema_def.foreign_keys.iter_mut().enumerate() {
+            if !foreign_key.name.trim().is_empty() {
+                foreign_key.name = copy_identifier(&new_bare, "FK", index);
+            }
+            if foreign_key.referenced_table.eq_ignore_ascii_case(&bare) {
+                foreign_key.referenced_table = new_bare.clone();
+            }
+        }
+        schema_def.triggers.clear();
+        if include_data {
+            // Oracle rejects explicit values for GENERATED ALWAYS identity columns; the copy
+            // keeps the column an identity but lets the copied rows carry their original keys.
+            for column in &mut schema_def.columns {
+                if column.auto_increment && column.identity.eq_ignore_ascii_case("ALWAYS") {
+                    column.identity = "BY DEFAULT".to_string();
+                }
+            }
+        }
+        let target = qualify(&new_schema, &new_bare);
+        let source = qualify(&schema, &bare);
+        let create = self.table_schema_sql(
+            database,
+            &format!("{new_schema}.{new_bare}"),
+            None,
+            &schema_def,
+        );
+        self.execute_query(None, &create).await?;
+        if include_data {
+            let names = schema_def
+                .columns
+                .iter()
+                .filter(|column| column.generated.trim().is_empty())
+                .map(|column| quote_identifier(&column.name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if !names.is_empty() {
+                let insert = format!("INSERT INTO {target} ({names}) SELECT {names} FROM {source}");
+                if let Err(error) = self.execute_query(None, &insert).await {
+                    let _ = self.run_text(&format!("DROP TABLE {target}")).await;
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn database_options(&self, _name: &str) -> Result<DatabaseOptions> {
         Ok(DatabaseOptions::default())
     }
@@ -1189,6 +1264,14 @@ fn column_type<'a>(columns: &'a [ColumnInfo], name: &str) -> &'a str {
         .find(|column| column.name == name)
         .map(|column| column.data_type.as_str())
         .unwrap_or("")
+}
+
+/// A fresh constraint/index name for a copied table, within Oracle's classic 30-byte limit.
+fn copy_identifier(base: &str, kind: &str, index: usize) -> String {
+    let tail = format!("_{kind}{index}");
+    let max_base = 30usize.saturating_sub(tail.chars().count());
+    let prefix: String = base.chars().take(max_base).collect();
+    format!("{prefix}{tail}")
 }
 
 /// The Oracle maintenance accounts hidden from the connection tree (mirrors Navicat's default).

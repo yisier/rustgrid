@@ -272,6 +272,9 @@ gpui::actions!(
         TreeCollapse,
         TreeOpen,
         TreeRename,
+        TreeCopy,
+        TreePaste,
+        TreeDelete,
         TreeSelectAll,
         TreeFocusSearch
     ]
@@ -297,6 +300,9 @@ gpui::actions!(
         ObjectEnd,
         ObjectOpen,
         ObjectRename,
+        ObjectCopy,
+        ObjectPaste,
+        ObjectDelete,
         ObjectSelectAll,
         ObjectFocusSearch
     ]
@@ -576,6 +582,14 @@ struct BackupClipboard {
     name: String,
     /// The copied file's path.
     path: std::path::PathBuf,
+}
+
+/// An in-app copy of a table, so Ctrl+C / Ctrl+V duplicates its structure and data.
+#[derive(Clone)]
+struct TableClipboard {
+    connection_index: usize,
+    database_index: usize,
+    name: String,
 }
 
 /// A saved-query `.sql` file discovered under the config dir's `queries/` tree.
@@ -2591,6 +2605,8 @@ pub struct AppView {
     query_row_rects: std::collections::HashMap<String, Bounds<Pixels>>,
     /// The in-app copied query file, for Ctrl+C / Ctrl+V.
     query_clipboard: Option<QueryClipboard>,
+    /// An in-app copy of a table for Ctrl+C / Ctrl+V.
+    table_clipboard: Option<TableClipboard>,
     /// The in-place rename editor for a query file, if any.
     query_rename: Option<QueryRenameEdit>,
     query_rename_blur: Option<Subscription>,
@@ -3712,6 +3728,7 @@ impl AppView {
             query_selection: ListSelection::default(),
             query_row_rects: std::collections::HashMap::new(),
             query_clipboard: None,
+            table_clipboard: None,
             query_rename: None,
             query_rename_blur: None,
             query_rename_focus_pending: false,
