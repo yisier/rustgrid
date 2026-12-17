@@ -145,6 +145,7 @@ rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 # `aes`/`cbc`/`hex`/`quick-xml` were already in the lock file as transitive dependencies, so this
 # adds no new crates to the tree.
 quick-xml = "0.41"
+percent-encoding = "2"
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc", "block-padding"] }
 # Navicat 11 `.ncx` passwords use Blowfish; Navicat 12+ use AES-128-CBC (above).
