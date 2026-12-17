@@ -244,12 +244,6 @@ pub(super) const COMMANDS: &[Command] = &[
         &["secondary-f"],
         TreeFocusSearch
     ),
-    tree_command!(
-        "tree.paste",
-        "keymap.tree.paste",
-        &["secondary-v"],
-        TreePaste
-    ),
     object_command!("objects.up", "keymap.objects.up", &["up"], ObjectUp),
     object_command!("objects.down", "keymap.objects.down", &["down"], ObjectDown),
     object_command!("objects.left", "keymap.objects.left", &["left"], ObjectLeft),

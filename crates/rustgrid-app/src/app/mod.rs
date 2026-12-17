@@ -276,8 +276,7 @@ gpui::actions!(
         TreePaste,
         TreeDelete,
         TreeSelectAll,
-        TreeFocusSearch,
-        TreePaste
+        TreeFocusSearch
     ]
 );
 

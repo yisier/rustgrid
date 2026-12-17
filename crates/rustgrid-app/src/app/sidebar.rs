@@ -1245,13 +1245,6 @@ impl TreePane {
         });
     }
 
-    /// Ctrl/Cmd+V duplicates the remembered table (structure and data).
-    fn tree_paste(&mut self, cx: &mut Context<'_, Self>) {
-        if let Some(app) = self.app.upgrade() {
-            app.update(cx, |app, cx| app.paste_table_clipboard(cx));
-        }
-    }
-
     /// Delete asks for confirmation on the selected tree table or view.
     fn tree_delete(&mut self, cx: &mut Context<'_, Self>) {
         let Some((connection_index, database_index, name, is_view)) = self.selected_table.clone()
@@ -3498,7 +3491,30 @@ impl Render for TreePane {
                         }),
                     )
                     .on_action(cx.listener(|this, _: &TreeCopy, _window, cx| this.tree_copy(cx)))
-                    .on_action(cx.listener(|this, _: &TreePaste, _window, cx| this.tree_paste(cx)))
+                    // `secondary-v` also reaches an open in-place rename editor (a `ui::TextInput`
+                    // nested inside this div): gpui-kit's own `"Input"` context binds `cmd-v`/
+                    // `ctrl-v` to its `Paste` action, and gpui resolves a keystroke from the
+                    // focused element's context chain innermost-first, so the editor's own paste
+                    // wins while it is focused and `TreePaste` only fires when the tree pane itself
+                    // has focus — never both for the same keystroke.
+                    //
+                    // One handler covers both paste targets: a DataGrip "Copy DataSource" payload
+                    // imports connections; otherwise the remembered table (structure + data) is
+                    // duplicated. Prefer DataGrip when both could apply so an OS clipboard paste
+                    // is never swallowed by an in-app table clipboard.
+                    .on_action(cx.listener(|this, _: &TreePaste, _window, cx| {
+                        // Resolving the DataGrip paste destination may read the tree's selection.
+                        let app = this.app.clone();
+                        cx.defer(move |cx| {
+                            let _ = app.update(cx, |app, cx| {
+                                if app.clipboard_has_datagrip(cx) {
+                                    app.paste_datagrip_connections(cx);
+                                } else {
+                                    app.paste_table_clipboard(cx);
+                                }
+                            });
+                        });
+                    }))
                     .on_action(
                         cx.listener(|this, _: &TreeDelete, _window, cx| this.tree_delete(cx)),
                     )
@@ -3511,19 +3527,6 @@ impl Render for TreePane {
                         if let Some(app) = this.app.upgrade() {
                             app.update(cx, |app, cx| app.focus_tree_search(window, cx));
                         }
-                    }))
-                    // `secondary-v` also reaches an open in-place rename editor (a `ui::TextInput`
-                    // nested inside this div): gpui-kit's own `"Input"` context binds `cmd-v`/
-                    // `ctrl-v` to its `Paste` action, and gpui resolves a keystroke from the
-                    // focused element's context chain innermost-first, so the editor's own paste
-                    // wins while it is focused and `TreePaste` only fires when the tree pane itself
-                    // has focus — never both for the same keystroke.
-                    .on_action(cx.listener(|this, _: &TreePaste, _window, cx| {
-                        // Resolving the paste destination may read the tree's current selection.
-                        let app = this.app.clone();
-                        cx.defer(move |cx| {
-                            let _ = app.update(cx, |app, cx| app.paste_datagrip_connections(cx));
-                        });
                     }))
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         this.tree_key(event, window, cx);
