@@ -33,7 +33,14 @@ impl TableDesignView {
 impl Render for TableDesignView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         if let Some(app) = self.app.upgrade() {
-            self.theme = app.read(cx).theme;
+            let (theme, show_defaults) = {
+                let app = app.read(cx);
+                (app.theme, app.designer_show_defaults)
+            };
+            self.theme = theme;
+            // Options → 表格's 展示默认值 reaches designers that are already open through this
+            // render, so hiding the column also fixes the selection before the grid is laid out.
+            self.sync_show_defaults(show_defaults);
         }
         self.render_design(window, cx)
     }
@@ -587,8 +594,8 @@ impl TableDesignView {
         // the visible field both put the caret in the same field.
         let field_find = self.ensure_field_find_input(cx);
         // 列名 and 类型 lead every engine's field list; the cells after them are the engine's own
-        // (长度/小数位/虚拟 for MySQL, 大小/比例/计算列/排序规则/稀疏 for SQL Server).
-        let spec_columns = self.designer.field_columns.clone();
+        // (长度/小数位/默认/虚拟 for MySQL, 大小/比例/默认/计算列/排序规则/稀疏 for SQL Server).
+        let spec_columns = self.shown_field_columns();
         let mut widths = vec![FIELD_NAME_WIDTH, FIELD_TYPE_WIDTH];
         widths.extend(spec_columns.iter().copied().map(field_column_width));
         let content_width: f32 = DESIGN_GUTTER_WIDTH + widths.iter().sum::<f32>();
@@ -607,6 +614,7 @@ impl TableDesignView {
         let type_editor = self.type_search.clone();
         let weak = self.self_weak.clone();
         let combo_anchor = self.combo_anchor.clone();
+        let default_anchor = self.default_anchor.clone();
         let row_widths = widths.clone();
         let last_column = self.field_column_count().saturating_sub(1);
         // Fields changed since the designer opened (or last saved) carry the table grid's edit
@@ -779,6 +787,9 @@ impl TableDesignView {
                                     ));
                                 for (offset, kind) in spec_columns.iter().enumerate() {
                                     let column_index = 2 + offset;
+                                    let default_anchor = (*kind == DesignerFieldColumn::Default
+                                        && row_active)
+                                        .then(|| default_anchor.clone());
                                     row_element = row_element.child(design_field_column_cell(
                                         *kind,
                                         row,
@@ -789,6 +800,7 @@ impl TableDesignView {
                                         cell_selected(column_index),
                                         &weak,
                                         field_column_text(*kind).and_then(editor_for),
+                                        default_anchor,
                                     ));
                                 }
                                 row_element
@@ -820,13 +832,9 @@ impl TableDesignView {
         widths: &[f32],
         field_find: &Entity<TextInput>,
     ) -> Div {
+        let spec_columns = self.shown_field_columns();
         let mut labels: Vec<&'static str> = vec!["design.col.name", "design.col.type"];
-        labels.extend(
-            self.designer
-                .field_columns
-                .iter()
-                .map(|kind| kind.label_key()),
-        );
+        labels.extend(spec_columns.iter().map(|kind| kind.label_key()));
         let mut header = div()
             .flex()
             .flex_row()
@@ -924,6 +932,13 @@ impl TableDesignView {
 
         let mut rows: Vec<AnyElement> = Vec::new();
         for option in self.designer.column_options.iter().copied() {
+            // The 默认 column in the field grid owns the default editor and its suggestions chevron
+            // while it is shown; turning 展示默认值 off in Options → 表格 brings this row back.
+            if option == DesignerColumnOption::Default
+                && !detail_shows_default_control(&self.designer.field_columns, self.show_defaults)
+            {
+                continue;
+            }
             // A control the engine cannot use on the selected column is left out entirely rather
             // than shown dead: SQL Server's `IDENTITY` (one numeric column per table, and only on a
             // new one), or MySQL's `AUTO_INCREMENT` on a type it cannot carry.
@@ -1181,8 +1196,9 @@ impl TableDesignView {
             .into_any_element()
     }
 
-    /// The 默认 suggestions popup, anchored under the default field and flipped above it when the
-    /// detail panel at the bottom of the designer leaves no room below.
+    /// The 默认 suggestions popup, anchored under the default field (the detail panel's input when
+    /// its row is shown, otherwise the field grid's active 默认 cell) and flipped above it when the
+    /// bottom of the designer leaves no room below.
     fn render_default_suggestions(&self, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
         let bounds = *self.root_bounds.borrow();
@@ -1192,8 +1208,8 @@ impl TableDesignView {
             .borrow()
             .map(|anchor| Point::new(anchor.x - origin.x, anchor.y - origin.y))
             .unwrap_or_default();
-        // The 默认 field is 22px high; the list opens under it, or above it when the detail panel
-        // sits at the bottom of the view (which is where it always is).
+        // The 默认 field is 22px high; the list opens under it, or above it when the field sits at
+        // the bottom of the view (which is where the detail panel always is).
         const FIELD_HEIGHT: f32 = 22.0;
         let anchor_y: f32 = anchor.y.into();
         let view_height: f32 = bounds.size.height.into();
@@ -1204,6 +1220,17 @@ impl TableDesignView {
         let desired = (suggestions.len() as f32 * FIELD_HEIGHT).min(240.0);
         let below = view_height - anchor_y - FIELD_HEIGHT;
         let above = anchor_y - 2.0;
+        // Keep the 240px list inside the view when the 默认 cell sits near its right edge.
+        let width = 240.0;
+        let view_width: f32 = bounds.size.width.into();
+        let left = if view_width > 0.0 {
+            anchor
+                .x
+                .min(px((view_width - width - 8.0).max(8.0)))
+                .max(px(8.0))
+        } else {
+            anchor.x
+        };
         let open_up = view_height > 0.0 && below < desired && above > below;
         let height = desired
             .min(if open_up { above } else { below })
@@ -1243,9 +1270,9 @@ impl TableDesignView {
         }
         let popup = ui::popup_panel(theme)
             .id("design-default-list")
-            .left(anchor.x)
+            .left(left)
             .top(top)
-            .w(px(240.0))
+            .w(px(width))
             .on_mouse_down_out(cx.listener(|this, _event, _window, cx| {
                 this.default_menu_open = false;
                 cx.notify();
@@ -4140,6 +4167,126 @@ fn design_edit_cell(
         .into_any_element()
 }
 
+/// The field grid's 默认 cell while it is the active field's cell: the same text/editor cell as
+/// [`design_edit_cell`], plus a chevron that opens the engine's common default expressions.
+///
+/// The detail panel's own 默认 row disappears while the grid draws this column, so this chevron is
+/// what keeps 常用默认值 reachable. The cell's top-left is recorded in `anchor` so the popup opens
+/// against it.
+#[allow(clippy::too_many_arguments)]
+fn design_default_cell(
+    id: SharedString,
+    width: f32,
+    text: String,
+    theme: Theme,
+    grid_column: usize,
+    selected: bool,
+    weak: &WeakEntity<TableDesignView>,
+    row: usize,
+    editor: Option<Entity<TextInput>>,
+    anchor: Rc<RefCell<Option<Point<Pixels>>>>,
+) -> AnyElement {
+    let cell = design_cell(id, width, theme, selected)
+        .when(selected, |cell| cell.bg(rgb(theme.grid_selection_bg)));
+    let chevron_weak = weak.clone();
+    let chevron = div()
+        .id(SharedString::from(format!(
+            "design-default-suggestions-{row}"
+        )))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_none()
+        .w(px(16.0))
+        .h_full()
+        .rounded_sm()
+        .cursor_pointer()
+        .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
+        .tooltip(ui::text_tooltip(
+            t!("design.default_suggestions").to_string(),
+        ))
+        .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
+            let _ = chevron_weak.update(cx, |view, cx| {
+                view.toggle_default_suggestions(row, cx);
+            });
+            cx.stop_propagation();
+        })
+        .child(
+            svg()
+                .path("icons/chevron-down.svg")
+                .w(px(12.0))
+                .h(px(12.0))
+                .text_color(rgb(theme.text_muted)),
+        );
+    let body = if let Some(editor) = editor {
+        let up_weak = weak.clone();
+        let down_weak = weak.clone();
+        cell.key_context(DESIGNER_CELL_CONTEXT)
+            .on_action(move |_: &DesignerRowUp, window, cx| {
+                let _ = up_weak.update(cx, |view, cx| view.move_designer_row(-1, window, cx));
+            })
+            .on_action(move |_: &DesignerRowDown, window, cx| {
+                let _ = down_weak.update(cx, |view, cx| view.move_designer_row(1, window, cx));
+            })
+            .bg(rgb(theme.input_bg))
+            .text_color(rgb(theme.text))
+            .pl(px(DESIGN_CELL_INSET))
+            .pr(px(4.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .w(px(width - DESIGN_CELL_INSET - 4.0))
+                    .h(px(DESIGN_ROW_HEIGHT))
+                    .child(div().flex_1().min_w(px(0.0)).h_full().child(editor))
+                    .child(chevron),
+            )
+            .into_any_element()
+    } else {
+        let down = weak.clone();
+        let moved = weak.clone();
+        cell.pl(px(DESIGN_CELL_INSET))
+            .pr(px(4.0))
+            .cursor_text()
+            .on_mouse_down(
+                MouseButton::Left,
+                move |event: &MouseDownEvent, window, cx| {
+                    let _ = down.update(cx, |view, cx| {
+                        view.field_cell_mouse_down(row, grid_column, event.modifiers, window, cx);
+                    });
+                },
+            )
+            .on_mouse_move(move |event: &MouseMoveEvent, _window, cx| {
+                let _ = moved.update(cx, |view, cx| {
+                    view.field_cell_mouse_move(row, grid_column, event, cx);
+                });
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .w_full()
+                    .h(px(DESIGN_ROW_HEIGHT))
+                    .child(div().flex_1().min_w(px(0.0)).overflow_hidden().child(text))
+                    .child(chevron),
+            )
+            .into_any_element()
+    };
+    div()
+        .flex_none()
+        .on_children_prepainted(move |bounds, _window, _cx| {
+            if let Some(first) = bounds.first() {
+                *anchor.borrow_mut() = Some(Point::new(first.origin.x, first.origin.y));
+            }
+        })
+        .child(body)
+        .into_any_element()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn index_edit_cell(
     id: SharedString,
@@ -4513,13 +4660,29 @@ fn design_field_column_cell(
     selected: bool,
     weak: &WeakEntity<TableDesignView>,
     editor: Option<Entity<TextInput>>,
+    default_anchor: Option<Rc<RefCell<Option<Point<Pixels>>>>>,
 ) -> AnyElement {
     let id = SharedString::from(format!("design-{}-{row}", field_column_id(kind)));
     if let Some(text_column) = field_column_text(kind) {
+        let text = field_column_value(column, text_column);
+        if let Some(anchor) = default_anchor {
+            return design_default_cell(
+                id,
+                width,
+                text,
+                theme,
+                grid_column,
+                selected,
+                weak,
+                row,
+                editor,
+                anchor,
+            );
+        }
         return design_edit_cell(
             id,
             width,
-            field_column_value(column, text_column),
+            text,
             theme,
             grid_column,
             selected,

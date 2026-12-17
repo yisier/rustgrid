@@ -127,6 +127,7 @@ impl Driver for OracleDriver {
                     DesignerFieldColumn::Length,
                     DesignerFieldColumn::Decimals,
                     DesignerFieldColumn::NotNull,
+                    DesignerFieldColumn::Default,
                     DesignerFieldColumn::Key,
                     DesignerFieldColumn::Comment,
                 ],

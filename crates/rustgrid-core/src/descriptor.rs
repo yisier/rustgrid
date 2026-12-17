@@ -458,6 +458,8 @@ pub enum DesignerFieldColumn {
     Key,
     /// The column's comment (备注).
     Comment,
+    /// The column's default value expression (默认).
+    Default,
     /// The column's collation.
     Collation,
     /// Whether the column is sparse.
@@ -477,6 +479,7 @@ impl DesignerFieldColumn {
             DesignerFieldColumn::Computed => "design.col.computed",
             DesignerFieldColumn::Key => "design.col.key",
             DesignerFieldColumn::Comment => "design.col.comment",
+            DesignerFieldColumn::Default => "design.col.default",
             DesignerFieldColumn::Collation => "design.col.collation",
             DesignerFieldColumn::Sparse => "design.col.sparse",
         }
@@ -876,6 +879,7 @@ impl Default for TableDesignerSpec {
                 DesignerFieldColumn::Length,
                 DesignerFieldColumn::Decimals,
                 DesignerFieldColumn::NotNull,
+                DesignerFieldColumn::Default,
                 DesignerFieldColumn::Generated,
                 DesignerFieldColumn::Key,
                 DesignerFieldColumn::Comment,

@@ -437,7 +437,11 @@ touching UI code.
   (a drop-down) and `IdentityStart`/`IdentityIncrement` (text) are editors, the rest are check
   boxes), `field_columns` the field-list cells after 列名/类型
   (`DesignerFieldColumn`, where `Length`/`Size`, `Decimals`/`Scale` and `Generated`/`Computed` are
-  the same cells under different names), `option_fields` the rows of the 选项 page
+  the same cells under different names; `Default` is the editable `ColumnDef::default` cell and is
+  hidden while Options → 表格's 展示默认值 (`AppSettings::designer_show_defaults`, on by default) is
+  off — the detail panel's 默认 row is shown only while that column is hidden, and the active
+  `Default` grid cell carries the 常用默认值 chevron so the suggestions stay reachable),
+  `option_fields` the rows of the 选项 page
   (`DesignerOptionField`) and `default_suggestions` the common expressions offered by the chevron
   beside 默认, each narrowed to the column types it suits (`DefaultSuggestion::applies` filters them
   against the selected column, so 长度/类型 changes change the list). `length_default` gives a
@@ -1120,7 +1124,10 @@ shadcn chrome described above. Implemented today:
     hidden or re-ordered — and the popup's counter reads `visible/total`. The 表格 page of the Options window
     (`OptionsSection::Data`, between 编辑器 and 关于) holds the two grid display switches, 展示备注
     (`AppSettings::grid_show_comments`) and 展示类型 (`grid_show_types`), both off by default, which
-    paint each column's comment / data type under its name in the grid header. Right-clicking a
+    paint each column's comment / data type under its name in the grid header, plus 展示默认值
+    (`AppSettings::designer_show_defaults`, on by default), which shows each field's `ColumnDef::default`
+    as the `Default` column of the table designer's field list (hiding it drops the cell and shifts the
+    remaining columns in every open designer). Right-clicking a
     grid column header opens its own menu — 冻结列 / 取消冻结 / 取消冻结全部列 / 隐藏列 / 刷新.
     Freezing moves the clicked field to the front of the display order and pins it there; freezing
     more fields appends them in that order (first frozen field = first column, second = second,

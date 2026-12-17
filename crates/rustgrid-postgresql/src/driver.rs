@@ -120,6 +120,7 @@ impl Driver for PostgresDriver {
                     DesignerFieldColumn::Length,
                     DesignerFieldColumn::Decimals,
                     DesignerFieldColumn::NotNull,
+                    DesignerFieldColumn::Default,
                     DesignerFieldColumn::Key,
                     DesignerFieldColumn::Comment,
                 ],

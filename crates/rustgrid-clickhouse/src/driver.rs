@@ -51,7 +51,11 @@ impl Driver for ClickHouseDriver {
             table_designer: TableDesignerSpec {
                 tabs: vec![DesignerTab::Fields, DesignerTab::Comment, DesignerTab::Sql],
                 column_options: vec![DesignerColumnOption::Default],
-                field_columns: vec![DesignerFieldColumn::NotNull, DesignerFieldColumn::Comment],
+                field_columns: vec![
+                    DesignerFieldColumn::NotNull,
+                    DesignerFieldColumn::Default,
+                    DesignerFieldColumn::Comment,
+                ],
                 option_fields: Vec::new(),
                 default_suggestions: vec![
                     DefaultSuggestion::for_types("now()", &["DateTime", "DateTime64"]),

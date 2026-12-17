@@ -455,6 +455,7 @@ impl AppView {
         self.options_editor_ctrl_wheel_zoom = self.editor_ctrl_wheel_zoom;
         self.options_grid_show_comments = self.grid_show_comments;
         self.options_grid_show_types = self.grid_show_types;
+        self.options_grid_show_defaults = self.designer_show_defaults;
         self.options_grid_auto_save = self.grid_auto_save;
         self.options_shortcuts = self.shortcuts.clone();
         self.options_preserve_object_search = self.preserve_object_search;
@@ -1050,6 +1051,10 @@ impl AppView {
         self.editor_ctrl_wheel_zoom = self.options_editor_ctrl_wheel_zoom;
         self.grid_show_comments = self.options_grid_show_comments;
         self.grid_show_types = self.options_grid_show_types;
+        self.designer_show_defaults = self.options_grid_show_defaults;
+        for design in &self.designs {
+            design.update(cx, |_, cx| cx.notify());
+        }
         self.grid_auto_save = self.options_grid_auto_save;
         self.shortcuts = self.options_shortcuts.clone();
         self.preserve_object_search = self.options_preserve_object_search;
@@ -1935,6 +1940,24 @@ impl AppView {
                 .child(
                     toggle_row(
                         theme,
+                        "options-grid-show-defaults",
+                        t!("options.grid.show_defaults").to_string(),
+                        Some(t!("options.grid.show_defaults_hint").to_string()),
+                        self.options_grid_show_defaults,
+                        true,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        self.copy_label_menu(t!("options.grid.show_defaults").to_string(), cx),
+                    )
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.options_grid_show_defaults = !this.options_grid_show_defaults;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    toggle_row(
+                        theme,
                         "options-grid-auto-save",
                         t!("options.grid.auto_save").to_string(),
                         Some(t!("options.grid.auto_save_hint").to_string()),
@@ -2373,6 +2396,7 @@ impl AppView {
             || self.options_editor_ctrl_wheel_zoom != self.editor_ctrl_wheel_zoom
             || self.options_grid_show_comments != self.grid_show_comments
             || self.options_grid_show_types != self.grid_show_types
+            || self.options_grid_show_defaults != self.designer_show_defaults
             || self.options_grid_auto_save != self.grid_auto_save
             || self.options_shortcuts != self.shortcuts
             || self.options_preserve_object_search != self.preserve_object_search
@@ -2417,6 +2441,7 @@ impl AppView {
                     this.options_ui_ctrl_wheel_zoom = true;
                     this.options_grid_show_comments = false;
                     this.options_grid_show_types = false;
+                    this.options_grid_show_defaults = true;
                     this.options_grid_auto_save = true;
                     this.options_shortcuts.clear();
                     this.options_preserve_object_search = true;

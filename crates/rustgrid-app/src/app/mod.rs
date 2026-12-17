@@ -2864,6 +2864,9 @@ pub struct AppView {
     /// Whether the grid header shows each column's data type between its name and comment. Set from
     /// the 数据 page of the Options window; off by default.
     grid_show_types: bool,
+    /// Whether the table designer's field list shows each column's default value. Set from the 表格
+    /// page of the Options window; on by default.
+    designer_show_defaults: bool,
     /// Whether a single changed cell saves itself when its edit is left. Set from the 数据 page
     /// of the Options window; on by default.
     grid_auto_save: bool,
@@ -3018,6 +3021,8 @@ pub struct AppView {
     options_grid_show_comments: bool,
     /// The staged 数据 page toggle (grid field types), applied on OK.
     options_grid_show_types: bool,
+    /// The staged 表格 page toggle (show field defaults in the table designer), applied on OK.
+    options_grid_show_defaults: bool,
     /// The staged 数据 page toggle (save a changed cell on leaving it), applied on OK.
     options_grid_auto_save: bool,
     /// The staged 常规 page toggle (keep the object search across tab switches), applied on OK.
@@ -3901,6 +3906,7 @@ impl AppView {
             limit_records: true,
             grid_show_comments: settings.grid_show_comments,
             grid_show_types: settings.grid_show_types,
+            designer_show_defaults: settings.designer_show_defaults,
             grid_auto_save: settings.grid_auto_save,
             grid_field_layouts: settings.grid_field_layouts.clone(),
             shortcuts: settings.shortcuts.clone(),
@@ -4058,6 +4064,7 @@ impl AppView {
             options_editor_ctrl_wheel_zoom: settings.editor_ctrl_wheel_zoom,
             options_grid_show_comments: settings.grid_show_comments,
             options_grid_show_types: settings.grid_show_types,
+            options_grid_show_defaults: settings.designer_show_defaults,
             options_grid_auto_save: settings.grid_auto_save,
             options_preserve_object_search: settings.preserve_object_search,
             options_restore_session: settings.restore_session,
@@ -4544,6 +4551,7 @@ impl AppView {
             grid_field_layouts: self.grid_field_layouts.clone(),
             grid_show_comments: self.grid_show_comments,
             grid_show_types: self.grid_show_types,
+            designer_show_defaults: self.designer_show_defaults,
             grid_auto_save: self.grid_auto_save,
             sync_hide_same: self.sync.hide_same,
             shortcuts: self.shortcuts.clone(),

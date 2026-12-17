@@ -65,6 +65,7 @@ Controls how the data grid and the table designer present columns.
 - **Data grid font** sets the cell font in query results and table data.
 - **Show field comments** shows each column's comment under its name in the grid header.
 - **Show field types** shows each column's data type (for example `VARCHAR`, `INT`) in the header.
+- **Show field defaults** shows each field's default value as a column in the table designer's field list (with the common-defaults chevron); the detail panel hides its duplicate Default row while the column is shown. It is on by default.
 - Both header lines are off by default because every extra line makes the header taller.
 - **Save changes when leaving a row** saves a row when you leave it (**Up** / **Down** or a click on another row); **Enter** and **Tab** only stage cells. A change that spans several cells, a paste or a fill waits for **Save**. Turn this off to collect edits and press **Ctrl+S** yourself.
 

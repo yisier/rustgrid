@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 const CURRENT_VERSION: u32 = 2;
 const PROFILES_FILE: &str = "connections.json";
-const SETTINGS_VERSION: u32 = 21;
+const SETTINGS_VERSION: u32 = 22;
 const SETTINGS_FILE: &str = "settings.json";
 /// The settings version that introduced 保留对象搜索 as a deliberate choice. Files written before
 /// it kept the old `false` default, so loading turns the switch on once; a file that version or
@@ -365,6 +365,9 @@ struct SettingsFile {
     /// Whether the grid header shows each column's data type between its name and comment.
     #[serde(default)]
     grid_show_types: bool,
+    /// Whether the table designer's field list shows each column's default value (on by default).
+    #[serde(default = "default_true")]
+    designer_show_defaults: bool,
     /// Save a single changed cell as soon as the edit is left (on by default).
     #[serde(default = "default_true")]
     grid_auto_save: bool,
@@ -526,6 +529,8 @@ pub struct AppSettings {
     pub grid_show_comments: bool,
     /// Whether the grid header shows each column's data type between its name and comment.
     pub grid_show_types: bool,
+    /// Whether the table designer's field list shows each column's default value.
+    pub designer_show_defaults: bool,
     /// Whether a single changed cell is saved as soon as the edit is left (arrow keys, Enter,
     /// Tab, a click elsewhere). Off: every change waits for Save, like a multi-cell edit.
     pub grid_auto_save: bool,
@@ -583,6 +588,7 @@ impl Default for AppSettings {
             grid_field_layouts: BTreeMap::new(),
             grid_show_comments: false,
             grid_show_types: false,
+            designer_show_defaults: true,
             grid_auto_save: true,
             sync_hide_same: true,
             shortcuts: BTreeMap::new(),
@@ -1031,6 +1037,7 @@ impl ConfigStore {
             grid_field_layouts: file.grid_field_layouts,
             grid_show_comments: file.grid_show_comments,
             grid_show_types: file.grid_show_types,
+            designer_show_defaults: file.designer_show_defaults,
             grid_auto_save: file.grid_auto_save,
             sync_hide_same: file.sync_hide_same,
             shortcuts: fold_legacy_shortcuts(
@@ -1077,6 +1084,7 @@ impl ConfigStore {
             grid_field_layouts: settings.grid_field_layouts.clone(),
             grid_show_comments: settings.grid_show_comments,
             grid_show_types: settings.grid_show_types,
+            designer_show_defaults: settings.designer_show_defaults,
             grid_auto_save: settings.grid_auto_save,
             sync_hide_same: settings.sync_hide_same,
             shortcuts: settings.shortcuts.clone(),
@@ -1607,6 +1615,18 @@ mod tests {
         let loaded = store.load_settings().expect("load without geometry");
         assert_eq!(loaded.window_geometry, None);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn designer_show_defaults_defaults_on_and_keeps_a_saved_choice() {
+        // 展示默认值 is on by default: older files without the field turn it on.
+        let older: SettingsFile = serde_json::from_str(r#"{ "version": 21 }"#).expect("parse v21");
+        assert!(older.designer_show_defaults);
+
+        let chosen: SettingsFile =
+            serde_json::from_str(r#"{ "version": 22, "designer_show_defaults": false }"#)
+                .expect("parse v22");
+        assert!(!chosen.designer_show_defaults);
     }
 
     fn temp_dir(name: &str) -> PathBuf {

@@ -85,6 +85,7 @@ impl Driver for SqliteDriver {
                 field_columns: vec![
                     DesignerFieldColumn::Length,
                     DesignerFieldColumn::NotNull,
+                    DesignerFieldColumn::Default,
                     DesignerFieldColumn::Generated,
                     DesignerFieldColumn::Key,
                 ],

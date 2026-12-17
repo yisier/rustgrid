@@ -156,6 +156,7 @@ impl Driver for SqlServerDriver {
                     DesignerFieldColumn::Size,
                     DesignerFieldColumn::Scale,
                     DesignerFieldColumn::NotNull,
+                    DesignerFieldColumn::Default,
                     DesignerFieldColumn::Computed,
                     DesignerFieldColumn::Key,
                     DesignerFieldColumn::Comment,

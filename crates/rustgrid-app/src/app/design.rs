@@ -35,6 +35,8 @@ pub(super) const FIELD_TYPE_WIDTH: f32 = 178.0;
 pub(super) const FIELD_LENGTH_WIDTH: f32 = 90.0;
 pub(super) const FIELD_DECIMALS_WIDTH: f32 = 90.0;
 pub(super) const FIELD_NOTNULL_WIDTH: f32 = 70.0;
+/// The 默认 cell's width: wide enough for the common `CURRENT_TIMESTAMP` / `now()` expressions.
+pub(super) const FIELD_DEFAULT_WIDTH: f32 = 160.0;
 pub(super) const FIELD_VIRTUAL_WIDTH: f32 = 65.0;
 pub(super) const FIELD_KEY_WIDTH: f32 = 100.0;
 pub(super) const FIELD_COMMENT_WIDTH: f32 = 200.0;
@@ -105,6 +107,7 @@ pub(super) enum FieldColumn {
     Name,
     Length,
     Decimals,
+    Default,
     Comment,
 }
 
@@ -337,6 +340,7 @@ pub(super) fn field_column_width(kind: DesignerFieldColumn) -> f32 {
         DesignerFieldColumn::Length | DesignerFieldColumn::Size => FIELD_LENGTH_WIDTH,
         DesignerFieldColumn::Decimals | DesignerFieldColumn::Scale => FIELD_DECIMALS_WIDTH,
         DesignerFieldColumn::NotNull => FIELD_NOTNULL_WIDTH,
+        DesignerFieldColumn::Default => FIELD_DEFAULT_WIDTH,
         DesignerFieldColumn::Generated | DesignerFieldColumn::Computed => FIELD_VIRTUAL_WIDTH,
         DesignerFieldColumn::Key => FIELD_KEY_WIDTH,
         DesignerFieldColumn::Comment => FIELD_COMMENT_WIDTH,
@@ -354,6 +358,7 @@ pub(super) fn field_column_id(kind: DesignerFieldColumn) -> &'static str {
         DesignerFieldColumn::Generated | DesignerFieldColumn::Computed => "computed",
         DesignerFieldColumn::Key => "key",
         DesignerFieldColumn::Comment => "comment",
+        DesignerFieldColumn::Default => "default",
         DesignerFieldColumn::Collation => "collation",
         DesignerFieldColumn::Sparse => "sparse",
     }
@@ -365,9 +370,33 @@ pub(super) fn field_column_text(kind: DesignerFieldColumn) -> Option<FieldColumn
     match kind {
         DesignerFieldColumn::Length | DesignerFieldColumn::Size => Some(FieldColumn::Length),
         DesignerFieldColumn::Decimals | DesignerFieldColumn::Scale => Some(FieldColumn::Decimals),
+        DesignerFieldColumn::Default => Some(FieldColumn::Default),
         DesignerFieldColumn::Comment => Some(FieldColumn::Comment),
         _ => None,
     }
+}
+
+/// The field-list columns the designer draws: the engine's own list minus the optional 默认 cell
+/// while Options → 表格 turns 展示默认值 off.
+pub(super) fn visible_field_columns(
+    columns: &[DesignerFieldColumn],
+    show_defaults: bool,
+) -> Vec<DesignerFieldColumn> {
+    columns
+        .iter()
+        .copied()
+        .filter(|kind| show_defaults || *kind != DesignerFieldColumn::Default)
+        .collect()
+}
+
+/// Whether the detail panel draws its 默认 row: only while the field grid does not already show
+/// the 默认 column (Options → 表格's 展示默认值 off). The grid cell owns the default editor and its
+/// suggestions chevron, so drawing a second 默认 control beside it would just duplicate it.
+pub(super) fn detail_shows_default_control(
+    columns: &[DesignerFieldColumn],
+    show_defaults: bool,
+) -> bool {
+    !visible_field_columns(columns, show_defaults).contains(&DesignerFieldColumn::Default)
 }
 
 /// The text one editable [`FieldColumn`] cell shows for a column definition.
@@ -382,6 +411,7 @@ pub(super) fn field_column_value(column: &ColumnDef, text: FieldColumn) -> Strin
         }
         FieldColumn::Length => column.length.clone(),
         FieldColumn::Decimals => column.decimals.clone(),
+        FieldColumn::Default => column.default.clone(),
         FieldColumn::Comment => column.comment.clone(),
     }
 }
@@ -859,6 +889,9 @@ pub(super) struct TableDesignView {
     /// columns and table options it shows. Read from the connection's driver descriptor, so no
     /// view code matches on an engine id.
     pub(super) designer: TableDesignerSpec,
+    /// Whether the field list draws the engine's 默认 cell. Synced from Options → 表格's 展示默认值
+    /// on every render, so turning the switch off hides the column in every open designer.
+    pub(super) show_defaults: bool,
 
     pub(super) schema: TableSchema,
     pub(super) original: Option<TableSchema>,
@@ -1260,6 +1293,7 @@ impl TableDesignView {
             is_view,
             is_new,
             designer,
+            show_defaults: true,
             schema: TableSchema::default(),
             original: None,
             tab: DesignerTab::Fields,
@@ -1686,15 +1720,41 @@ impl TableDesignView {
 
     /// Take one of the engine's common default expressions from the 默认 suggestions.
     pub(super) fn select_default_suggestion(&mut self, value: &str, cx: &mut Context<'_, Self>) {
-        if let Some(index) = self.selected_field
-            && let Some(column) = self.schema.columns.get_mut(index)
-        {
+        let Some(index) = self.selected_field else {
+            self.default_menu_open = false;
+            cx.notify();
+            return;
+        };
+        let editing_default = self
+            .edit
+            .as_ref()
+            .is_some_and(|edit| edit.row == index && edit.column == FieldColumn::Default);
+        if editing_default {
+            // A suggestion picked from the grid cell's chevron is the same edit as typing its text:
+            // one undo step, written to every selected cell of the column, and the open editor
+            // shows the chosen value.
+            self.set_field_edit_value(value, cx);
+            if let Some(edit) = self.edit.as_ref() {
+                let input = edit.input.clone();
+                input.update(cx, |input, cx| input.set_text(value.to_string(), cx));
+            }
+        } else if let Some(column) = self.schema.columns.get_mut(index) {
             column.default = value.to_string();
         }
         self.default_input
             .update(cx, |input, cx| input.set_text(value.to_string(), cx));
         self.default_menu_open = false;
         self.dirty = true;
+        cx.notify();
+    }
+
+    /// Toggle the 默认 suggestions popup for the 默认 cell of `row` (the chevron the field grid draws
+    /// while the detail panel's own 默认 row is hidden).
+    pub(super) fn toggle_default_suggestions(&mut self, row: usize, cx: &mut Context<'_, Self>) {
+        let same_row = self.selected_field == Some(row);
+        let was_open = same_row && self.default_menu_open;
+        self.select_field_cell(row, FieldCell::Text(FieldColumn::Default), cx);
+        self.default_menu_open = !was_open;
         cx.notify();
     }
 
@@ -2000,6 +2060,7 @@ impl TableDesignView {
                 FieldColumn::Name => column_def.name = text.to_string(),
                 FieldColumn::Length => column_def.length = text.to_string(),
                 FieldColumn::Decimals => column_def.decimals = text.to_string(),
+                FieldColumn::Default => column_def.default = text.to_string(),
                 FieldColumn::Comment => column_def.comment = text.to_string(),
             }
             self.dirty = true;
@@ -2025,7 +2086,26 @@ impl TableDesignView {
             self.enum_values_input
                 .update(cx, |input, cx| input.set_text(text.to_string(), cx));
         }
+        if column == FieldColumn::Default && Some(row) == self.selected_field {
+            self.default_input
+                .update(cx, |input, cx| input.set_text(text.to_string(), cx));
+        }
         cx.notify();
+    }
+
+    /// Keep the detail panel's 默认 field in step when the fields grid stages a default value.
+    fn sync_default_input(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(row) = self.selected_field else {
+            return;
+        };
+        let value = self
+            .schema
+            .columns
+            .get(row)
+            .map(|column| column.default.clone())
+            .unwrap_or_default();
+        self.default_input
+            .update(cx, |input, cx| input.set_text(value, cx));
     }
 
     /// Apply one edit's text to every cell it covers — the active cell plus the selected cells of
@@ -2050,15 +2130,60 @@ impl TableDesignView {
                 edit.undo_saved = true;
             }
         }
+        let edits_default = cells.iter().any(|(row, column)| {
+            *column == FieldColumn::Default && Some(*row) == self.selected_field
+        });
         for (row, column) in cells {
             self.write_field_value(row, column, text);
+        }
+        if edits_default {
+            self.sync_default_input(cx);
         }
         cx.notify();
     }
 
-    /// The fields grid's column count: 列名, 类型 and the engine's own field columns.
+    /// The engine's field-list columns the grid currently draws: the 默认 cell is left out while
+    /// Options → 表格 turns 展示默认值 off.
+    pub(super) fn shown_field_columns(&self) -> Vec<DesignerFieldColumn> {
+        visible_field_columns(&self.designer.field_columns, self.show_defaults)
+    }
+
+    /// Apply the 展示默认值 switch to this open designer. Hiding the 默认 cell shifts every column
+    /// after it and may leave the selection or an open editor on a cell that is no longer drawn, so
+    /// the active row keeps one selected cell on the same still-visible cell instead.
+    pub(super) fn sync_show_defaults(&mut self, show: bool) {
+        if self.show_defaults == show {
+            return;
+        }
+        self.show_defaults = show;
+        self.default_menu_open = false;
+        if self
+            .edit
+            .as_ref()
+            .is_some_and(|edit| edit.column == FieldColumn::Default)
+        {
+            self.edit = None;
+            self.edit_blur = None;
+        }
+        let Some((row, cell)) = self
+            .selected_cell
+            .or_else(|| self.selected_field.map(|row| (row, FieldCell::Name)))
+        else {
+            return;
+        };
+        let cell = match cell {
+            FieldCell::Text(FieldColumn::Default) if !show => FieldCell::Name,
+            other => other,
+        };
+        let column = self.field_cell_column(cell);
+        self.selected_field = Some(row);
+        self.selected_cell = Some((row, cell));
+        self.field_selection = Some(CellSelection::new(row, column));
+    }
+
+    /// The fields grid's column count: 列名, 类型 and the engine's own shown field columns.
     pub(super) fn field_column_count(&self) -> usize {
-        2 + self.designer.field_columns.len()
+        2 + self.shown_field_columns().len()
     }
 
     /// The display column of an editable field cell.
@@ -2068,16 +2193,14 @@ impl TableDesignView {
             FieldCell::Type => 1,
             FieldCell::Text(column) => {
                 2 + self
-                    .designer
-                    .field_columns
+                    .shown_field_columns()
                     .iter()
                     .position(|kind| field_column_text(*kind) == Some(column))
                     .unwrap_or(0)
             }
             FieldCell::Flag(kind) => {
                 2 + self
-                    .designer
-                    .field_columns
+                    .shown_field_columns()
                     .iter()
                     .position(|candidate| *candidate == kind)
                     .unwrap_or(0)
@@ -2090,7 +2213,7 @@ impl TableDesignView {
         match column {
             0 => Some(FieldCell::Name),
             1 => Some(FieldCell::Type),
-            _ => self.designer.field_columns.get(column - 2).map(|kind| {
+            _ => self.shown_field_columns().get(column - 2).map(|kind| {
                 field_column_text(*kind)
                     .map(FieldCell::Text)
                     .unwrap_or(FieldCell::Flag(*kind))
@@ -2330,9 +2453,9 @@ impl TableDesignView {
     /// for a checked toggle (a generated column copies its expression instead).
     fn field_cell_copy_text(&self, column: &ColumnDef, display_column: usize) -> String {
         let Some(kind) = self
-            .designer
-            .field_columns
+            .shown_field_columns()
             .get(display_column.wrapping_sub(2))
+            .copied()
         else {
             return match display_column {
                 0 => column.name.clone(),
@@ -2340,7 +2463,7 @@ impl TableDesignView {
                 _ => String::new(),
             };
         };
-        if let Some(text_column) = field_column_text(*kind) {
+        if let Some(text_column) = field_column_text(kind) {
             return field_column_value(column, text_column);
         }
         match kind {
@@ -2350,7 +2473,7 @@ impl TableDesignView {
             }
             DesignerFieldColumn::Sparse => (if column.sparse { 1 } else { 0 }).to_string(),
             DesignerFieldColumn::Key => (if column.primary_key { 1 } else { 0 }).to_string(),
-            _ => field_column_display(*kind, column),
+            _ => field_column_display(kind, column),
         }
     }
 
@@ -3541,11 +3664,11 @@ impl TableDesignView {
     /// engine's own text cells (长度/小数位/备注 for MySQL, 大小/比例/排序规则 for SQL Server).
     pub(super) fn field_cell_chain(&self) -> Vec<FieldCell> {
         let mut chain = vec![FieldCell::Name, FieldCell::Type];
-        for kind in &self.designer.field_columns {
+        for kind in self.shown_field_columns() {
             // Two engines' columns can name the same cell (`size`/`length`), so the chain keeps one.
-            let cell = field_column_text(*kind)
+            let cell = field_column_text(kind)
                 .map(FieldCell::Text)
-                .unwrap_or(FieldCell::Flag(*kind));
+                .unwrap_or(FieldCell::Flag(kind));
             if !chain.contains(&cell) {
                 chain.push(cell);
             }
@@ -6716,6 +6839,50 @@ mod tests {
         let mut moved = original.clone();
         moved.columns.swap(0, 1);
         assert!(changed_field_rows(&original, &moved).is_empty());
+    }
+
+    #[test]
+    fn the_default_cell_edits_the_columns_default_value() {
+        let column = ColumnDef {
+            name: "created_at".to_string(),
+            data_type: "timestamp".to_string(),
+            default: "CURRENT_TIMESTAMP".to_string(),
+            ..ColumnDef::default()
+        };
+        // The 默认 cell is an ordinary editable text cell in the field grid.
+        assert_eq!(
+            field_column_text(DesignerFieldColumn::Default),
+            Some(FieldColumn::Default)
+        );
+        assert_eq!(
+            field_column_value(&column, FieldColumn::Default),
+            "CURRENT_TIMESTAMP"
+        );
+        assert_eq!(field_column_id(DesignerFieldColumn::Default), "default");
+        assert_eq!(
+            field_column_width(DesignerFieldColumn::Default),
+            FIELD_DEFAULT_WIDTH
+        );
+        // The default engine shape lists it (others declare it beside their own cells).
+        assert!(
+            TableDesignerSpec::default()
+                .field_columns
+                .contains(&DesignerFieldColumn::Default)
+        );
+        // Options → 表格's 展示默认值 hides just the 默认 cell; the detail panel's duplicate 默认
+        // control is only shown while that column is hidden.
+        let columns = vec![
+            DesignerFieldColumn::Length,
+            DesignerFieldColumn::Default,
+            DesignerFieldColumn::NotNull,
+        ];
+        assert_eq!(visible_field_columns(&columns, true), columns);
+        assert_eq!(
+            visible_field_columns(&columns, false),
+            vec![DesignerFieldColumn::Length, DesignerFieldColumn::NotNull]
+        );
+        assert!(!detail_shows_default_control(&columns, true));
+        assert!(detail_shows_default_control(&columns, false));
     }
 
     #[test]

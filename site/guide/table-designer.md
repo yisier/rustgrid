@@ -7,8 +7,9 @@ The designer edits a table's structure and shows the exact SQL before anything r
 ## The layout
 
 - The top tabs are the parts of the table: **Fields**, **Indexes**, **Foreign Keys**, **Checks**, **Triggers**, **Partition**, **Options**, **Comment** and **SQL Preview**. An engine only shows the tabs it can honour.
-- The field grid is the main editor: name, type, length, decimals, `NOT NULL`, virtual, primary key and comment.
-- The detail panel under the grid edits the selected field's default, auto-increment, unsigned and zero-fill flags. MySQL/MariaDB add the enum member editor and collation.
+- The field grid is the main editor: name, type, length, decimals, `NOT NULL`, default, virtual, primary key and comment.
+- The detail panel under the grid edits the selected field's auto-increment, unsigned and zero-fill flags. MySQL/MariaDB add the enum member editor and collation. While the Default column is hidden it also edits the default.
+- The **Default** column edits the field's default value in place, with a chevron for the engine's common defaults; turn off **Show field defaults** on Options → Grid to hide that column (the detail panel's Default row then comes back).
 - The toolbar offers **Save**, **Undo**, **Add**, **Insert**, **Delete**, **Copy**, **Primary Key**, **Move Up** and **Move Down**. A new field is appended below the selection.
 
 ## Fields
