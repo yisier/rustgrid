@@ -196,9 +196,25 @@ not a later refactor.
   `DROP … EXCEPTION` block), MySQL's `SHOW TABLE STATUS` overview, per-engine
   identity/generated/comment flags (MySQL, SQL Server, PostgreSQL, Oracle, SQLite), the view
   designer for MySQL plus the other engines' `CREATE VIEW`, and the Import Wizard's
-  `CREATE TABLE` (`table_schema_sql`). The table designer stays unavailable
-  (`supports_table_designer` is `false`): a generic driver cannot reproduce a table's indexes and
-  engine options well enough to edit it. MySQL/MariaDB connections get a `CHARSET` when the
+  `CREATE TABLE` (`table_schema_sql`). The table designer stays unavailable for ODBC engines other
+  than Dameng (`supports_table_designer` is false): a generic driver cannot reproduce a table's
+  indexes and engine options well enough to edit it. Dameng (DM8) is recognized from the DBMS name
+  (`达梦数据库管理系统`) or driver name (`DM8 ODBC DRIVER`) and treated schema-first like Oracle:
+  its `SYS.SYSOBJECTS` `SCH` schemas are the tree's databases (no catalog qualifier, since DM's
+  `SQLTables`/`SQLColumns` reject one with `HYC00`), `ALTER SESSION SET CURRENT_SCHEMA` switches
+  schemas, views read `DBMS_METADATA.GET_DDL`, column comments come from `ALL_COL_COMMENTS`,
+  identity/virtual flags from `SYS.SYSCOLUMNS.INFO2`/`ALL_TAB_COLS.VIRTUAL_COLUMN`, and internal
+  `##` tables are hidden. The form's port is written as `TCP_PORT=` for DM because its driver
+  ignores `Port=`. DM's ODBC driver needs `DM_HOME` set to resolve its OpenSSL DLLs; without it
+  login fails with `-70089 加密模块加载失败`. `schema.rs` gives Dameng the full table designer
+  (`table_schema` reads `ALL_TAB_COLS`/`ALL_CONSTRAINTS`/`ALL_INDEXES`/`ALL_TRIGGERS` + identity
+  `IDENT_SEED`/`IDENT_INCR`; `table_schema_statements` builds DM's `CREATE/ALTER TABLE`, index,
+  constraint, comment and trigger SQL; `table_designer_spec` is the DM tabs/options/type list).
+  DM's ODBC driver rejects a multi-statement `SQLExecDirect`, so `save_table_schema` sends each
+  statement separately and triggers as one statement each; base-column changes drop and re-add the
+  virtual columns that would otherwise block them, identity can only be set on a new table/new
+  column (`change_existing: false`), and table/view DDL uses `DBMS_METADATA.GET_DDL('TABLE'|'VIEW')`.
+  MySQL/MariaDB connections get a `CHARSET` when the
   connection string does not set one: `utf8mb4` for a Unicode driver, and the system ANSI code
   page's MySQL name (`gbk` on Chinese Windows, …) for an ANSI driver, whose bytes the driver
   manager converts with that code page. Older Connector/ODBC releases otherwise default to
@@ -341,6 +357,10 @@ not a later refactor.
   `Driver={ODBC Driver 17 for SQL Server};Server=localhost,1433;UID=sa;PWD=...;TrustServerCertificate=yes;`),
   then `cargo test -p rustgrid-odbc -- --ignored`. It exercises driver enumeration, catalog listing,
   query, paging, insert/update/delete and table management against the real driver manager.
+  For Dameng, `crates/rustgrid-odbc/tests/live_dameng.rs` (browse/query/edit) and
+  `live_dameng_designer.rs` (table/view designer load, save, create, triggers, foreign keys) run
+  with `DM_HOME` and `RUSTGRID_DAMENG_PASSWORD` set (user `SYSDBA`, schema `SYSDBA` by default):
+  `cargo test -p rustgrid-odbc -- --ignored --nocapture`.
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo fmt --all`
 - No `DATABASE_URL` or sqlx offline cache: queries use the **runtime** API (`sqlx::query`,
@@ -429,9 +449,11 @@ touching UI code.
   (`app/form.rs`, so open grids and query results survive), and `db_create`/`db_drop` keep a
   non-empty list in sync. The picker builds at most `FORM_DB_RENDER_LIMIT` rows per frame and says
   so; the search box reaches the rest (全选 / 清空 still act on every filtered row).
-- **Per-engine table design.** `DriverDescriptor::table_designer` (`TableDesignerSpec`) is the whole
-  designer spec, read from the driver through the registry (`AppView::table_designer`) — never by
-  matching on an engine id. `tabs` lists the sub-tabs (`DesignerTab`) in order, `column_options` the
+- **Per-engine table design.** The table designer's `TableDesignerSpec` is the whole
+  designer spec, read from the driver through the registry (`AppView::table_designer` calls
+  `Driver::table_designer_for(&profile)`, defaulting to `DriverDescriptor::table_designer`; the
+  generic ODBC driver overrides it to pick the Dameng spec) — never by matching on an engine id.
+  `tabs` lists the sub-tabs (`DesignerTab`) in order, `column_options` the
   per-column controls of the detail panel under the field list (`DesignerColumnOption` — `Default`,
   `EnumValues` (MySQL/MariaDB's ENUM/SET member list editor), `Collation`, `IdentityGeneration`
   (a drop-down) and `IdentityStart`/`IdentityIncrement` (text) are editors, the rest are check

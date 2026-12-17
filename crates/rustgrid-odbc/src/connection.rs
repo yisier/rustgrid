@@ -102,8 +102,16 @@ impl OdbcConnection {
     /// Run one statement, returning `(columns, rows, rows_affected)`. `columns` is non-empty only
     /// when the statement produced a result set.
     #[allow(clippy::type_complexity)]
-    fn run(&self, sql: &str) -> Result<(Vec<ColumnInfo>, Vec<Vec<CellValue>>, Option<u64>)> {
+    pub(crate) fn run(
+        &self,
+        sql: &str,
+    ) -> Result<(Vec<ColumnInfo>, Vec<Vec<CellValue>>, Option<u64>)> {
         self.with_handle(|api, dbc| run_text(api, dbc, sql))
+    }
+
+    /// Whether this connection reached Dameng (DM8), the one ODBC engine with a table designer.
+    pub(crate) fn is_dameng(&self) -> bool {
+        self.engine.eq_ignore_ascii_case("dameng")
     }
 
     /// Run one prepared statement with `?` placeholders bound as text.
@@ -159,7 +167,7 @@ impl OdbcConnection {
     fn prefixes_catalog(&self) -> bool {
         !matches!(
             self.engine.to_ascii_lowercase().as_str(),
-            "postgresql" | "postgres" | "oracle" | "sqlite"
+            "postgresql" | "postgres" | "oracle" | "dameng" | "sqlite"
         )
     }
 
@@ -196,7 +204,14 @@ impl OdbcConnection {
             Some(format!("DROP {verb} {qualified}"))
         } else if matches!(
             lower.as_str(),
-            "mysql" | "mariadb" | "postgresql" | "postgres" | "sqlserver" | "sqlite" | "clickhouse"
+            "mysql"
+                | "mariadb"
+                | "postgresql"
+                | "postgres"
+                | "sqlserver"
+                | "sqlite"
+                | "clickhouse"
+                | "dameng"
         ) {
             Some(format!("DROP {verb} IF EXISTS {qualified}"))
         } else {
@@ -229,7 +244,7 @@ impl OdbcConnection {
             "mysql" | "mariadb" | "sqlserver" => {
                 format!("USE {}", self.quote(database))
             }
-            "oracle" => format!(
+            "oracle" | "dameng" => format!(
                 "ALTER SESSION SET CURRENT_SCHEMA = {}",
                 self.quote(database)
             ),
@@ -385,7 +400,9 @@ impl OdbcConnection {
                         )
                     }))
             }
-            "oracle" if is_view => {
+            "oracle" | "dameng" if is_view => {
+                // Dameng is Oracle-compatible here: `DBMS_METADATA.GET_DDL` returns the view's
+                // `CREATE OR REPLACE VIEW` statement.
                 let (_, schema, bare) = catalog_parts(&self.engine, database, table);
                 let name_literal = quote_string(&bare, "oracle");
                 let sql = if schema.is_empty() {
@@ -393,6 +410,28 @@ impl OdbcConnection {
                 } else {
                     format!(
                         "SELECT DBMS_METADATA.GET_DDL('VIEW', {name_literal}, {}) FROM DUAL",
+                        quote_string(&schema, "oracle")
+                    )
+                };
+                let Ok((_columns, rows, _)) = self.run(&sql) else {
+                    return Ok(None);
+                };
+                Ok(rows
+                    .first()
+                    .and_then(|row| row.first())
+                    .map(CellValue::as_display)
+                    .filter(|ddl| !ddl.trim().is_empty()))
+            }
+            "dameng" if !is_view => {
+                // DM's own `CREATE TABLE` keeps identity/virtual columns and storage options; fall
+                // back to the SQLColumns builder when `DBMS_METADATA` refuses the object.
+                let (_, schema, bare) = catalog_parts(&self.engine, database, table);
+                let name_literal = quote_string(&bare, "oracle");
+                let sql = if schema.is_empty() {
+                    format!("SELECT DBMS_METADATA.GET_DDL('TABLE', {name_literal}) FROM DUAL")
+                } else {
+                    format!(
+                        "SELECT DBMS_METADATA.GET_DDL('TABLE', {name_literal}, {}) FROM DUAL",
                         quote_string(&schema, "oracle")
                     )
                 };
@@ -549,6 +588,7 @@ impl OdbcConnection {
             "sqlserver" => self.sqlserver_column_flags(database, table),
             "postgresql" | "postgres" => self.postgresql_column_flags(database, table),
             "oracle" => self.oracle_column_flags(database, table),
+            "dameng" => self.dameng_column_flags(database, table),
             "sqlite" => self.sqlite_column_flags(database, table),
             _ => Ok(Vec::new()),
         }
@@ -715,6 +755,44 @@ impl OdbcConnection {
         ))
     }
 
+    /// Dameng (DM8) column comments and identity/virtual flags. `ALL_TAB_COLUMNS` there has no
+    /// identity/virtual columns (unlike Oracle's), so the generated flag comes from
+    /// `ALL_TAB_COLS.VIRTUAL_COLUMN` and the identity flag from `SYS.SYSCOLUMNS.INFO2`.
+    fn dameng_column_flags(
+        &self,
+        database: &str,
+        table: &str,
+    ) -> Result<Vec<(String, String, bool, bool)>> {
+        let (_, schema, bare) = catalog_parts(&self.engine, database, table);
+        let schema_literal = quote_string(&schema, "dameng");
+        let table_literal = quote_string(&bare, "dameng");
+        let (columns, rows, _) = self.run(&format!(
+            "SELECT c.COLUMN_NAME, NVL(m.COMMENTS, '') AS COLUMN_COMMENT, \
+                    NVL(s.INFO2, 0) AS IS_AUTO, \
+                    CASE WHEN c.VIRTUAL_COLUMN = 'YES' THEN 1 ELSE 0 END AS IS_GENERATED \
+             FROM ALL_TAB_COLS c \
+             LEFT JOIN ALL_COL_COMMENTS m \
+               ON m.OWNER = c.OWNER AND m.TABLE_NAME = c.TABLE_NAME \
+              AND m.COLUMN_NAME = c.COLUMN_NAME \
+             LEFT JOIN SYS.SYSCOLUMNS s \
+               ON s.ID = (SELECT o.ID FROM SYS.SYSOBJECTS o \
+                          JOIN SYS.SYSOBJECTS sc ON sc.ID = o.SCHID \
+                          WHERE o.NAME = c.TABLE_NAME AND o.TYPE$ = 'SCHOBJ' \
+                            AND o.SUBTYPE$ = 'UTAB' AND sc.NAME = c.OWNER) \
+              AND s.NAME = c.COLUMN_NAME \
+             WHERE c.OWNER = {schema_literal} AND c.TABLE_NAME = {table_literal} \
+             ORDER BY c.COLUMN_ID"
+        ))?;
+        Ok(flags_from_catalog(
+            &columns,
+            rows,
+            "COLUMN_NAME",
+            "COLUMN_COMMENT",
+            "IS_AUTO",
+            "IS_GENERATED",
+        ))
+    }
+
     /// SQLite: a lone `INTEGER PRIMARY KEY` is a rowid alias and is filled in by the engine.
     /// (`PRAGMA table_info` does not report generated columns on older SQLite versions.)
     fn sqlite_column_flags(
@@ -808,9 +886,12 @@ impl OdbcConnection {
 
     /// The `DROP VIEW` that precedes a save, or `None` when the engine replaces the view itself.
     fn view_drop_sql(&self, database: &str, original: &str) -> Option<String> {
-        if self.engine.eq_ignore_ascii_case("oracle") {
-            // Oracle's `DBMS_METADATA` definition is `CREATE OR REPLACE`; dropping would
-            // invalidate dependent views for no reason.
+        if matches!(
+            self.engine.to_ascii_lowercase().as_str(),
+            "oracle" | "dameng"
+        ) {
+            // Oracle's `DBMS_METADATA` definition (and DM's Oracle-compatible one) is
+            // `CREATE OR REPLACE`; dropping would invalidate dependent views for no reason.
             return None;
         }
         let qualified = self.qualify(database, original);
@@ -864,6 +945,17 @@ impl Connection for OdbcConnection {
                 Ok(names) if !names.is_empty() => names,
                 _ => self.table_schemas()?,
             },
+            // Dameng (DM8) is schema-first like Oracle: one catalog per instance and the tree's
+            // "databases" are its schemas (SYSDBA, ...). `SQLTables` reports no `TABLE_CAT` and
+            // `SQLGetInfo(SQL_DATABASE_NAME)` is empty, so the catalog list has to come from the
+            // server. `SYS.SYSOBJECTS` also lists schemas created without a user account (which
+            // `ALL_USERS` omits).
+            "dameng" => match self
+                .first_column("SELECT name FROM SYS.SYSOBJECTS WHERE type$ = 'SCH' ORDER BY name")
+            {
+                Ok(names) if !names.is_empty() => names,
+                _ => self.table_schemas()?,
+            },
             _ => self.table_catalogs()?,
         };
         let names = if names.is_empty() {
@@ -878,7 +970,10 @@ impl Connection for OdbcConnection {
     }
 
     async fn list_tables(&self, database: &str) -> Result<Vec<TableInfo>> {
-        let (catalog, schema) = if self.engine.eq_ignore_ascii_case("oracle") {
+        let (catalog, schema) = if matches!(
+            self.engine.to_ascii_lowercase().as_str(),
+            "oracle" | "dameng"
+        ) {
             (String::new(), database.to_string())
         } else if self.prefixes_catalog() {
             (database.to_string(), String::new())
@@ -902,6 +997,11 @@ impl Connection for OdbcConnection {
             else {
                 continue;
             };
+            // Dameng's internal tables (`##HISTOGRAMS_TABLE`, ...) are reported as ordinary
+            // `TABLE` rows in a user schema; they are not user objects.
+            if self.engine.eq_ignore_ascii_case("dameng") && name.starts_with("##") {
+                continue;
+            }
             let table_type = type_index
                 .and_then(|index| row.get(index))
                 .and_then(cell_text);
@@ -1466,6 +1566,9 @@ impl Connection for OdbcConnection {
     }
 
     fn column_types(&self) -> Vec<&'static str> {
+        if self.is_dameng() {
+            return crate::schema::DAMENG_COLUMN_TYPES.to_vec();
+        }
         vec![
             "integer",
             "bigint",
@@ -1653,8 +1756,11 @@ impl Connection for OdbcConnection {
         Vec::new()
     }
 
-    async fn table_schema(&self, _database: &str, _table: &str) -> Result<TableSchema> {
-        Err(not_supported("the table designer"))
+    async fn table_schema(&self, database: &str, table: &str) -> Result<TableSchema> {
+        if !self.is_dameng() {
+            return Err(not_supported("the table designer"));
+        }
+        crate::schema::table_schema(self, database, table)
     }
 
     fn table_schema_sql(
@@ -1664,12 +1770,101 @@ impl Connection for OdbcConnection {
         original: Option<&TableSchema>,
         modified: &TableSchema,
     ) -> String {
-        // The designer is not offered for ODBC, but the Import Wizard creates tables through this
-        // path, so a new table still gets a real `CREATE TABLE`.
+        if self.is_dameng() {
+            return crate::schema::table_schema_statements(database, table, original, modified)
+                .join(";\n");
+        }
+        // The designer is not offered for the other ODBC engines, but the Import Wizard creates
+        // tables through this path, so a new table still gets a real `CREATE TABLE`.
         if original.is_some() {
             return String::new();
         }
         self.create_table_sql(database, table, modified)
+    }
+
+    fn table_schema_trigger_sql(
+        &self,
+        database: &str,
+        table: &str,
+        original: Option<&TableSchema>,
+        modified: &TableSchema,
+    ) -> Vec<String> {
+        if !self.is_dameng() {
+            return Vec::new();
+        }
+        crate::schema::trigger_statements(database, table, original, modified)
+    }
+
+    fn table_schema_script(
+        &self,
+        database: &str,
+        table: &str,
+        original: Option<&TableSchema>,
+        modified: &TableSchema,
+    ) -> String {
+        if self.is_dameng() {
+            let mut script =
+                crate::schema::table_schema_statements(database, table, original, modified)
+                    .join(";\n");
+            for trigger in crate::schema::trigger_statements(database, table, original, modified) {
+                let statement = trigger.trim();
+                if statement.is_empty() {
+                    continue;
+                }
+                if !script.trim().is_empty() && !script.trim_end().ends_with(';') {
+                    script.push(';');
+                }
+                if !script.is_empty() {
+                    script.push('\n');
+                }
+                script.push_str(statement);
+                if !statement.ends_with(';') {
+                    script.push(';');
+                }
+            }
+            return script;
+        }
+        let mut sql = self.table_schema_sql(database, table, original, modified);
+        let triggers = self.table_schema_trigger_sql(database, table, original, modified);
+        if !triggers.is_empty() {
+            if !sql.trim().is_empty() {
+                sql.push_str(";\n");
+            }
+            sql.push_str(&triggers.join(";\n"));
+        }
+        sql
+    }
+
+    /// Apply a designer change. DM's ODBC driver rejects a semicolon-separated multi-statement
+    /// `SQLExecDirect`, so each generated statement runs as its own call; trigger definitions
+    /// (whose PL/SQL bodies contain semicolons) are then replayed one each.
+    async fn save_table_schema(
+        &self,
+        database: &str,
+        table: &str,
+        original: Option<&TableSchema>,
+        modified: &TableSchema,
+    ) -> Result<()> {
+        if self.is_dameng() {
+            for statement in
+                crate::schema::table_schema_statements(database, table, original, modified)
+            {
+                self.execute_query(Some(database), &statement).await?;
+            }
+            for statement in crate::schema::trigger_statements(database, table, original, modified)
+            {
+                self.execute_query(Some(database), &statement).await?;
+            }
+            return Ok(());
+        }
+        let sql = self.table_schema_sql(database, table, original, modified);
+        if !sql.trim().is_empty() {
+            self.execute_query(Some(database), &sql).await?;
+        }
+        for statement in self.table_schema_trigger_sql(database, table, original, modified) {
+            self.execute_query(Some(database), &statement).await?;
+        }
+        Ok(())
     }
 
     async fn view_details(&self, database: &str, name: &str) -> Result<ViewDetails> {
@@ -1909,6 +2104,15 @@ pub(crate) fn detect_engine(dbms_name: &str) -> String {
         "mariadb"
     } else if name.contains("mysql") {
         "mysql"
+    // Dameng's ODBC driver reports `达梦数据库管理系统` as the DBMS name and names itself
+    // `DM8 ODBC DRIVER`; accept the English spellings too.
+    } else if name.contains("达梦")
+        || name.contains("dameng")
+        || name.contains("dm dbms")
+        || name.contains("dm8")
+        || name.contains("dm database")
+    {
+        "dameng"
     } else if name.contains("postgres") {
         "postgresql"
     } else if name.contains("oracle") {
@@ -1928,7 +2132,8 @@ pub(crate) fn dialect_for_engine(engine: &str) -> DriverDialect {
         "sqlserver" => DriverDialect::SqlServer,
         "sqlite" => DriverDialect::Sqlite,
         "postgresql" | "postgres" => DriverDialect::Postgres,
-        "oracle" => DriverDialect::Oracle,
+        // Dameng speaks Oracle-compatible SQL, including `OFFSET … FETCH NEXT`.
+        "oracle" | "dameng" => DriverDialect::Oracle,
         _ => DriverDialect::Generic,
     }
 }
@@ -1964,10 +2169,10 @@ fn quote_style(handle: Hdbc, engine: &str) -> ((char, char), char, u16) {
 }
 
 /// `(catalog, schema, bare_table)` for the driver's metadata functions.
-fn catalog_parts(engine: &str, database: &str, table: &str) -> (String, String, String) {
+pub(crate) fn catalog_parts(engine: &str, database: &str, table: &str) -> (String, String, String) {
     let prefix_catalog = !matches!(
         engine.to_ascii_lowercase().as_str(),
-        "postgresql" | "postgres" | "oracle" | "sqlite"
+        "postgresql" | "postgres" | "oracle" | "dameng" | "sqlite"
     );
     let (schema, bare) = match table.rsplit_once('.') {
         Some((schema, bare)) => (schema.to_string(), bare.to_string()),
@@ -1975,6 +2180,17 @@ fn catalog_parts(engine: &str, database: &str, table: &str) -> (String, String, 
     };
     if engine.eq_ignore_ascii_case("oracle") {
         return (String::new(), database.to_string(), bare);
+    }
+    // Dameng's `SQLTables`/`SQLColumns` reject a non-empty catalog (`HYC00`) and filter by
+    // schema, like Oracle. The tree's "database" is the schema; a schema-qualified table name
+    // fills in the schema when no separate database was passed.
+    if engine.eq_ignore_ascii_case("dameng") {
+        let schema = if database.is_empty() {
+            schema
+        } else {
+            database.to_string()
+        };
+        return (String::new(), schema, bare);
     }
     if prefix_catalog {
         (database.to_string(), schema, bare)
@@ -2292,6 +2508,35 @@ mod tests {
         assert_eq!(
             catalog_parts("oracle", "SCOTT", "EMP"),
             (String::new(), "SCOTT".to_string(), "EMP".to_string())
+        );
+        // Dameng's metadata functions reject a catalog and filter by schema, like Oracle.
+        assert_eq!(
+            catalog_parts("dameng", "SYSDBA", "SYSDBA.RG_TEST"),
+            (String::new(), "SYSDBA".to_string(), "RG_TEST".to_string())
+        );
+        assert_eq!(
+            catalog_parts("dameng", "", "SYSDBA.RG_TEST"),
+            (String::new(), "SYSDBA".to_string(), "RG_TEST".to_string())
+        );
+    }
+
+    #[test]
+    fn dameng_is_recognized_from_the_driver_and_speaks_oracle_sql() {
+        assert_eq!(detect_engine("达梦数据库管理系统"), "dameng");
+        assert_eq!(detect_engine("DM8 ODBC DRIVER"), "dameng");
+        assert_eq!(detect_engine("dameng"), "dameng");
+        assert_eq!(dialect_for_engine("dameng"), DriverDialect::Oracle);
+        let connection = OdbcConnection {
+            handle: Mutex::new(ConnHandle(std::ptr::null_mut())),
+            engine: "dameng".to_string(),
+            quote: ('"', '"'),
+            catalog_separator: '.',
+            identifier_case: 4,
+        };
+        assert!(!connection.prefixes_catalog());
+        assert_eq!(
+            connection.qualify("SYSDBA", "SYSDBA.RG_TEST"),
+            "\"SYSDBA\".\"RG_TEST\""
         );
     }
 

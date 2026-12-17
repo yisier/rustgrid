@@ -111,6 +111,14 @@ pub trait Driver: Send + Sync {
         self.dialect()
     }
 
+    /// The table designer shape for one saved connection. A driver whose single descriptor covers
+    /// several engines (the generic ODBC driver: Dameng has a designer, other ODBC engines keep it
+    /// off) overrides this so the designer's tabs and controls match the engine the profile reaches.
+    /// The default is the descriptor's static spec.
+    fn table_designer_for(&self, _profile: &ConnectionProfile) -> TableDesignerSpec {
+        self.descriptor().table_designer
+    }
+
     /// The system drivers offered by the connection form's driver dropdown (ODBC). Engines without
     /// such a list return an empty one, and the form falls back to a free-text field.
     fn connection_drivers(&self) -> Vec<String> {

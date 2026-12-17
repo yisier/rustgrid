@@ -6159,14 +6159,18 @@ impl TableDesignView {
 }
 
 impl AppView {
-    /// The shape this connection's engine gives the table designer. It comes from the driver's
-    /// descriptor through the registry, so the designer never matches on an engine id (and an
-    /// unknown driver falls back to the default shape).
+    /// The shape this connection's engine gives the table designer. The driver maps the profile
+    /// (the generic ODBC driver selects its spec from the engine the profile reaches) through the
+    /// registry, so the designer never matches on an engine id (and an unknown driver falls back to
+    /// the default shape).
     pub(super) fn table_designer(&self, connection_index: usize) -> TableDesignerSpec {
         self.connections
             .get(connection_index)
-            .and_then(|node| self.registry.get(&node.profile.driver))
-            .map(|driver| driver.descriptor().table_designer)
+            .and_then(|node| {
+                self.registry
+                    .get(&node.profile.driver)
+                    .map(|driver| driver.table_designer_for(&node.profile))
+            })
             .unwrap_or_default()
     }
 
