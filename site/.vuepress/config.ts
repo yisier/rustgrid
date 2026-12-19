@@ -1,6 +1,7 @@
 import { defineUserConfig } from 'vuepress'
 import { defaultTheme } from '@vuepress/theme-default'
 import { viteBundler } from '@vuepress/bundler-vite'
+import { docTopAdPlugin } from './markdown/docTopAd'
 
 export default defineUserConfig({
   base: '/rustgrid/',
@@ -68,6 +69,10 @@ export default defineUserConfig({
   },
 
   bundler: viteBundler(),
+
+  extendsMarkdown: (md) => {
+    md.use(docTopAdPlugin)
+  },
 
   theme: defaultTheme({
     logo: '/images/logo.png',

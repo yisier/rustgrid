@@ -41,3 +41,200 @@ td {
   border-radius: 8px;
   box-shadow: 0 1px 3px rgb(15 23 42 / 12%);
 }
+
+/* Sponsor cards (components/AdSlot.vue + data/ads.ts). */
+.rg-ad {
+  margin: 1.75rem 0 2rem;
+}
+
+.rg-ad--home {
+  margin: 3rem 0 0;
+}
+
+.rg-ad--doc-top {
+  margin: 0 0 1.75rem;
+}
+
+.rg-ad--doc-bottom {
+  margin: 2.5rem 0 1rem;
+}
+
+.rg-ad-inner {
+  overflow: hidden;
+  border: 1px solid var(--vp-c-border);
+  border-radius: 12px;
+  background:
+    radial-gradient(120% 140% at 0% 0%, rgb(37 99 235 / 10%), transparent 55%),
+    var(--vp-c-bg-alt);
+  transition:
+    border-color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.rg-ad-inner:hover {
+  border-color: var(--vp-c-accent);
+  box-shadow: 0 6px 18px var(--vp-c-shadow);
+}
+
+.rg-ad-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 10px 16px 0;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  line-height: 1.2;
+  text-transform: uppercase;
+  color: var(--vp-c-text-subtle);
+}
+
+.rg-ad-label::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--vp-c-accent);
+}
+
+.vp-theme-container .rg-ad a.rg-ad-link {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 16px 15px;
+  color: var(--vp-c-text);
+  text-decoration: none;
+}
+
+.vp-theme-container .rg-ad a.rg-ad-link:hover {
+  color: var(--vp-c-text);
+  text-decoration: none;
+}
+
+.rg-ad .rg-ad-mark {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  font-size: 18px;
+  font-weight: 700;
+  color: #fff;
+  background: linear-gradient(135deg, var(--vp-c-accent), #7c3aed);
+}
+
+.rg-ad .rg-ad-image {
+  display: block;
+  width: 88px;
+  height: 42px;
+  padding: 4px 6px;
+  box-sizing: border-box;
+  object-fit: contain;
+  background: #fff;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 10px;
+  box-shadow: none;
+}
+
+.rg-ad-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  line-height: 1.45;
+}
+
+.rg-ad-sponsor {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--vp-c-accent);
+}
+
+html[data-theme='dark'] .rg-ad .rg-ad-sponsor {
+  color: #60a5fa;
+}
+
+.rg-ad-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--vp-c-text);
+}
+
+.rg-ad-text {
+  font-size: 12.5px;
+  color: var(--vp-c-text-mute);
+}
+
+.rg-ad-cta {
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  color: #fff;
+  background: #2563eb;
+  transition: background-color 0.2s ease;
+}
+
+.vp-theme-container .rg-ad a.rg-ad-link:hover .rg-ad-cta {
+  background: #1d4ed8;
+}
+
+.rg-ad.rg-ad--home .rg-ad-label {
+  padding: 14px 22px 0;
+}
+
+.rg-ad.rg-ad--home a.rg-ad-link {
+  gap: 18px;
+  padding: 12px 22px 20px;
+}
+
+.rg-ad.rg-ad--home .rg-ad-mark {
+  width: 56px;
+  height: 56px;
+  border-radius: 12px;
+  font-size: 22px;
+}
+
+.rg-ad.rg-ad--home .rg-ad-image {
+  width: 144px;
+  height: 60px;
+  padding: 7px 12px;
+  border-radius: 12px;
+}
+
+.rg-ad.rg-ad--home .rg-ad-title {
+  font-size: 17px;
+}
+
+.rg-ad.rg-ad--home .rg-ad-text {
+  font-size: 13.5px;
+}
+
+.rg-ad.rg-ad--home .rg-ad-cta {
+  padding: 8px 18px;
+  font-size: 13px;
+}
+
+@media (max-width: 640px) {
+  .vp-theme-container .rg-ad a.rg-ad-link {
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: 10px;
+  }
+
+  .rg-ad-cta {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rg-ad-inner,
+  .rg-ad-cta {
+    transition: none;
+  }
+}

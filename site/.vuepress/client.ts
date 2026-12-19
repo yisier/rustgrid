@@ -1,11 +1,14 @@
 import { defineClientConfig } from 'vuepress/client'
 import BenchReport from './components/BenchReport.vue'
+import AdSlot from './components/AdSlot.vue'
+import AdLayout from './layouts/Layout.vue'
 import { initAnalytics } from './analytics'
 import './styles/index.scss'
 
 export default defineClientConfig({
   enhance({ app, router }) {
     app.component('BenchReport', BenchReport)
+    app.component('AdSlot', AdSlot)
 
     // 51.LA pageviews and download/repository click events (production host only).
     initAnalytics()
@@ -22,5 +25,8 @@ export default defineClientConfig({
         }
       })
     }
+  },
+  layouts: {
+    Layout: AdLayout,
   },
 })

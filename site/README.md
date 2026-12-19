@@ -27,6 +27,8 @@ features:
 footer: Apache-2.0 · Copyright © 2026 yisier
 ---
 
+<AdSlot slot="home" />
+
 <BenchReport />
 
 ---
