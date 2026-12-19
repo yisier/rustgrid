@@ -382,6 +382,7 @@ async fn connect(config: &ConnectionConfig, engine: Engine) -> Result<Box<dyn Co
         tunnel,
         text_protocol,
         needs_database,
+        query_timeout,
     )))
 }
 
@@ -415,7 +416,7 @@ fn map_connect_error(error: sqlx::Error) -> Error {
 }
 
 /// Whether `error` is MySQL's `ER_UNKNOWN_SYSTEM_VARIABLE` (1193).
-fn is_unknown_system_variable(error: &sqlx::Error) -> bool {
+pub(crate) fn is_unknown_system_variable(error: &sqlx::Error) -> bool {
     if let sqlx::Error::Database(database_error) = error
         && let Some(mysql_error) =
             database_error.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()

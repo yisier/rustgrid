@@ -21,6 +21,7 @@ use sqlx::{
 };
 use sqlx::{MySql, MySqlConnection, MySqlPool, pool::PoolConnection};
 
+use crate::driver::is_unknown_system_variable;
 use crate::engine::Engine;
 
 pub struct MysqlConnection {
@@ -55,6 +56,9 @@ pub struct MysqlConnection {
     catalog_via_show: AtomicBool,
     /// The tunnel forwarding this connection, kept alive for as long as the connection is.
     _tunnel: Option<rustgrid_tunnel::Tunnel>,
+    /// The configured per-statement timeout in seconds, when the session applied one. A full-table
+    /// backup suspends it while streaming rows, so the server does not cut the dump off mid-stream.
+    query_timeout: Option<u64>,
 }
 
 impl MysqlConnection {
@@ -64,6 +68,7 @@ impl MysqlConnection {
         tunnel: Option<rustgrid_tunnel::Tunnel>,
         text_protocol: Arc<AtomicBool>,
         needs_database: Arc<AtomicBool>,
+        query_timeout: Option<u64>,
     ) -> Self {
         Self {
             pool,
@@ -74,6 +79,7 @@ impl MysqlConnection {
             needs_database,
             catalog_via_show: AtomicBool::new(false),
             _tunnel: tunnel,
+            query_timeout,
         }
     }
 
@@ -1972,25 +1978,19 @@ impl Connection for MysqlConnection {
         // the whole `futures-util` surface. No parameters: the text protocol keeps the backup
         // working on a MySQL-protocol proxy too.
         let mut connection = self.database_connection(database).await?;
-        let mut stream = sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).fetch(&mut *connection);
-        let mut count = 0u64;
-        while let Some(item) = std::future::poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
-            let row = item.map_err(map_query_error)?;
-            let mut tuple = String::from("(");
-            for index in 0..columns.len() {
-                if index > 0 {
-                    tuple.push_str(", ");
-                }
-                tuple.push_str(&render_literal(
-                    &decode_cell(&row, index),
-                    types.get(index).map(String::as_str).unwrap_or(""),
-                ));
-            }
-            tuple.push(')');
-            on_row(&tuple)?;
-            count += 1;
+        // A whole-table dump can legitimately outlast the interactive per-statement timeout, and
+        // MariaDB/MySQL enforce it while the result is still streaming. Suspend it for the stream
+        // and restore it before the connection goes back to the pool (issue #113).
+        let suspend_timeout =
+            matches!(self.engine, Engine::MySql | Engine::MariaDb) && self.query_timeout.is_some();
+        if !suspend_timeout {
+            return stream_rows(&mut connection, &columns, &types, &sql, on_row).await;
         }
-        Ok(count)
+        let seconds = self.query_timeout.unwrap_or_default();
+        apply_statement_timeout(&mut connection, self.engine, 0).await?;
+        let result = stream_rows(&mut connection, &columns, &types, &sql, on_row).await;
+        let _ = apply_statement_timeout(&mut connection, self.engine, seconds).await;
+        result
     }
 
     async fn restore_object(&self, database: &str, object: &ObjectDump) -> Result<()> {
@@ -3627,6 +3627,52 @@ async fn exec_sql(connection: &mut MySqlConnection, sql: &str) -> Result<()> {
         .await
         .map_err(map_query_error)?;
     Ok(())
+}
+
+/// Set the session's per-statement timeout. An older server without the variable
+/// ([`is_unknown_system_variable`]) runs without a cap rather than failing the operation.
+async fn apply_statement_timeout(
+    connection: &mut MySqlConnection,
+    engine: Engine,
+    seconds: u64,
+) -> Result<()> {
+    let applied = sqlx::raw_sql(sqlx::AssertSqlSafe(engine.statement_timeout_sql(seconds)))
+        .execute(&mut *connection)
+        .await;
+    match applied {
+        Ok(_) => Ok(()),
+        Err(error) if is_unknown_system_variable(&error) => Ok(()),
+        Err(error) => Err(map_query_error(error)),
+    }
+}
+
+/// Stream every row of a table to `on_row` one at a time.
+async fn stream_rows(
+    connection: &mut MySqlConnection,
+    columns: &[ColumnInfo],
+    types: &[String],
+    sql: &str,
+    on_row: &mut (dyn for<'a> FnMut(&'a str) -> Result<()> + Send),
+) -> Result<u64> {
+    let mut stream = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string())).fetch(&mut *connection);
+    let mut count = 0u64;
+    while let Some(item) = std::future::poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+        let row = item.map_err(map_query_error)?;
+        let mut tuple = String::from("(");
+        for index in 0..columns.len() {
+            if index > 0 {
+                tuple.push_str(", ");
+            }
+            tuple.push_str(&render_literal(
+                &decode_cell(&row, index),
+                types.get(index).map(String::as_str).unwrap_or(""),
+            ));
+        }
+        tuple.push(')');
+        on_row(&tuple)?;
+        count += 1;
+    }
+    Ok(count)
 }
 
 /// Restore one object over an already-pinned connection. Foreign key checks are disabled for the

@@ -9,7 +9,11 @@ use directories::ProjectDirs;
 use rustgrid_core::{ConnectionProfile, SavedBackup, SavedQuery, SavedTransfer};
 use serde::{Deserialize, Serialize};
 
-const CURRENT_VERSION: u32 = 2;
+const CURRENT_VERSION: u32 = 3;
+/// Profiles written before this version carried the connection form's old pre-filled 30-second
+/// query timeout. Applying it server-side cut off large-table paging and backups (issue #113), so
+/// loading one drops that old default (a value the user chose differently is kept).
+const DROP_OLD_QUERY_TIMEOUT_BEFORE: u32 = 3;
 const PROFILES_FILE: &str = "connections.json";
 const SETTINGS_VERSION: u32 = 22;
 const SETTINGS_FILE: &str = "settings.json";
@@ -1405,6 +1409,13 @@ fn sanitize_component(value: &str) -> String {
 }
 
 fn migrate(mut file: ProfilesFile) -> ProfilesFile {
+    if file.version < DROP_OLD_QUERY_TIMEOUT_BEFORE {
+        for profile in &mut file.profiles {
+            if profile.settings.query_timeout == Some(30) {
+                profile.settings.query_timeout = None;
+            }
+        }
+    }
     if file.version < CURRENT_VERSION {
         file.version = CURRENT_VERSION;
     }
@@ -1417,6 +1428,28 @@ mod tests {
 
     fn keys(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn loading_old_profiles_drops_the_old_default_query_timeout() {
+        let json = r#"{
+          "version": 2,
+          "profiles": [
+            {"id":"a","name":"a","driver":"mariadb","host":"h","port":3306,"username":"u","settings":{"query_timeout":30}},
+            {"id":"b","name":"b","driver":"postgresql","host":"h","port":5432,"username":"u","settings":{"query_timeout":60}},
+            {"id":"c","name":"c","driver":"mysql","host":"h","port":3306,"username":"u","settings":{}}
+          ]
+        }"#;
+        let migrated = migrate(serde_json::from_str(json).expect("parse"));
+        assert_eq!(migrated.version, CURRENT_VERSION);
+        assert_eq!(migrated.profiles[0].settings.query_timeout, None);
+        assert_eq!(migrated.profiles[1].settings.query_timeout, Some(60));
+        assert_eq!(migrated.profiles[2].settings.query_timeout, None);
+
+        // A file already saved by this version keeps even a 30-second choice.
+        let newer = json.replace("\"version\": 2", "\"version\": 3");
+        let kept = migrate(serde_json::from_str(&newer).expect("parse"));
+        assert_eq!(kept.profiles[0].settings.query_timeout, Some(30));
     }
 
     #[test]

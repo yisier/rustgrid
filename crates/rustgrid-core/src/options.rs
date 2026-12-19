@@ -146,7 +146,7 @@ pub struct ConnectionOptions {
     /// Connection timeout in seconds (how long to wait for the server to accept a connection).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connect_timeout: Option<u64>,
-    /// Per-statement query timeout in seconds.
+    /// Per-statement query timeout in seconds; `None` (the default) means no limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query_timeout: Option<u64>,
     /// Keep-alive interval in seconds (how long an idle pooled connection is kept).

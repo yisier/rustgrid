@@ -34,9 +34,6 @@ pub const FORM_FIELDS: [FormField; 10] = [
     FormField::OdbcEngine,
 ];
 
-/// Default query timeout (seconds) pre-filled on the 高级 page.
-const DEFAULT_QUERY_TIMEOUT: u64 = 30;
-
 #[derive(Clone)]
 pub struct ConnectionForm {
     /// The engine this connection targets. Chosen from the New Connection dropdown and preserved
@@ -107,9 +104,10 @@ impl Default for ConnectionForm {
             odbc_connection_string: String::new(),
             odbc_engine: String::new(),
             // Pre-fill the 高级 page with sensible defaults so a new connection is not blank there.
+            // The query timeout stays off: a server-side per-statement timeout would also cut off
+            // large-table paging and backups (issue #113).
             settings: ConnectionOptions {
                 connect_timeout: Some(30),
-                query_timeout: Some(DEFAULT_QUERY_TIMEOUT),
                 keepalive: Some(60),
                 ..Default::default()
             },
@@ -155,10 +153,10 @@ impl ConnectionForm {
         password_saved: bool,
     ) -> Self {
         let mut settings = profile.settings.clone();
-        // `Some(0)` is the old "unset" placeholder for the query timeout (the field maps a typed
-        // `0` back to `None`), so show the current default instead of a bare 0.
+        // `Some(0)` was the old "unset" placeholder for the query timeout (the field maps a typed
+        // `0` back to `None`), so treat it as no timeout instead of showing a bare 0.
         if settings.query_timeout == Some(0) {
-            settings.query_timeout = Some(DEFAULT_QUERY_TIMEOUT);
+            settings.query_timeout = None;
         }
         let custom_databases = !settings.visible_databases.is_empty();
         Self {
@@ -1049,6 +1047,24 @@ mod tests {
         let selected_names: Vec<&str> = selected_only.iter().map(|row| row.name.as_str()).collect();
         assert_eq!(selected_names, vec!["fusion_gold", "hidden_manual"]);
         assert!(selected_only.iter().all(|row| !row.manual_only));
+    }
+
+    /// A new connection keeps the query timeout off (issue #113), and a legacy `Some(0)` placeholder
+    /// still opens as unset.
+    #[test]
+    fn a_new_connection_has_no_query_timeout() {
+        let form = ConnectionForm::default();
+        assert_eq!(form.settings.query_timeout, None);
+        assert_eq!(form.settings.connect_timeout, Some(30));
+
+        let mut legacy = profile(BTreeMap::new());
+        legacy.settings.query_timeout = Some(0);
+        assert_eq!(
+            ConnectionForm::from_profile(&legacy, None, false)
+                .settings
+                .query_timeout,
+            None
+        );
     }
 
     #[test]
