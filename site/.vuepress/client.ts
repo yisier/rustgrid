@@ -1,10 +1,14 @@
 import { defineClientConfig } from 'vuepress/client'
 import BenchReport from './components/BenchReport.vue'
+import { initAnalytics } from './analytics'
 import './styles/index.scss'
 
 export default defineClientConfig({
   enhance({ app, router }) {
     app.component('BenchReport', BenchReport)
+
+    // 51.LA pageviews and download/repository click events (production host only).
+    initAnalytics()
 
     // Remember the language the visitor is actually on. The inline script in the site head only
     // auto-redirects the English home page, so a manual switch in the navbar is never overridden.
