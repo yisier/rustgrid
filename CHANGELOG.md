@@ -10,6 +10,38 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [0.1.26] - 2026-12-19
+
+### Added
+
+- Sequences: browse and edit sequences from the tree, with Properties and DDL tabs (PostgreSQL,
+  Oracle, SQL Server, MariaDB, Dameng).
+- Table Designer: the field list shows each field's default in an editable Default column;
+  Options → Grid adds Show field defaults
+  ([#109](https://github.com/yisier/rustgrid/issues/109)).
+- Table Designer: SQL Server identity columns add Seed, Increment and Current Identity Value
+  settings, existing columns can be made identity (the table is rebuilt on save), and the field
+  list shows an Auto Increment check box.
+- Tables: the right-click menu's Script As opens SELECT, INSERT, UPDATE or DELETE in a new query
+  tab (SELECT only for views).
+- Tables: copy a table from the context menu (Structure and Data / Structure Only) or with
+  Ctrl+C / Ctrl+V, and delete the selected tables with Delete.
+- Connections: import DataGrip/IntelliJ IDEA connections from `.idea/dataSources.xml` or paste
+  them from the clipboard ([#107](https://github.com/yisier/rustgrid/issues/107)).
+- ODBC: Dameng DM8 connections support browsing and the table designer.
+
+### Changed
+
+- Startup: faster cold start.
+- Table Designer: SQL Server's field list drops the Scale, Computed and Sparse columns.
+
+### Fixed
+
+- MySQL: new connections have no default query timeout and old profiles drop the 30-second
+  default, so large-table paging and backups are no longer cut off
+  ([#113](https://github.com/yisier/rustgrid/issues/113)).
+- Grid: Copy as INSERT quotes names with the engine's own quoting.
+
 ## [0.1.25] - 2026-12-16
 
 ### Added

@@ -6,6 +6,34 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.26] - 2026-12-19
+
+### 新增
+
+- 序列：连接树新增「序列」，可在属性页和 DDL 页查看并修改序列（PostgreSQL、Oracle、SQL Server、
+  MariaDB、达梦）。
+- 表设计器：字段列表新增可编辑的「默认」列，可在 选项 → 表格 中用「展示默认值」开关控制
+  （[#109](https://github.com/yisier/rustgrid/issues/109)）。
+- 表设计器：SQL Server 标识列支持设置标识种子、增量和当前标识值，已有列也可设为自增（保存时
+  重建表），字段列表新增「自增」勾选列。
+- 表：右键菜单新增「编写脚本为」，可在新查询页生成 SELECT、INSERT、UPDATE 或 DELETE 语句
+  （视图仅 SELECT）。
+- 表：右键菜单或 Ctrl+C / Ctrl+V 可复制表（结构和数据 / 仅结构），按 Delete 删除所选表。
+- 连接：支持从 `.idea/dataSources.xml` 导入或粘贴 DataGrip / IntelliJ IDEA 连接
+  （[#107](https://github.com/yisier/rustgrid/issues/107)）。
+- ODBC：达梦 DM8 连接支持浏览和表设计器。
+
+### 变更
+
+- 启动：加快冷启动速度。
+- 表设计器：SQL Server 字段列表不再显示「比例」「计算列」「稀疏」列。
+
+### 修复
+
+- MySQL：新连接不再默认设置查询超时，旧配置中的 30 秒默认值也会移除，大表分页和备份不再被中断
+  （[#113](https://github.com/yisier/rustgrid/issues/113)）。
+- 表格：复制为 INSERT 时使用引擎自身的标识符引号。
+
 ## [0.1.25] - 2026-12-16
 
 ### 新增
