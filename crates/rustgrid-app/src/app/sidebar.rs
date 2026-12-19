@@ -2543,8 +2543,13 @@ impl TreePane {
                                 None => query.schema.is_none(),
                             }
                     }) {
-                        let element =
-                            self.render_saved_query(connection_index, database_index, query, cx);
+                        let element = self.render_saved_query(
+                            connection_index,
+                            database_index,
+                            query,
+                            indent + 18.0,
+                            cx,
+                        );
                         // Enter opens the saved query, like a double-click.
                         let open_app = self.app.clone();
                         let file_index = query.index;
@@ -2564,8 +2569,13 @@ impl TreePane {
                         .iter()
                         .filter(|backup| backup.database == database.name)
                     {
-                        let element =
-                            self.render_tree_backup(connection_index, database_index, backup, cx);
+                        let element = self.render_tree_backup(
+                            connection_index,
+                            database_index,
+                            backup,
+                            indent + 18.0,
+                            cx,
+                        );
                         // Enter opens it exactly as a double-click in the Backup list does: a
                         // `.rgbak` file opens Restore, a saved configuration opens its dialog.
                         let open_app = self.app.clone();
@@ -2698,6 +2708,7 @@ impl TreePane {
                     cx.notify();
                 }),
             )
+            .child(chevron_spacer())
             .child(tree_icon(
                 routine_icon(kind),
                 routine_icon_color(kind, theme),
@@ -2804,6 +2815,7 @@ impl TreePane {
                     cx.notify();
                 }),
             )
+            .child(chevron_spacer())
             .child(tree_icon("icons/sequences.svg", theme.icon_sequences))
             .child(
                 div()
@@ -2972,6 +2984,7 @@ impl TreePane {
         connection_index: usize,
         database_index: usize,
         query: &TreeSavedQuery,
+        indent: f32,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
@@ -3023,7 +3036,7 @@ impl TreePane {
             .gap_1()
             .w_full()
             .h(px(22.0))
-            .pl(px(54.0))
+            .pl(px(indent))
             .pr_2()
             .rounded_sm()
             .cursor_pointer()
@@ -3103,6 +3116,7 @@ impl TreePane {
         connection_index: usize,
         database_index: usize,
         backup: &TreeBackup,
+        indent: f32,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
@@ -3161,7 +3175,7 @@ impl TreePane {
             .gap_1()
             .w_full()
             .h(px(22.0))
-            .pl(px(54.0))
+            .pl(px(indent))
             .pr_2()
             .rounded_sm()
             .cursor_pointer()

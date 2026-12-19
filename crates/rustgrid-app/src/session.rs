@@ -449,7 +449,6 @@ pub struct SequenceDraft {
     pub increment: String,
     pub cache: String,
     pub cycle: bool,
-    pub reset: bool,
 }
 
 impl SequenceDraft {
@@ -462,7 +461,6 @@ impl SequenceDraft {
             increment: text(info.increment),
             cache: text(info.cache),
             cycle: info.cycle,
-            reset: false,
         }
     }
 
@@ -476,11 +474,10 @@ impl SequenceDraft {
         }
     }
 
-    /// Whether the form differs from the loaded sequence, including the reset checkbox.
+    /// Whether the form differs from the loaded sequence.
     pub fn changed(&self, info: &SequenceInfo) -> bool {
         let text = |value: Option<i128>| value.map(|value| value.to_string()).unwrap_or_default();
-        self.reset
-            || self.start != text(info.start)
+        self.start != text(info.start)
             || self.minimum != text(info.minimum)
             || self.maximum != text(info.maximum)
             || self.increment != text(info.increment)

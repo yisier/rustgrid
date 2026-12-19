@@ -285,8 +285,7 @@ impl AppView {
             cx.notify();
             return;
         }
-        let reset = draft.reset;
-        if !modified.parameters_differ(&original) && !reset {
+        if !modified.parameters_differ(&original) {
             return;
         }
         let Some(connection_index) = self.queries[index].connection_index else {
@@ -313,7 +312,7 @@ impl AppView {
             let result = match runtime
                 .spawn(async move {
                     connection
-                        .save_sequence(&database, &original, &modified, reset)
+                        .save_sequence(&database, &original, &modified, false)
                         .await
                 })
                 .await
@@ -365,23 +364,56 @@ impl AppView {
         cx.notify();
     }
 
-    pub(super) fn toggle_sequence_reset(&mut self, query_id: u64, cx: &mut Context<'_, Self>) {
+    /// Switch the sequence page between its 属性 and DDL tabs.
+    pub(super) fn select_sequence_tab(
+        &mut self,
+        query_id: u64,
+        ddl: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
         if let Some(tab) = self.queries.iter_mut().find(|tab| tab.id == query_id)
             && let Some(sequence) = tab.sequence.as_mut()
         {
-            sequence.draft.reset = !sequence.draft.reset;
-            sequence.error = None;
+            sequence.ddl_open = ddl;
         }
         cx.notify();
     }
 
-    pub(super) fn toggle_sequence_ddl(&mut self, query_id: u64, cx: &mut Context<'_, Self>) {
-        if let Some(tab) = self.queries.iter_mut().find(|tab| tab.id == query_id)
-            && let Some(sequence) = tab.sequence.as_mut()
-        {
-            sequence.ddl_open = !sequence.ddl_open;
-        }
-        cx.notify();
+    fn sequence_tab_button(
+        &self,
+        query_id: u64,
+        key: &'static str,
+        label: String,
+        active: bool,
+        ddl: bool,
+        cx: &mut Context<'_, Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        div()
+            .id(SharedString::from(format!("sequence-tab-{key}-{query_id}")))
+            .flex()
+            .items_center()
+            .justify_center()
+            .px_3()
+            .h(px(22.0))
+            .rounded_sm()
+            .text_size(px(12.0))
+            .cursor_pointer()
+            .when(active, move |style| {
+                style
+                    .bg(rgb(theme.brand_muted))
+                    .text_color(rgb(theme.brand))
+                    .font_weight(FontWeight::SEMIBOLD)
+            })
+            .when(!active, move |style| {
+                style
+                    .text_color(rgb(theme.text_muted))
+                    .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+            })
+            .on_click(cx.listener(move |this, _event, _window, cx| {
+                this.select_sequence_tab(query_id, ddl, cx)
+            }))
+            .child(label)
     }
 
     /// The sequence property page: one panel with the run state, parameter form, DDL viewer and
@@ -392,7 +424,7 @@ impl AppView {
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let theme = self.theme;
-        let Some((id, original_name, loading, saving, details, draft, error, ddl_open)) = ({
+        let Some((id, loading, saving, details, draft, error, ddl_open)) = ({
             let Some(tab) = self.queries.get(query_index) else {
                 return div().into_any_element();
             };
@@ -401,7 +433,6 @@ impl AppView {
             };
             Some((
                 tab.id,
-                sequence.original_name.clone(),
                 sequence.loading,
                 sequence.saving,
                 sequence.details.clone(),
@@ -433,79 +464,63 @@ impl AppView {
             input.update(cx, |input, cx| input.set_theme(theme, cx));
         }
 
-        let title_name = details
-            .as_ref()
-            .map(|details| details.name.clone())
-            .unwrap_or_else(|| original_name.clone());
-        let title = t!("sequence.title", name = title_name).to_string();
         let dirty = details
             .as_ref()
             .is_some_and(|details| draft.changed(details));
         let can_save = dirty && !saving && !loading && details.is_some();
-        let can_ddl = details.is_some();
-        let ddl_label = if ddl_open {
-            t!("sequence.ddl_hide").to_string()
-        } else {
-            t!("sequence.ddl_show").to_string()
-        };
 
-        // Header: title on the left, DDL toggle and close on the right.
+        // Minimal header: the properties / DDL tabs on the left, close on the right.
         let header = div()
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
             .flex_none()
-            .h(px(40.0))
-            .px_4()
+            .h(px(36.0))
+            .px_3()
             .border_b_1()
             .border_color(rgb(theme.border))
             .bg(rgb(theme.editor_bg))
-            .child(
-                div()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .truncate()
-                    .text_size(px(14.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(theme.text))
-                    .child(title),
-            )
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap_1()
-                    .flex_none()
-                    .child(self.toolbar_item(
-                        SharedString::from(format!("sequence-ddl-toggle-{id}")),
-                        "icons/code.svg",
-                        ddl_label,
-                        can_ddl,
-                        cx.listener(move |this, _event, _window, cx| {
-                            this.toggle_sequence_ddl(id, cx)
-                        }),
+                    .child(self.sequence_tab_button(
+                        id,
+                        "properties",
+                        t!("sequence.tab.properties").to_string(),
+                        !ddl_open,
+                        false,
+                        cx,
                     ))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("sequence-close-{id}")))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(22.0))
-                            .h(px(22.0))
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .text_size(px(13.0))
-                            .text_color(rgb(theme.text_muted))
-                            .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
-                            .on_click(cx.listener(move |this, _event, _window, cx| {
-                                this.close_sequence_by_id(id, cx)
-                            }))
-                            .child("✕"),
-                    ),
+                    .child(self.sequence_tab_button(
+                        id,
+                        "ddl",
+                        t!("sequence.tab.ddl").to_string(),
+                        ddl_open,
+                        true,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("sequence-close-{id}")))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(22.0))
+                    .h(px(22.0))
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .text_size(px(13.0))
+                    .text_color(rgb(theme.text_muted))
+                    .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.close_sequence_by_id(id, cx)
+                    }))
+                    .child("✕"),
             );
 
         let info_row = |label: String, value: String| {
@@ -540,13 +555,22 @@ impl AppView {
                 )
         };
 
-        let field = |label: String, input: Entity<TextInput>| {
-            div()
+        let field = |key: &'static str,
+                     label: String,
+                     input: Entity<TextInput>,
+                     hint: Option<String>|
+         -> AnyElement {
+            let mut column = div()
+                .id(SharedString::from(format!("sequence-field-{key}-{id}")))
                 .flex_1()
                 .min_w(px(0.0))
                 .flex()
                 .flex_col()
-                .gap_1()
+                .gap_1();
+            if let Some(hint) = hint {
+                column = column.tooltip(ui::text_tooltip(hint));
+            }
+            column
                 .child(
                     div()
                         .text_size(px(12.5))
@@ -557,197 +581,208 @@ impl AppView {
                 .into_any_element()
         };
 
-        let mut body = div()
-            .id(SharedString::from(format!("sequence-body-{id}")))
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h(px(0.0))
-            .overflow_y_scroll()
-            .px_4()
-            .py_3()
-            .bg(rgb(theme.editor_bg));
+        let has_error = error.is_some();
+        let error_line = |message: String| {
+            div()
+                .mb_2()
+                .text_size(px(12.0))
+                .text_color(rgb(theme.danger))
+                .child(message)
+        };
 
-        if let Some(details) = details.as_ref() {
-            let optional_text = |value: Option<i128>| {
-                value
-                    .map(|value| value.to_string())
-                    .unwrap_or_else(|| "—".to_string())
-            };
-            let called_text = match details.is_called {
-                Some(true) => t!("common.yes").to_string(),
-                Some(false) => t!("common.no").to_string(),
-                None => "—".to_string(),
-            };
-            let info_card = div()
-                .flex()
-                .flex_col()
-                .w_full()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(rgb(theme.border))
-                .bg(rgb(theme.header_bg))
-                .px_3()
-                .py_2()
-                .child(info_row(
-                    t!("sequence.field.data_type").to_string(),
-                    if details.data_type.trim().is_empty() {
-                        "—".to_string()
-                    } else {
-                        details.data_type.clone()
-                    },
-                ))
-                .child(info_row(
-                    t!("sequence.field.last_value").to_string(),
-                    optional_text(details.last_value),
-                ))
-                .child(info_row(
-                    t!("sequence.field.called").to_string(),
-                    called_text,
-                ));
-            body = body.child(info_card).child(
-                div()
-                    .mt_2()
-                    .text_size(px(12.0))
-                    .text_color(rgb(theme.text_muted))
-                    .child(t!("sequence.hint.view").to_string()),
-            );
-
-            let start_hint = match details.start_edit {
-                SequenceStartEdit::Independent => t!("sequence.hint.start"),
-                SequenceStartEdit::Restarts => t!("sequence.hint.start_restart"),
-                SequenceStartEdit::Unsupported => t!("sequence.hint.start_fixed"),
-            };
-            let cycle_id = id;
-            let reset_id = id;
-            let row = |left: AnyElement, right: AnyElement| {
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_start()
-                    .gap_4()
-                    .w_full()
-                    .child(left)
-                    .child(right)
-            };
-            body = body
-                .child(div().mt_4())
-                .child(row(
-                    field(t!("sequence.field.start").to_string(), inputs.start.clone()),
-                    field(t!("sequence.field.min").to_string(), inputs.minimum.clone()),
-                ))
-                .child(div().mt_3())
-                .child(row(
-                    field(t!("sequence.field.max").to_string(), inputs.maximum.clone()),
-                    field(
-                        t!("sequence.field.increment").to_string(),
-                        inputs.increment.clone(),
-                    ),
-                ))
-                .child(div().mt_3())
-                .child(row(
-                    field(t!("sequence.field.cache").to_string(), inputs.cache.clone()),
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(div().h(px(18.0)))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("sequence-cycle-{cycle_id}")))
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .h(px(24.0))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _event, _window, cx| {
-                                    this.toggle_sequence_cycle(cycle_id, cx)
-                                }))
-                                .child(checkbox_box(draft.cycle, theme))
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .text_color(rgb(theme.text))
-                                        .child(t!("sequence.field.cycle").to_string()),
-                                ),
-                        )
-                        .into_any_element(),
-                ))
-                .child(
-                    div()
-                        .mt_3()
-                        .text_size(px(12.0))
-                        .text_color(rgb(theme.text_muted))
-                        .child(start_hint.to_string()),
-                )
-                .child(div().w_full().h(px(1.0)).my_3().bg(rgb(theme.border)))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("sequence-reset-{reset_id}")))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _event, _window, cx| {
-                            this.toggle_sequence_reset(reset_id, cx)
-                        }))
-                        .child(checkbox_box(draft.reset, theme))
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(rgb(theme.text))
-                                .child(t!("sequence.field.reset").to_string()),
-                        ),
-                );
-
+        let body: AnyElement = if let Some(details) = details.as_ref() {
             if ddl_open {
                 let key = format!("sequence-ddl-{id}");
                 let ddl = details.ddl.clone();
-                body = body.child(
+                let mut panel = div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .p_3()
+                    .bg(rgb(theme.editor_bg));
+                if let Some(message) = error {
+                    panel = panel.child(error_line(message));
+                }
+                panel
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .w_full()
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(rgb(theme.border))
+                            .bg(rgb(theme.input_bg))
+                            .overflow_hidden()
+                            .child(self.render_sql_preview(&key, &ddl, cx)),
+                    )
+                    .into_any_element()
+            } else {
+                let mut body = div()
+                    .id(SharedString::from(format!("sequence-body-{id}")))
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .px_3()
+                    .py_3()
+                    .bg(rgb(theme.editor_bg));
+                if let Some(message) = error {
+                    body = body.child(error_line(message));
+                }
+                if loading {
+                    body = body.child(
+                        div()
+                            .mb_2()
+                            .text_size(px(11.5))
+                            .text_color(rgb(theme.text_muted))
+                            .child(t!("common.loading").to_string()),
+                    );
+                }
+                let optional_text = |value: Option<i128>| {
+                    value
+                        .map(|value| value.to_string())
+                        .unwrap_or_else(|| "—".to_string())
+                };
+                let called_text = match details.is_called {
+                    Some(true) => t!("common.yes").to_string(),
+                    Some(false) => t!("common.no").to_string(),
+                    None => "—".to_string(),
+                };
+                let info_card = div()
+                    .id(SharedString::from(format!("sequence-info-{id}")))
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(rgb(theme.border))
+                    .bg(rgb(theme.header_bg))
+                    .px_3()
+                    .py_2()
+                    .tooltip(ui::text_tooltip(t!("sequence.hint.view").to_string()))
+                    .child(info_row(
+                        t!("sequence.field.data_type").to_string(),
+                        if details.data_type.trim().is_empty() {
+                            "—".to_string()
+                        } else {
+                            details.data_type.clone()
+                        },
+                    ))
+                    .child(info_row(
+                        t!("sequence.field.last_value").to_string(),
+                        optional_text(details.last_value),
+                    ))
+                    .child(info_row(
+                        t!("sequence.field.called").to_string(),
+                        called_text,
+                    ));
+
+                let start_hint = match details.start_edit {
+                    SequenceStartEdit::Independent => t!("sequence.hint.start"),
+                    SequenceStartEdit::Restarts => t!("sequence.hint.start_restart"),
+                    SequenceStartEdit::Unsupported => t!("sequence.hint.start_fixed"),
+                };
+                let cycle_id = id;
+                let row = |left: AnyElement, right: AnyElement| {
                     div()
                         .flex()
-                        .flex_col()
-                        .gap_1()
-                        .mt_4()
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(rgb(theme.text_muted))
-                                .child(t!("sequence.ddl").to_string()),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .w_full()
-                                .h(px(190.0))
-                                .rounded(px(6.0))
-                                .border_1()
-                                .border_color(rgb(theme.border))
-                                .bg(rgb(theme.input_bg))
-                                .overflow_hidden()
-                                .child(self.render_sql_preview(&key, &ddl, cx)),
+                        .flex_row()
+                        .items_start()
+                        .gap_4()
+                        .w_full()
+                        .child(left)
+                        .child(right)
+                };
+                body.child(info_card)
+                    .child(div().mt_3())
+                    .child(row(
+                        field(
+                            "start",
+                            t!("sequence.field.start").to_string(),
+                            inputs.start.clone(),
+                            Some(start_hint.to_string()),
                         ),
-                );
+                        field(
+                            "min",
+                            t!("sequence.field.min").to_string(),
+                            inputs.minimum.clone(),
+                            None,
+                        ),
+                    ))
+                    .child(div().mt_3())
+                    .child(row(
+                        field(
+                            "max",
+                            t!("sequence.field.max").to_string(),
+                            inputs.maximum.clone(),
+                            None,
+                        ),
+                        field(
+                            "increment",
+                            t!("sequence.field.increment").to_string(),
+                            inputs.increment.clone(),
+                            None,
+                        ),
+                    ))
+                    .child(div().mt_3())
+                    .child(row(
+                        field(
+                            "cache",
+                            t!("sequence.field.cache").to_string(),
+                            inputs.cache.clone(),
+                            None,
+                        ),
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().h(px(18.0)))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("sequence-cycle-{cycle_id}")))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .h(px(24.0))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                                        this.toggle_sequence_cycle(cycle_id, cx)
+                                    }))
+                                    .child(checkbox_box(draft.cycle, theme))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(rgb(theme.text))
+                                            .child(t!("sequence.field.cycle").to_string()),
+                                    ),
+                            )
+                            .into_any_element(),
+                    ))
+                    .into_any_element()
             }
-        }
-
-        let has_error = error.is_some();
-        if let Some(message) = error {
-            body = body.child(
-                div()
-                    .mt_3()
-                    .text_size(px(12.0))
-                    .text_color(rgb(theme.danger))
-                    .child(message),
-            );
-        }
-        if details.is_none() {
-            body = body.child(
+        } else {
+            let mut body = div()
+                .id(SharedString::from(format!("sequence-body-{id}")))
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(px(0.0))
+                .overflow_y_scroll()
+                .px_4()
+                .py_3()
+                .bg(rgb(theme.editor_bg));
+            if let Some(message) = error {
+                body = body.child(error_line(message));
+            }
+            body.child(
                 div()
                     .flex()
                     .flex_col()
@@ -761,17 +796,9 @@ impl AppView {
                     .when(!loading && !has_error, |this| {
                         this.child(t!("sequence.not_loaded").to_string())
                     }),
-            );
-        } else if loading {
-            body = body.child(
-                div()
-                    .mt_2()
-                    .text_size(px(11.5))
-                    .text_color(rgb(theme.text_muted))
-                    .child(t!("common.loading").to_string()),
-            );
-        }
-
+            )
+            .into_any_element()
+        };
         let save_kind = if can_save {
             ButtonKind::Default
         } else {
