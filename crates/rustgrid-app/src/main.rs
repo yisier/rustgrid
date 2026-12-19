@@ -121,8 +121,15 @@ fn main() {
             move |window, cx| {
                 #[cfg(target_os = "windows")]
                 win_resize::install(window);
-                let view = cx
-                    .new(|cx| AppView::new(registry.clone(), config.clone(), runtime.clone(), cx));
+                let view = cx.new(|cx| {
+                    AppView::new_with_settings(
+                        registry.clone(),
+                        config.clone(),
+                        runtime.clone(),
+                        settings,
+                        cx,
+                    )
+                });
                 // A database file the app was launched with (dragged onto the executable, or
                 // opened through the shell's "Open with") becomes a connection like a dropped one.
                 if !startup_paths.is_empty() {

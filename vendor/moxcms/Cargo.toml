@@ -1,0 +1,9 @@
+[package]
+name = "moxcms"
+version = "0.8.1"
+edition = "2021"
+license = "Apache-2.0"
+description = "Build-time stub of moxcms for RustGrid (image crate CICP conversions disabled)"
+
+[lib]
+path = "src/lib.rs"

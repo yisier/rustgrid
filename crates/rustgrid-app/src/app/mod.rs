@@ -3516,14 +3516,27 @@ pub(crate) fn startup_window_location(
 }
 
 impl AppView {
+    #[cfg(test)]
     pub fn new(
         registry: Arc<DriverRegistry>,
         config: Arc<ConfigStore>,
         runtime: Arc<Runtime>,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let secrets = config.load_secrets().unwrap_or_default();
         let settings = load_startup_settings(&config);
+        Self::new_with_settings(registry, config, runtime, settings, cx)
+    }
+
+    /// Build the view from settings `main` already loaded for the locale and window geometry,
+    /// avoiding a second read/parse of `settings.json` on the startup path.
+    pub(crate) fn new_with_settings(
+        registry: Arc<DriverRegistry>,
+        config: Arc<ConfigStore>,
+        runtime: Arc<Runtime>,
+        settings: AppSettings,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
+        let secrets = config.load_secrets().unwrap_or_default();
         let data_dir = config.root().display().to_string();
         // 启动时恢复 owns every bit of restored tree state — the open connections/databases as well
         // as the expansion of connections, databases and groups. With it off, the tree starts

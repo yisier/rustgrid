@@ -29,12 +29,14 @@
 # runs translocated (from a read-only randomized mount), where self_update refuses to swap it and
 # reports that the app must be moved first — that is the crate's `Error::AppTranslocated`.
 #
-# Linux and Windows executables are UPX-compressed with `--best --lzma`. UPX 5.3 supports
-# linux/amd64, linux/arm64 and win64/pe (x64 and arm64). macOS is deliberately left as built:
-# UPX refuses Mach-O without `--force-macos`, and its author states that forced-packed binaries
-# do not run on macOS 13+ (this app targets macOS 12+, but most users are on newer releases).
-# Linux keeps the packed ELF inside the portable tarball; unpack it with `upx -d RustGrid` if a
-# security scanner objects. The tag's version must equal the workspace `Cargo.toml` version,
+# Linux and Windows executables are UPX-compressed with `--best` (the fast NRV packer). UPX 5.3
+# supports linux/amd64, linux/arm64 and win64/pe (x64 and arm64). `--lzma` shrinks the ~35 MB
+# binary by another ~1.7 MB, but its unpacker runs at a fraction of NRV's speed and added over
+# half a second to every Windows cold start, so the faster packer is the better trade here.
+# macOS is deliberately left as built: UPX refuses Mach-O without `--force-macos`, and its author
+# states that forced-packed binaries do not run on macOS 13+ (this app targets macOS 12+, but most
+# users are on newer releases). Linux keeps the packed ELF inside the portable tarball; unpack it
+# with `upx -d RustGrid` if a security scanner objects. The tag's version must equal the workspace `Cargo.toml` version,
 # otherwise the release job fails — the app reports its own `CARGO_PKG_VERSION` to the updater,
 # so a mismatch would make it miss or mis-install updates.
 name: Release
@@ -212,7 +214,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $upx = (Resolve-Path "upx-tool/upx.exe").Path
-          & $upx --best --lzma "target/${{ matrix.target }}/release/RustGrid.exe"
+          & $upx --best "target/${{ matrix.target }}/release/RustGrid.exe"
           if ($LASTEXITCODE -ne 0) { throw "UPX compression failed with exit code $LASTEXITCODE" }
           & $upx -t "target/${{ matrix.target }}/release/RustGrid.exe"
           if ($LASTEXITCODE -ne 0) { throw "UPX self-test failed with exit code $LASTEXITCODE" }
@@ -231,7 +233,7 @@ jobs:
           esac
           upx="upx-tool/upx-linux-${upx_arch}"
           test -x "$upx" || chmod +x "$upx"
-          "$upx" --best --lzma "target/${{ matrix.target }}/release/RustGrid"
+          "$upx" --best "target/${{ matrix.target }}/release/RustGrid"
           "$upx" -t "target/${{ matrix.target }}/release/RustGrid"
 
       - name: Package (Windows)

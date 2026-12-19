@@ -20,7 +20,15 @@ members = [
     "tools/rgbench",
 ]
 # Patched third-party crates (see `[patch.crates-io]`), not workspace members.
-exclude = ["vendor/sqlx-mysql", "vendor/libsqlite3-sys", "vendor/mongodb"]
+exclude = [
+    "vendor/sqlx-mysql",
+    "vendor/libsqlite3-sys",
+    "vendor/mongodb",
+    "vendor/oracledb",
+    "vendor/tiberius",
+    "vendor/image",
+    "vendor/moxcms",
+]
 
 [workspace.package]
 version = "0.1.25"
@@ -83,8 +91,12 @@ uuid = { version = "1", default-features = false }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # ClickHouse: the official Rust client, which speaks the HTTP interface over hyper 1. No OpenSSL
 # and no C toolchain (SQLCipher's build already needs a C compiler, but ClickHouse adds none);
-# lz4 is off because the driver reads results uncompressed.
-clickhouse = { version = "0.15", default-features = false, features = ["rustls-tls"] }
+# lz4 is off because the driver reads results uncompressed. `rustls-tls` would pull the aws-lc-rs
+# provider; the ring + webpki-roots features keep the whole app on one (much smaller) provider.
+clickhouse = { version = "0.15", default-features = false, features = [
+    "rustls-tls-ring",
+    "rustls-tls-webpki-roots",
+] }
 # The ClickHouse driver supplies its own hyper client so the TLS page's CA, client certificate and
 # verification mode are honoured. hyper-rustls' `ring` backend shares the provider sqlx already
 # compiles, and rustls-pemfile reads the PEM files the form points at.
@@ -173,7 +185,7 @@ sha1 = "0.10"
 zstd = "0.13"
 raw-window-handle = "0.6"
 embed-resource = "3"
-windows = { version = "0.61", features = [
+windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
@@ -188,6 +200,17 @@ windows = { version = "0.61", features = [
 # older than 5.5 accept the login. Drop this once an upstream sqlx release carries them.
 [patch.crates-io]
 sqlx-mysql = { path = "vendor/sqlx-mysql" }
+# oracledb 26.0.0-beta.4 and tiberius 0.13.0 enable rustls' aws-lc-rs crypto provider through
+# default features; both are patched to select the smaller ring provider the rest of the stack
+# already uses, so the aws-lc-rs/aws-lc-sys code is not linked into RustGrid. See their
+# RUSTGRID_PATCHES.md files.
+oracledb = { path = "vendor/oracledb" }
+tiberius = { path = "vendor/tiberius" }
+# image 0.25.10 (pulled by gpui-fast) compiles codecs RustGrid's preview never selects and
+# unconditionally depends on moxcms/pxfm for its unused CICP colour-space API; the patched image
+# disables those codecs and points moxcms at the tiny vendor/moxcms stub so the real math/colour
+# stack is not linked. See their RUSTGRID_PATCHES.md files.
+image = { path = "vendor/image" }
 # libsqlite3-sys 0.37.0 (the version sqlx-sqlite 0.9 accepts) builds SQLCipher only against
 # OpenSSL. This patched copy builds it with libtomcrypt, so SQLCipher support needs no Perl or
 # OpenSSL toolchain. See `vendor/libsqlite3-sys/RUSTGRID_PATCHES.md`.

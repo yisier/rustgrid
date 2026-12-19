@@ -54,6 +54,16 @@ not a later refactor.
   statement never goes through the proxy's SQL parser, and keeps the greeting's full
   `server_version_string` so the driver can recognise UDAL before sending a prepare. See
   `vendor/sqlx-mysql/RUSTGRID_PATCHES.md`; remove it once upstream behaves the same.
+- `vendor/oracledb`, `vendor/tiberius` — published crates patched through `[patch.crates-io]` so
+  both use rustls' `ring` provider instead of enabling `aws-lc-rs`/`aws-lc-sys` through default
+  features. That keeps one TLS provider (and several MB) out of the binary; see each
+  `RUSTGRID_PATCHES.md`.
+- `vendor/image`, `vendor/moxcms` — `image` 0.25.10 (via `gpui-fast`) is patched through
+  `[patch.crates-io]` to leave out the codecs RustGrid never selects (EXR/DDS/HDR/PNM/QOI/TGA/FF;
+  the preview supports PNG/JPEG/GIF/BMP/WebP/TIFF/ICO/SVG) and to point its unconditional `moxcms`
+  dependency at a tiny local stub instead of linking the real colour-management stack + `pxfm`.
+  This removes several MB more from the UPX-packed executable, keeping the fast NRV packer at
+  roughly the old size; see `vendor/image/RUSTGRID_PATCHES.md` and `vendor/moxcms/RUSTGRID_PATCHES.md`.
 - `vendor/mongodb` — the published `mongodb` **3.10.2** (the newest 3.10, with its security
   patches), patched through `[patch.crates-io]` to keep **MongoDB 3.6+** working: the minimum
   wire version is 6 / `"3.6"` (3.4.1 raised it to 4.2 and 3.9.0's `RUST-2411` removed 4.2), and
@@ -287,7 +297,8 @@ not a later refactor.
   and its `Client` is `Send` but not `Sync`, so every operation checks out a pooled client. tokio's
   `net` feature is enabled for `TcpStream`.
 - ClickHouse: the official **`clickhouse` 0.15** client (`default-features = false`,
-  `rustls-tls`), which speaks the **HTTP interface** over hyper 1 — there is no Rust native-protocol
+  `rustls-tls-ring` + `rustls-tls-webpki-roots` rather than the aws-lc-enabling `rustls-tls` feature),
+  which speaks the **HTTP interface** over hyper 1 — there is no Rust native-protocol
   client, and ClickHouse Cloud is HTTPS-only. The driver supplies its own hyper client
   (**hyper-util**, **hyper-rustls** with the ring provider, **rustls**, **rustls-pemfile**,
   **webpki-roots**) so the standard TLS page's CA/client certificate/verification mode is honoured.
@@ -1888,7 +1899,8 @@ make more engines cheap later — do not build those features early.
   behind `#[cfg(target_os = ...)]`; watch per-OS native deps (e.g. Linux system libraries).
 - **Small install size is a hard requirement.** The release profile sets `lto`, `strip`,
   `opt-level = "z"`, `codegen-units = 1` and `panic = "abort"`. Linux and Windows archives are
-  additionally UPX-compressed (`--best --lzma`, UPX 5.3); macOS ships as built because
+  additionally UPX-compressed (`--best`, UPX 5.3; `--lzma` is avoided because its unpacker adds
+  over half a second to every Windows cold start for only ~1.7 MB saved); macOS ships as built because
   UPX-packed Mach-O binaries do not run on macOS 13+. The workflow remaps the
   cargo-registry/workspace path prefixes to keep panic strings short. Prefer small crates;
   enable only the sqlx features actually used.
