@@ -374,6 +374,7 @@ impl AppView {
             MainTab::Tables
                 | MainTab::Views
                 | MainTab::Functions
+                | MainTab::Sequences
                 | MainTab::Users
                 | MainTab::Queries
                 | MainTab::Backups
@@ -416,6 +417,13 @@ impl AppView {
                 .as_ref()
                 .map(|pane| pane.read(cx).connection_index)
                 .map(|index| self.driver_supports(index, DriverCapability::Routines))
+                .unwrap_or(false),
+            MainTab::Sequences => self
+                .object_pane
+                .as_ref()
+                .map(|pane| pane.read(cx).connection_index)
+                .or_else(|| self.active_connection_index(cx))
+                .map(|index| self.driver_supports(index, DriverCapability::Sequences))
                 .unwrap_or(false),
             MainTab::Backups => {
                 let index = self
@@ -661,6 +669,7 @@ impl AppView {
             MainTab::Tables => Category::Tables,
             MainTab::Views => Category::Views,
             MainTab::Functions => Category::Functions,
+            MainTab::Sequences => Category::Sequences,
             MainTab::Queries => Category::Queries,
             _ => return,
         };
@@ -692,6 +701,15 @@ impl AppView {
                 (pane.connection_index, pane.database_index)
             };
             self.ensure_routines_loaded(connection_index, database_index, cx);
+        }
+        if category == Category::Sequences
+            && let Some(pane) = self.object_pane.as_ref()
+        {
+            let (connection_index, database_index) = {
+                let pane = pane.read(cx);
+                (pane.connection_index, pane.database_index)
+            };
+            self.ensure_sequences_loaded(connection_index, database_index, cx);
         }
         self.clear_object_search_unless_kept(cx);
         // The object list's highlight is gone, so its routine detail should not linger either.

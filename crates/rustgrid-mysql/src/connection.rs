@@ -9,10 +9,10 @@ use rustgrid_core::{
     DatabaseOptions, DriverId, Error, FilterCondition, FilterConjunction, FilterNode,
     FilterOperator, ForeignKeyDef, IndexColumnDef, IndexDef, ObjectDump, ObjectKind,
     ObjectPrivilegeRow, PageRequest, PrivilegeCatalog, QueryResult, Result, RoutineDetails,
-    RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, ScriptSession, TableInfo,
-    TableOptions, TablePage, TableSchema, TableStatus, TriggerDef, UserAccount, UserDetails,
-    UserEdit, ViewDetails, ViewEdit, format_member_list, is_member_list_type, is_numeric_literal,
-    is_numeric_type, parse_member_list,
+    RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, ScriptSession, SequenceInfo,
+    TableInfo, TableOptions, TablePage, TableSchema, TableStatus, TriggerDef, UserAccount,
+    UserDetails, UserEdit, ViewDetails, ViewEdit, format_member_list, is_member_list_type,
+    is_numeric_literal, is_numeric_type, parse_member_list,
 };
 use sqlx::mysql::{MySqlColumn, MySqlRow};
 use sqlx::{
@@ -87,6 +87,11 @@ impl MysqlConnection {
     /// MySQL-protocol proxy): every generated statement is rendered for the text protocol instead.
     fn text_protocol(&self) -> bool {
         self.text_protocol.load(Ordering::Relaxed)
+    }
+
+    /// Which MySQL-protocol engine (MySQL, MariaDB or StarRocks) this connection reaches.
+    pub(crate) fn engine_kind(&self) -> Engine {
+        self.engine
     }
 
     /// Mark the pool for the text protocol after a prepared catalog query failed. A proxy that
@@ -1908,6 +1913,37 @@ impl Connection for MysqlConnection {
             }
             Err(error) => Err(error),
         }
+    }
+
+    async fn list_sequences(&self, database: &str) -> Result<Vec<SequenceInfo>> {
+        crate::sequence::list_sequences(self, database).await
+    }
+
+    async fn sequence_details(&self, database: &str, name: &str) -> Result<SequenceInfo> {
+        crate::sequence::sequence_details(self, database, name).await
+    }
+
+    fn sequence_update_sql(
+        &self,
+        database: &str,
+        original: &SequenceInfo,
+        modified: &SequenceInfo,
+        reset: bool,
+    ) -> Vec<String> {
+        crate::sequence::sequence_update_sql(database, original, modified, reset)
+    }
+
+    async fn save_sequence(
+        &self,
+        database: &str,
+        original: &SequenceInfo,
+        modified: &SequenceInfo,
+        reset: bool,
+    ) -> Result<()> {
+        for statement in crate::sequence::sequence_update_sql(database, original, modified, reset) {
+            self.execute_query(Some(database), &statement).await?;
+        }
+        Ok(())
     }
 
     async fn backup_object_metadata(

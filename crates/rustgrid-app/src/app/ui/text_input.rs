@@ -90,6 +90,7 @@ pub(crate) struct TextInput {
     clearable: bool,
     bare: bool,
     readonly: bool,
+    enabled: bool,
     text_size: Option<f32>,
     size: Option<Size>,
     /// The entity's own focus handle. Callers focus this one; the render pass forwards focus to
@@ -141,6 +142,7 @@ impl TextInput {
             clearable: options.clearable,
             bare: options.bare,
             readonly: options.readonly,
+            enabled: true,
             text_size: options.text_size,
             size: options.size,
             focus: cx.focus_handle(),
@@ -211,6 +213,16 @@ impl TextInput {
     /// cell opens this way: the current type is shown but a keystroke starts a new one.
     pub(crate) fn select_all(&mut self, cx: &mut Context<Self>) {
         self.pending.push(Pending::SelectAll);
+        cx.notify();
+    }
+
+    /// Enables or disables the field. A disabled field keeps its text but rejects focus and
+    /// edits.
+    pub(crate) fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.enabled == enabled {
+            return;
+        }
+        self.enabled = enabled;
         cx.notify();
     }
 
@@ -470,6 +482,7 @@ impl Render for TextInput {
             .focus_ring(false)
             .cleanable(self.clearable)
             .readonly(self.readonly)
+            .disabled(!self.enabled)
             .text_size(px(self.text_size.unwrap_or(DEFAULT_TEXT_SIZE)));
         if self.masked {
             // The kit's own eye button flips the input state's masked presentation, so the value is

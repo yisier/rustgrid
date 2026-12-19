@@ -9,6 +9,8 @@ pub mod options;
 pub mod portable;
 pub mod registry;
 pub mod routine;
+pub mod script;
+pub mod sequence;
 pub mod spatial;
 pub mod split;
 pub mod sync;
@@ -47,6 +49,8 @@ pub use options::{ConnectionOptions, TlsMode, TlsOptions, TunnelAuth, TunnelKind
 pub use portable::{LogicalType, map_schema, map_table_name};
 pub use registry::{BuiltinDriverSource, DriverRegistry, DriverSource};
 pub use routine::{RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind};
+pub use script::{TableScript, table_script};
+pub use sequence::{SequenceInfo, SequenceStartEdit};
 pub use sync::{
     CellChange, DataDiff, RowChange, RowChangeKind, SchemaChange, SchemaChangeKind,
     column_type_text, delete_row_change, diff_columns, diff_rows, diff_schema, insert_row_change,

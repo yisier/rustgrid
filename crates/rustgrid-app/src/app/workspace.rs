@@ -29,29 +29,35 @@ impl AppView {
             .filter(|node| matches!(node.status, ConnectionStatus::Connected(_)))
             .map(|node| node.profile.id.clone())
             .collect();
-        let queries = self
-            .queries
-            .iter()
-            .map(|tab| {
-                // A saved query without unsaved edits reloads from its file.
-                let clean_file = tab.saved_path.is_some() && tab.sql == tab.baseline;
-                SessionQuery {
-                    connection_id: tab
-                        .connection_index
-                        .and_then(|index| self.connections.get(index))
-                        .map(|node| node.profile.id.clone()),
-                    group_id: tab.batch.as_ref().map(|batch| batch.group_id),
-                    database: tab.database.clone(),
-                    schema: tab.schema.clone(),
-                    name: tab.name.clone(),
-                    saved_path: tab.saved_path.clone(),
-                    sql: (!clean_file).then(|| tab.sql.clone()),
-                    caret: tab.caret,
-                }
-            })
-            .collect();
+        let mut queries = Vec::new();
+        let mut saved_active_query = None;
+        for (index, tab) in self.queries.iter().enumerate() {
+            // Sequence property pages are transient views of one catalog object, not workspace
+            // documents; they are not saved or restored as query tabs.
+            if tab.sequence.is_some() {
+                continue;
+            }
+            if self.active_query == Some(index) {
+                saved_active_query = Some(queries.len());
+            }
+            // A saved query without unsaved edits reloads from its file.
+            let clean_file = tab.saved_path.is_some() && tab.sql == tab.baseline;
+            queries.push(SessionQuery {
+                connection_id: tab
+                    .connection_index
+                    .and_then(|index| self.connections.get(index))
+                    .map(|node| node.profile.id.clone()),
+                group_id: tab.batch.as_ref().map(|batch| batch.group_id),
+                database: tab.database.clone(),
+                schema: tab.schema.clone(),
+                name: tab.name.clone(),
+                saved_path: tab.saved_path.clone(),
+                sql: (!clean_file).then(|| tab.sql.clone()),
+                caret: tab.caret,
+            });
+        }
         let mut tables: Vec<SessionTable> = Vec::new();
-        let mut active = self.active_query.map(SessionActive::Query);
+        let mut active = saved_active_query.map(SessionActive::Query);
         for grid in &self.grids {
             let state = &grid.read(cx).state;
             // Query result grids belong to their query tab and are not restored.

@@ -8,7 +8,7 @@ use rustgrid_core::{
     BackupObjectKind, CellValue, CheckDef, ColumnDef, ColumnInfo, Connection, DatabaseInfo,
     DatabaseOptions, DriverId, Error, FilterNode, ForeignKeyDef, IndexColumnDef, IndexDef,
     ObjectDump, ObjectKind, ObjectPrivilegeRow, PageRequest, PrivilegeCatalog, QueryResult, Result,
-    RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate,
+    RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, SequenceInfo,
     ServerSecurableGrant, TableInfo, TableOptions, TablePage, TableSchema, TableStatus, TriggerDef,
     UniqueKeyDef, UserAccount, UserDetails, UserEdit, UserEditSection, UserMapping, ViewDetails,
     ViewEdit, ViewInfo,
@@ -871,6 +871,9 @@ impl Connection for SqlServerConnection {
             }
         }
         schema_def.triggers.clear();
+        // The copied table starts from the new definition; its identity values come with the
+        // copied rows rather than from the source's current seed.
+        schema_def.options.auto_increment.clear();
         let create = self.table_schema_sql(
             database,
             &format!("{new_schema}.{new_bare}"),
@@ -1168,6 +1171,37 @@ impl Connection for SqlServerConnection {
         Ok(Vec::new())
     }
 
+    async fn list_sequences(&self, database: &str) -> Result<Vec<SequenceInfo>> {
+        crate::sequence::list_sequences(self, database).await
+    }
+
+    async fn sequence_details(&self, database: &str, name: &str) -> Result<SequenceInfo> {
+        crate::sequence::sequence_details(self, database, name).await
+    }
+
+    fn sequence_update_sql(
+        &self,
+        database: &str,
+        original: &SequenceInfo,
+        modified: &SequenceInfo,
+        reset: bool,
+    ) -> Vec<String> {
+        crate::sequence::sequence_update_sql(database, original, modified, reset)
+    }
+
+    async fn save_sequence(
+        &self,
+        database: &str,
+        original: &SequenceInfo,
+        modified: &SequenceInfo,
+        reset: bool,
+    ) -> Result<()> {
+        for statement in crate::sequence::sequence_update_sql(database, original, modified, reset) {
+            self.execute_batch(Some(database), &statement).await?;
+        }
+        Ok(())
+    }
+
     async fn backup_object_metadata(
         &self,
         database: &str,
@@ -1177,7 +1211,11 @@ impl Connection for SqlServerConnection {
         match kind {
             BackupObjectKind::Table => {
                 let schema = self.table_schema(database, name).await?;
-                let ddl = self.table_schema_sql(database, name, None, &schema);
+                // The dump carries structure only; the current identity counter is data state and
+                // is not part of the `CREATE TABLE` script.
+                let mut ddl_schema = schema.clone();
+                ddl_schema.options.auto_increment.clear();
+                let ddl = self.table_schema_sql(database, name, None, &ddl_schema);
                 let fields = self
                     .columns(database, name)
                     .await?
@@ -1425,7 +1463,9 @@ impl Connection for SqlServerConnection {
             "SELECT c.name, ty.name, c.max_length, c.precision, c.scale, c.is_nullable, \
                     c.is_identity, dc.definition, c.collation_name, \
                     CAST(ep.value AS nvarchar(max)), c.is_computed, cc.definition, \
-                    CASE WHEN pk.column_id IS NULL THEN 0 ELSE 1 END, c.is_sparse \
+                    CASE WHEN pk.column_id IS NULL THEN 0 ELSE 1 END, c.is_sparse, \
+                    CONVERT(nvarchar(64), ic.seed_value), CONVERT(nvarchar(64), ic.increment_value), \
+                    CONVERT(nvarchar(64), ic.last_value) \
              FROM {db}.sys.columns c \
              JOIN {db}.sys.objects o ON o.object_id = c.object_id \
              JOIN {db}.sys.schemas s ON s.schema_id = o.schema_id \
@@ -1436,6 +1476,7 @@ impl Connection for SqlServerConnection {
                ON ep.major_id = c.object_id AND ep.minor_id = c.column_id \
                   AND ep.name = N'MS_Description' AND ep.class = 1 \
              LEFT JOIN {db}.sys.computed_columns cc ON cc.object_id = c.object_id AND cc.column_id = c.column_id \
+             LEFT JOIN {db}.sys.identity_columns ic ON ic.object_id = c.object_id AND ic.column_id = c.column_id \
              LEFT JOIN (SELECT ic.object_id, ic.column_id FROM {db}.sys.indexes i \
                         JOIN {db}.sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id \
                         WHERE i.is_primary_key = 1) pk \
@@ -1452,6 +1493,7 @@ impl Connection for SqlServerConnection {
             .await?;
 
         let mut columns = Vec::with_capacity(column_result.rows.len());
+        let mut identity_current = String::new();
         for row in &column_result.rows {
             let type_name = text_cell(row, 1);
             let max_length = int_cell(row, 2).unwrap_or(0);
@@ -1459,6 +1501,10 @@ impl Connection for SqlServerConnection {
             let scale = int_cell(row, 4).unwrap_or(0);
             let (data_type, length, decimals) =
                 parse_sys_type(&type_name, max_length, precision, scale);
+            let auto_increment = bool_cell(row, 6);
+            if auto_increment && identity_current.is_empty() {
+                identity_current = text_cell(row, 16);
+            }
             columns.push(ColumnDef {
                 name: text_cell(row, 0),
                 data_type,
@@ -1467,10 +1513,19 @@ impl Connection for SqlServerConnection {
                 nullable: bool_cell(row, 5),
                 default: text_cell(row, 7),
                 primary_key: text_cell(row, 12) == "1",
-                auto_increment: bool_cell(row, 6),
+                auto_increment,
                 identity: String::new(),
-                identity_start: String::new(),
-                identity_increment: String::new(),
+                // SQL Server stores a column's `IDENTITY(seed, increment)` on `sys.identity_columns`.
+                identity_start: if auto_increment {
+                    text_cell(row, 14)
+                } else {
+                    String::new()
+                },
+                identity_increment: if auto_increment {
+                    text_cell(row, 15)
+                } else {
+                    String::new()
+                },
                 unsigned: false,
                 zerofill: false,
                 sparse: bool_cell(row, 13),
@@ -1572,7 +1627,7 @@ impl Connection for SqlServerConnection {
                 charset: String::new(),
                 collation,
                 comment: table_comment,
-                auto_increment: String::new(),
+                auto_increment: identity_current,
             },
         })
     }
@@ -1591,6 +1646,27 @@ impl Connection for SqlServerConnection {
             .map(|(schema, bare)| (schema.to_string(), bare.to_string()))
             .unwrap_or_else(|| (DEFAULT_SCHEMA.to_string(), table.to_string()));
         table_schema_sql(&schema, &bare, original, modified)
+    }
+
+    /// Save one schema change. The table script is sent as one plain text batch: a rebuild keeps
+    /// `IDENTITY_INSERT`, a batch-scoped `DECLARE` and a session temp table across the statements
+    /// it emits, which splitting into separate requests would lose. Trigger definitions run one
+    /// per request because `CREATE TRIGGER` must be first in its batch.
+    async fn save_table_schema(
+        &self,
+        database: &str,
+        table: &str,
+        original: Option<&TableSchema>,
+        modified: &TableSchema,
+    ) -> Result<()> {
+        let sql = self.table_schema_sql(database, table, original, modified);
+        if !sql.trim().is_empty() {
+            self.execute_batch(Some(database), &sql).await?;
+        }
+        for statement in self.table_schema_trigger_sql(database, table, original, modified) {
+            self.execute_batch(Some(database), &statement).await?;
+        }
+        Ok(())
     }
 
     fn table_schema_trigger_sql(
@@ -2895,6 +2971,26 @@ fn parse_sys_type(
     }
 }
 
+/// A plain numeric literal (`1`, `-5`, `1.5`) as trimmed text, or `None` when empty/malformed.
+fn numeric_literal(value: &str) -> Option<&str> {
+    let value = value.trim();
+    let digits = value
+        .strip_prefix('-')
+        .or_else(|| value.strip_prefix('+'))
+        .unwrap_or(value);
+    let valid = !digits.is_empty()
+        && digits.matches('.').count() <= 1
+        && digits.chars().all(|ch| ch.is_ascii_digit() || ch == '.')
+        && digits.chars().any(|ch| ch.is_ascii_digit());
+    valid.then_some(value)
+}
+
+/// A valid `IDENTITY(seed, increment)` argument, falling back to 1 when the designer supplied
+/// nothing (or something that is not a plain number).
+fn identity_value(value: &str) -> String {
+    numeric_literal(value).unwrap_or("1").to_string()
+}
+
 fn column_definition(column: &ColumnDef) -> String {
     let mut out = quote_identifier(&column.name);
     // A computed column carries an expression instead of a type.
@@ -2927,7 +3023,11 @@ fn column_definition(column: &ColumnDef) -> String {
         out.push_str(column.collation.trim());
     }
     if column.auto_increment {
-        out.push_str(" IDENTITY(1,1)");
+        out.push_str(" IDENTITY(");
+        out.push_str(&identity_value(&column.identity_start));
+        out.push(',');
+        out.push_str(&identity_value(&column.identity_increment));
+        out.push(')');
     }
     if !column.nullable {
         out.push_str(" NOT NULL");
@@ -3048,12 +3148,13 @@ fn index_comment_statement(schema: &str, table: &str, index: &IndexDef) -> Optio
     })
 }
 
-/// `DROP`/`CREATE TRIGGER` statements for SQL Server's full trigger definitions.
+/// DROP/CREATE TRIGGER statements for SQL Server's full trigger definitions.
 fn trigger_sql(
     schema: &str,
     original: Option<&TableSchema>,
     modified: &TableSchema,
 ) -> Vec<String> {
+    let rebuild = original.is_some_and(|original| identity_rebuild_needed(original, modified));
     let mut statements = Vec::new();
     let original_triggers = original
         .map(|schema| schema.triggers.as_slice())
@@ -3067,7 +3168,7 @@ fn trigger_sql(
             .iter()
             .find(|candidate| candidate.name == trigger.name)
             .is_some_and(|candidate| candidate == trigger);
-        if !unchanged {
+        if !unchanged && !rebuild {
             statements.push(format!(
                 "DROP TRIGGER IF EXISTS {}.{}",
                 quote_identifier(schema),
@@ -3081,14 +3182,17 @@ fn trigger_sql(
         if trigger.statement.trim().is_empty() {
             continue;
         }
-        let unchanged = original
-            .map(|schema| schema.triggers.as_slice())
-            .is_some_and(|triggers| {
-                triggers
-                    .iter()
-                    .find(|candidate| candidate.name == trigger.name)
-                    .is_some_and(|candidate| candidate == trigger)
-            });
+        // Rebuilding the table drops every old trigger with it, so even an unchanged trigger must
+        // be created again.
+        let unchanged = !rebuild
+            && original
+                .map(|schema| schema.triggers.as_slice())
+                .is_some_and(|triggers| {
+                    triggers
+                        .iter()
+                        .find(|candidate| candidate.name == trigger.name)
+                        .is_some_and(|candidate| candidate == trigger)
+                });
         if !unchanged {
             statements.push(
                 trigger
@@ -3101,6 +3205,251 @@ fn trigger_sql(
         }
     }
     statements
+}
+
+/// Whether changing the table needs a rebuild because SQL Server cannot alter an existing
+/// column's `IDENTITY` (on/off, seed or increment) with `ALTER TABLE ... ALTER COLUMN`.
+fn identity_rebuild_needed(original: &TableSchema, modified: &TableSchema) -> bool {
+    for column in &modified.columns {
+        let Some(previous) = original
+            .columns
+            .iter()
+            .find(|candidate| candidate.name == column.name)
+        else {
+            continue;
+        };
+        if previous.auto_increment != column.auto_increment {
+            return true;
+        }
+        if column.auto_increment
+            && (identity_value(&previous.identity_start) != identity_value(&column.identity_start)
+                || identity_value(&previous.identity_increment)
+                    != identity_value(&column.identity_increment))
+        {
+            return true;
+        }
+    }
+    // A dropped identity column replaced by a new identity column: the plain ALTER path adds the
+    // new column before dropping the old one, and SQL Server rejects a second identity column.
+    let original_identity = original.columns.iter().find(|column| column.auto_increment);
+    let modified_identity = modified.columns.iter().find(|column| column.auto_increment);
+    matches!(
+        (original_identity, modified_identity),
+        (Some(old), Some(new)) if old.name != new.name
+    )
+}
+
+/// `DBCC CHECKIDENT` applying `modified.options.auto_increment` (the current identity value) when
+/// the table has an identity column and the value is a valid number.
+fn identity_reseed_statement(qualified: &str, modified: &TableSchema) -> Option<String> {
+    if !modified.columns.iter().any(|column| column.auto_increment) {
+        return None;
+    }
+    let value = numeric_literal(&modified.options.auto_increment)?;
+    Some(format!(
+        "DBCC CHECKIDENT ({}, RESEED, {})",
+        quote_literal(qualified),
+        value
+    ))
+}
+
+/// `DBCC CHECKIDENT` when an existing identity column's current value was edited in the Options
+/// tab without rebuilding the table.
+fn identity_reseed_delta_statement(
+    qualified: &str,
+    original: &TableSchema,
+    modified: &TableSchema,
+) -> Option<String> {
+    if !modified.columns.iter().any(|column| column.auto_increment) {
+        return None;
+    }
+    if original.options.auto_increment.trim() == modified.options.auto_increment.trim() {
+        return None;
+    }
+    let value = numeric_literal(&modified.options.auto_increment)?;
+    Some(format!(
+        "DBCC CHECKIDENT ({}, RESEED, {})",
+        quote_literal(qualified),
+        value
+    ))
+}
+
+/// The T-SQL blocks that save the foreign keys other tables hold against `qualified` into a
+/// session temp table and drop them, so the table can be dropped and rebuilt. The saved DDL is
+/// replayed by [`recreate_incoming_foreign_keys_sql`] once the replacement table is in place.
+fn capture_incoming_foreign_keys_sql(qualified: &str) -> Vec<String> {
+    let table_literal = quote_literal(qualified);
+    vec![
+        "IF OBJECT_ID(N'tempdb..#rg_rebuild_fk') IS NOT NULL DROP TABLE #rg_rebuild_fk".to_string(),
+        "CREATE TABLE #rg_rebuild_fk (ddl nvarchar(max))".to_string(),
+        format!(
+            r#"INSERT INTO #rg_rebuild_fk (ddl)
+SELECT N'ALTER TABLE ' + QUOTENAME(OBJECT_SCHEMA_NAME(fk.parent_object_id)) + N'.' + QUOTENAME(OBJECT_NAME(fk.parent_object_id))
+     + N' WITH ' + CASE WHEN fk.is_not_trusted = 1 THEN N'NOCHECK' ELSE N'CHECK' END
+     + N' ADD CONSTRAINT ' + QUOTENAME(fk.name) + N' FOREIGN KEY ('
+     + STUFF((SELECT N', ' + QUOTENAME(c.name)
+              FROM sys.foreign_key_columns fkc
+              JOIN sys.columns c ON c.object_id = fkc.parent_object_id AND c.column_id = fkc.parent_column_id
+              WHERE fkc.constraint_object_id = fk.object_id
+              ORDER BY fkc.constraint_column_id
+              FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 2, N'')
+     + N') REFERENCES ' + QUOTENAME(OBJECT_SCHEMA_NAME(fk.referenced_object_id)) + N'.' + QUOTENAME(OBJECT_NAME(fk.referenced_object_id)) + N' ('
+     + STUFF((SELECT N', ' + QUOTENAME(c.name)
+              FROM sys.foreign_key_columns fkc
+              JOIN sys.columns c ON c.object_id = fkc.referenced_object_id AND c.column_id = fkc.referenced_column_id
+              WHERE fkc.constraint_object_id = fk.object_id
+              ORDER BY fkc.constraint_column_id
+              FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 2, N'')
+     + N')'
+     + CASE fk.delete_referential_action WHEN 1 THEN N' ON DELETE CASCADE' WHEN 2 THEN N' ON DELETE SET NULL' WHEN 3 THEN N' ON DELETE SET DEFAULT' ELSE N'' END
+     + CASE fk.update_referential_action WHEN 1 THEN N' ON UPDATE CASCADE' WHEN 2 THEN N' ON UPDATE SET NULL' WHEN 3 THEN N' ON UPDATE SET DEFAULT' ELSE N'' END
+     + CASE WHEN fk.is_not_for_replication = 1 THEN N' NOT FOR REPLICATION' ELSE N'' END
+     + N';'
+FROM sys.foreign_keys fk
+WHERE fk.referenced_object_id = OBJECT_ID({table_literal})
+  AND fk.parent_object_id <> fk.referenced_object_id
+  AND fk.is_ms_shipped = 0"#,
+            table_literal = table_literal
+        ),
+        format!(
+            r#"DECLARE @rg_fk_drop nvarchar(max) = N''
+SELECT @rg_fk_drop = @rg_fk_drop + N'ALTER TABLE ' + QUOTENAME(OBJECT_SCHEMA_NAME(fk.parent_object_id)) + N'.' + QUOTENAME(OBJECT_NAME(fk.parent_object_id)) + N' DROP CONSTRAINT ' + QUOTENAME(fk.name) + N';'
+FROM sys.foreign_keys fk
+WHERE fk.referenced_object_id = OBJECT_ID({table_literal})
+  AND fk.parent_object_id <> fk.referenced_object_id
+  AND fk.is_ms_shipped = 0
+IF @rg_fk_drop <> N'' EXEC sp_executesql @rg_fk_drop"#,
+            table_literal = table_literal
+        ),
+    ]
+}
+
+/// Replay the foreign keys captured by [`capture_incoming_foreign_keys_sql`] against the rebuilt
+/// table, then drop the session temp table.
+fn recreate_incoming_foreign_keys_sql() -> String {
+    r#"DECLARE @rg_fk_add nvarchar(max) = N''
+SELECT @rg_fk_add = @rg_fk_add + ddl FROM #rg_rebuild_fk
+IF @rg_fk_add <> N'' EXEC sp_executesql @rg_fk_add
+DROP TABLE #rg_rebuild_fk"#
+        .to_string()
+}
+
+/// Rebuild `table` with `modified`'s columns and identity definition: SQL Server cannot add,
+/// remove or change an `IDENTITY` on an existing column in place. The old table is copied into a
+/// temporary table under the new definition (identity values included via `IDENTITY_INSERT`),
+/// dropped, and the replacement renamed into place; its constraints, indexes, triggers (in
+/// [`trigger_sql`]) and comments are then recreated. Foreign keys held by other tables are saved
+/// and replayed around the drop.
+fn rebuild_table_sql(
+    schema: &str,
+    table: &str,
+    original: &TableSchema,
+    modified: &TableSchema,
+) -> String {
+    let qualified = format!("{}.{}", quote_identifier(schema), quote_identifier(table));
+    let temp_bare = copy_identifier(table, "RGRB", 0);
+    let temp_qualified = format!(
+        "{}.{}",
+        quote_identifier(schema),
+        quote_identifier(&temp_bare)
+    );
+    let mut statements = vec![format!("DROP TABLE IF EXISTS {temp_qualified}")];
+    let definitions: Vec<String> = modified.columns.iter().map(column_definition).collect();
+    statements.push(format!(
+        "CREATE TABLE {temp_qualified} (\n    {}\n)",
+        definitions.join(",\n    ")
+    ));
+
+    // Copy every column both definitions hold (computed and rowversion columns are engine-owned).
+    let copy_columns: Vec<&ColumnDef> = modified
+        .columns
+        .iter()
+        .filter(|column| {
+            let copyable_type = !matches!(
+                column.data_type.trim().to_ascii_lowercase().as_str(),
+                "timestamp" | "rowversion"
+            );
+            copyable_type
+                && column.generated.trim().is_empty()
+                && original.columns.iter().any(|previous| {
+                    previous.name == column.name
+                        && previous.generated.trim().is_empty()
+                        && !matches!(
+                            previous.data_type.trim().to_ascii_lowercase().as_str(),
+                            "timestamp" | "rowversion"
+                        )
+                })
+        })
+        .collect();
+    if !copy_columns.is_empty() {
+        let column_list = copy_columns
+            .iter()
+            .map(|column| quote_identifier(&column.name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let insert = format!(
+            "INSERT INTO {temp_qualified} ({column_list}) SELECT {column_list} FROM {qualified}"
+        );
+        let writes_identity = modified.columns.iter().any(|column| {
+            column.auto_increment
+                && copy_columns
+                    .iter()
+                    .any(|copied| copied.name.eq_ignore_ascii_case(&column.name))
+        });
+        if writes_identity {
+            statements.push(format!(
+                "SET IDENTITY_INSERT {temp_qualified} ON\n{insert}\nSET IDENTITY_INSERT {temp_qualified} OFF"
+            ));
+        } else {
+            statements.push(insert);
+        }
+    }
+    statements.extend(capture_incoming_foreign_keys_sql(&qualified));
+    statements.push(format!("DROP TABLE {qualified}"));
+    statements.push(format!(
+        "EXEC sp_rename N'{}.{}', N'{}'",
+        escape_literal_part(schema),
+        escape_literal_part(&temp_bare),
+        escape_literal_part(table)
+    ));
+
+    let primary: Vec<String> = modified
+        .columns
+        .iter()
+        .filter(|column| column.primary_key)
+        .map(|column| quote_identifier(&column.name))
+        .collect();
+    if !primary.is_empty() {
+        statements.push(format!(
+            "ALTER TABLE {qualified} ADD CONSTRAINT {} PRIMARY KEY ({})",
+            quote_identifier(&format!("PK_{table}")),
+            primary.join(", ")
+        ));
+    }
+    for body in unique_key_definitions(&modified.unique_keys) {
+        statements.push(format!("ALTER TABLE {qualified} ADD {body}"));
+    }
+    for body in check_definitions(&modified.checks) {
+        statements.push(format!("ALTER TABLE {qualified} ADD {body}"));
+    }
+    for body in foreign_key_definitions(&modified.foreign_keys) {
+        statements.push(format!("ALTER TABLE {qualified} ADD {body}"));
+    }
+    statements.extend(create_index_statements(&qualified, &modified.indexes));
+    statements.extend(
+        modified
+            .indexes
+            .iter()
+            .filter(|index| !index.primary)
+            .filter_map(|index| index_comment_statement(schema, table, index)),
+    );
+    // The old table (and its extended properties) is gone, so every comment is written again.
+    statements.extend(comment_statements(schema, table, None, modified));
+    if let Some(reseed) = identity_reseed_statement(&qualified, modified) {
+        statements.push(reseed);
+    }
+    statements.push(recreate_incoming_foreign_keys_sql());
+    statements.join(";\n")
 }
 
 fn table_schema_sql(
@@ -3146,9 +3495,15 @@ fn table_schema_sql(
                     .filter_map(|index| index_comment_statement(schema, table, index)),
             );
             statements.extend(comments);
+            if let Some(reseed) = identity_reseed_statement(&qualified, modified) {
+                statements.push(reseed);
+            }
             statements.join(";\n")
         }
         Some(original) => {
+            if identity_rebuild_needed(original, modified) {
+                return rebuild_table_sql(schema, table, original, modified);
+            }
             let mut statements: Vec<String> = Vec::new();
             let original_columns: std::collections::HashMap<&str, &ColumnDef> = original
                 .columns
@@ -3214,12 +3569,20 @@ fn table_schema_sql(
                         || previous.sparse != column.sparse)
                 {
                     let mut definition = column_definition(column);
-                    // `ALTER COLUMN` cannot carry DEFAULT/IDENTITY clauses.
+                    // `ALTER COLUMN` cannot carry DEFAULT/IDENTITY clauses. The IDENTITY clause is
+                    // removed as a whole so the `NOT NULL` (and SPARSE) after it survive: cutting
+                    // the string at the keyword used to turn an identity column into `NULL`.
                     if let Some(index) = definition.find(" DEFAULT ") {
                         definition.truncate(index);
                     }
-                    if let Some(index) = definition.find(" IDENTITY") {
-                        definition.truncate(index);
+                    if let Some(index) = definition.find(" IDENTITY(") {
+                        let end = definition[index..]
+                            .find(')')
+                            .map(|offset| index + offset + 1);
+                        match end {
+                            Some(end) => definition.replace_range(index..end, ""),
+                            None => definition.truncate(index),
+                        }
                     }
                     // A NOT NULL column needs an explicit nullability clause.
                     if !definition.to_ascii_uppercase().contains("NOT NULL") {
@@ -3385,6 +3748,9 @@ fn table_schema_sql(
             }
 
             statements.extend(comments);
+            if let Some(reseed) = identity_reseed_delta_statement(&qualified, original, modified) {
+                statements.push(reseed);
+            }
             statements.join(";\n")
         }
     }
@@ -3596,6 +3962,191 @@ mod tests {
         assert!(sql.contains("[id] bigint IDENTITY(1,1)"), "{sql}");
         assert!(sql.contains("[name] nvarchar(255)"), "{sql}");
         assert!(sql.contains("[payload] varbinary(max)"), "{sql}");
+    }
+
+    #[test]
+    fn identity_uses_its_seed_and_increment_with_a_one_one_fallback() {
+        let mut column = ColumnDef {
+            name: "id".to_string(),
+            data_type: "bigint".to_string(),
+            nullable: false,
+            auto_increment: true,
+            identity_start: "100".to_string(),
+            identity_increment: "5".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            column_definition(&column),
+            "[id] bigint IDENTITY(100,5) NOT NULL"
+        );
+        // Empty or malformed designer values fall back to SQL Server's default (1,1) rather than
+        // emitting invalid DDL.
+        column.identity_start = String::new();
+        column.identity_increment = "1; DROP TABLE x".to_string();
+        assert_eq!(
+            column_definition(&column),
+            "[id] bigint IDENTITY(1,1) NOT NULL"
+        );
+        // A new identity column added to an existing table carries the same seed/increment.
+        let original = base_schema();
+        let mut modified = base_schema();
+        modified.columns.push(ColumnDef {
+            name: "seq".to_string(),
+            data_type: "bigint".to_string(),
+            nullable: false,
+            auto_increment: true,
+            identity_start: "10".to_string(),
+            identity_increment: "2".to_string(),
+            ..Default::default()
+        });
+        let sql = table_schema_sql("dbo", "t", Some(&original), &modified);
+        assert!(
+            sql.contains("ALTER TABLE [dbo].[t] ADD [seq] bigint IDENTITY(10,2) NOT NULL"),
+            "{sql}"
+        );
+        // Changing the type of an existing identity column keeps `NOT NULL` and only drops the
+        // IDENTITY clause from `ALTER COLUMN` (which cannot carry it).
+        let mut original = base_schema();
+        original.columns[0].auto_increment = true;
+        original.columns[0].identity_start = "1".to_string();
+        original.columns[0].identity_increment = "1".to_string();
+        let mut modified = original.clone();
+        modified.columns[0].data_type = "bigint".to_string();
+        let sql = table_schema_sql("dbo", "t", Some(&original), &modified);
+        assert!(
+            sql.contains("ALTER TABLE [dbo].[t] ALTER COLUMN [id] bigint NOT NULL"),
+            "{sql}"
+        );
+        assert!(!sql.contains("IDENTITY"), "{sql}");
+    }
+
+    #[test]
+    fn options_tab_reseed_and_identity_rebuild() {
+        let mut original = base_schema();
+        original.columns[0].auto_increment = true;
+        original.columns[0].identity_start = "1".to_string();
+        original.columns[0].identity_increment = "1".to_string();
+        original.options.auto_increment = "2".to_string();
+
+        // Editing only 当前标识值 on an existing table is just `DBCC CHECKIDENT`.
+        let mut modified = original.clone();
+        modified.options.auto_increment = "50".to_string();
+        let sql = table_schema_sql("dbo", "t", Some(&original), &modified);
+        assert_eq!(sql, "DBCC CHECKIDENT (N'[dbo].[t]', RESEED, 50)");
+
+        // A new table applies the current identity value after CREATE TABLE.
+        let mut fresh = original.clone();
+        fresh.options.auto_increment = "7".to_string();
+        let sql = table_schema_sql("dbo", "t", None, &fresh);
+        assert!(sql.contains("IDENTITY(1,1)"), "{sql}");
+        assert!(
+            sql.contains("DBCC CHECKIDENT (N'[dbo].[t]', RESEED, 7)"),
+            "{sql}"
+        );
+
+        // Changing 标识种子 / 标识增量 on an existing table rebuilds it: SQL Server has no
+        // `ALTER COLUMN` form for IDENTITY. The table's own constraints, indexes, comments and
+        // any foreign keys other tables hold are replayed around the swap.
+        let mut rebuilt = original.clone();
+        rebuilt.columns[0].identity_start = "100".to_string();
+        rebuilt.columns[0].identity_increment = "5".to_string();
+        rebuilt.indexes.push(IndexDef {
+            name: "ix_id".to_string(),
+            columns: vec![IndexColumnDef::new("id")],
+            unique: false,
+            primary: false,
+            index_type: "NONCLUSTERED".to_string(),
+            comment: "lookup".to_string(),
+        });
+        rebuilt.options.comment = "people".to_string();
+        let sql = table_schema_sql("dbo", "t", Some(&original), &rebuilt);
+        assert!(
+            sql.contains("DROP TABLE IF EXISTS [dbo].[t_RGRB0]"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains(
+                "CREATE TABLE [dbo].[t_RGRB0] (\n    [id] int IDENTITY(100,5) NOT NULL\n)"
+            ),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("SET IDENTITY_INSERT [dbo].[t_RGRB0] ON\nINSERT INTO [dbo].[t_RGRB0] ([id]) SELECT [id] FROM [dbo].[t]\nSET IDENTITY_INSERT [dbo].[t_RGRB0] OFF"),
+            "{sql}"
+        );
+        assert!(sql.contains("#rg_rebuild_fk"), "{sql}");
+        assert!(sql.contains("DROP TABLE [dbo].[t];"), "{sql}");
+        assert!(sql.contains("EXEC sp_rename N'dbo.t_RGRB0', N't'"), "{sql}");
+        assert!(
+            sql.contains("CREATE NONCLUSTERED INDEX [ix_id] ON [dbo].[t] ([id])"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("@name=N'MS_Description', @value=N'lookup'"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("DBCC CHECKIDENT (N'[dbo].[t]', RESEED, 2)"),
+            "{sql}"
+        );
+        assert!(sql.contains("EXEC sp_executesql @rg_fk_add"), "{sql}");
+
+        // Removing the identity flag from an existing column also rebuilds, copying the values
+        // explicitly into a plain column (no IDENTITY_INSERT needed).
+        let mut plain = original.clone();
+        plain.columns[0].auto_increment = false;
+        plain.options.auto_increment.clear();
+        let sql = table_schema_sql("dbo", "t", Some(&original), &plain);
+        assert!(
+            sql.contains("CREATE TABLE [dbo].[t_RGRB0] (\n    [id] int NOT NULL\n)"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("INSERT INTO [dbo].[t_RGRB0] ([id]) SELECT [id] FROM [dbo].[t]"),
+            "{sql}"
+        );
+        assert!(!sql.contains("IDENTITY"), "{sql}");
+
+        // Moving the identity to another column needs the rebuild too.
+        let mut moved = base_schema();
+        moved.columns.push(ColumnDef {
+            name: "seq".to_string(),
+            data_type: "bigint".to_string(),
+            nullable: false,
+            auto_increment: true,
+            identity_start: "1".to_string(),
+            identity_increment: "1".to_string(),
+            ..Default::default()
+        });
+        let sql = table_schema_sql("dbo", "t", Some(&original), &moved);
+        assert!(
+            sql.contains("CREATE TABLE [dbo].[t_RGRB0] (\n    [id] int NOT NULL,\n    [seq] bigint IDENTITY(1,1) NOT NULL\n)"),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn rebuild_recreates_unchanged_triggers() {
+        let mut original = base_schema();
+        original.columns[0].auto_increment = true;
+        original.columns[0].identity_start = "1".to_string();
+        original.columns[0].identity_increment = "1".to_string();
+        original.triggers.push(TriggerDef {
+            name: "trg".to_string(),
+            statement: "CREATE TRIGGER [trg] ON [dbo].[t] AFTER INSERT AS SELECT 1".to_string(),
+            ..TriggerDef::default()
+        });
+        let mut modified = original.clone();
+        modified.columns[0].identity_start = "10".to_string();
+        let statements = trigger_sql("dbo", Some(&original), &modified);
+        assert_eq!(statements.len(), 1);
+        assert!(
+            statements[0].contains("CREATE TRIGGER [trg]"),
+            "{statements:?}"
+        );
+        // Without an identity change the unchanged trigger is left alone.
+        let same = trigger_sql("dbo", Some(&original), &original);
+        assert!(same.is_empty(), "{same:?}");
     }
 
     #[test]

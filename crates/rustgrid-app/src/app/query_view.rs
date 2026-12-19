@@ -10,8 +10,12 @@ impl AppView {
         _window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
-        let (is_routine, is_view) = match self.queries.get(query_index) {
-            Some(query) => (query.routine.is_some(), query.view.is_some()),
+        let (is_routine, is_view, is_sequence) = match self.queries.get(query_index) {
+            Some(query) => (
+                query.routine.is_some(),
+                query.view.is_some(),
+                query.sequence.is_some(),
+            ),
             None => return div().into_any_element(),
         };
         if is_routine {
@@ -19,6 +23,9 @@ impl AppView {
         }
         if is_view {
             return self.render_view_view(query_index, cx);
+        }
+        if is_sequence {
+            return self.render_sequence_view(query_index, cx);
         }
         self.sync_query_selection(query_index, cx);
         let theme = self.theme;

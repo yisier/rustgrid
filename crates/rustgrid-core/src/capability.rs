@@ -29,6 +29,8 @@ pub enum DriverCapability {
     Documents,
     /// Database-scoped extensions (PostgreSQL's `CREATE EXTENSION`).
     Extensions,
+    /// Database sequences (PostgreSQL, Oracle, SQL Server, MariaDB, Dameng).
+    Sequences,
     /// The data grid is a read-only projection of the table (ClickHouse).
     ///
     /// Some engines cannot locate a single row: ClickHouse has no unique constraint, its

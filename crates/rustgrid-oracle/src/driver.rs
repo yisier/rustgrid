@@ -214,7 +214,8 @@ impl Driver for OracleDriver {
             capabilities: DriverCapabilities::none()
                 .with(DriverCapability::Users)
                 .with(DriverCapability::Routines)
-                .with(DriverCapability::Schemas),
+                .with(DriverCapability::Schemas)
+                .with(DriverCapability::Sequences),
             database_editor: self.database_editor(),
             connection_form: ConnectionFormSpec {
                 home: ConnectionHomePage::Network,

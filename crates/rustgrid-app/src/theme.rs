@@ -119,6 +119,7 @@ pub struct Theme {
     pub icon_functions: u32,
     /// Tint of the stored-procedure icon (the function icon reuses [`Theme::icon_functions`]).
     pub icon_procedure: u32,
+    pub icon_sequences: u32,
     pub icon_queries: u32,
     pub icon_backups: u32,
     pub icon_users: u32,
@@ -193,6 +194,7 @@ impl Theme {
             icon_views: 0x3b82f6,
             icon_functions: 0xd97706,
             icon_procedure: 0x7c3aed,
+            icon_sequences: 0x0ea5e9,
             icon_queries: 0x0d9488,
             icon_backups: 0xca8a04,
             icon_users: 0xd97706,
@@ -260,6 +262,7 @@ impl Theme {
             icon_views: 0x60a5fa,
             icon_functions: 0xfbbf24,
             icon_procedure: 0xa78bfa,
+            icon_sequences: 0x38bdf8,
             icon_queries: 0x2dd4bf,
             icon_backups: 0xfacc15,
             icon_users: 0xfbbf24,

@@ -25,7 +25,9 @@ impl TableDesignView {
             | DesignerColumnOption::Collation
             | DesignerColumnOption::IdentityGeneration
             | DesignerColumnOption::IdentityStart
-            | DesignerColumnOption::IdentityIncrement => {}
+            | DesignerColumnOption::IdentitySeed
+            | DesignerColumnOption::IdentityIncrement
+            | DesignerColumnOption::IdentityCurrent => {}
         }
     }
 }
@@ -601,6 +603,9 @@ impl TableDesignView {
         let content_width: f32 = DESIGN_GUTTER_WIDTH + widths.iter().sum::<f32>();
 
         let columns = self.schema.columns.clone();
+        let auto_increment_editable: Vec<bool> = (0..columns.len())
+            .map(|row| self.auto_increment_editable(row))
+            .collect();
         let selected = self.selected_field;
         // Cell-range selection, painted exactly like the table grid: a cell is selected when one
         // of the ranges contains it.
@@ -801,6 +806,7 @@ impl TableDesignView {
                                         &weak,
                                         field_column_text(*kind).and_then(editor_for),
                                         default_anchor,
+                                        auto_increment_editable.get(row).copied().unwrap_or(false),
                                     ));
                                 }
                                 row_element
@@ -888,9 +894,9 @@ impl TableDesignView {
 
     /// The per-column detail panel. Its controls come from the engine's
     /// [`TableDesignerSpec::column_options`], so MySQL/MariaDB show 自动递增 / 无符号 / 填充零 while
-    /// SQL Server shows 排序规则 / 稀疏, and every engine gets 默认. A control the engine cannot use
-    /// on the selected column (SQL Server's `IDENTITY` on a column the table already has, an
-    /// auto-increment on a text column) is left out rather than shown dead.
+    /// SQL Server shows 排序规则 / 稀疏 plus 自动递增 / 标识种子 / 增量 / 当前标识值 for a numeric identity
+    /// column, and every engine gets 默认. A control the engine cannot use on the selected column
+    /// (an auto-increment on a text or computed column) is left out rather than shown dead.
     fn render_detail(&self) -> Div {
         let theme = self.theme;
         let enabled = self.selected_field.is_some();
@@ -901,34 +907,38 @@ impl TableDesignView {
         // Where the engine accepts an auto-increment: on a type of its list, and — for an engine
         // that cannot change a column the table already has (SQL Server's `IDENTITY`) — only on a
         // column the table does not have yet, or in a brand-new table.
-        let rule = &self.designer.auto_increment;
-        let column_is_new = column
-            .map(|column| {
-                self.original.as_ref().is_none_or(|original| {
-                    !original
-                        .columns
-                        .iter()
-                        .any(|existing| existing.name == column.name)
-                })
-            })
-            .unwrap_or(false);
-        let identity_editable = column
-            .map(|column| {
-                (rule.change_existing || self.is_new || column_is_new)
-                    && (column.auto_increment || rule.allows(&column.data_type))
-            })
-            .unwrap_or(false);
-        // The identity sequence controls only apply to a column that is an identity (or was just
-        // turned into one through the 自动递增 check box); a serial column keeps its own sequence
-        // and leaves them out.
-        let identity_options = column
-            .map(|column| column.auto_increment && !column.identity.trim().is_empty())
-            .unwrap_or(false);
-        let identity_controls = self
+        let identity_editable = self
+            .selected_field
+            .is_some_and(|index| self.auto_increment_editable(index));
+        let generation_controls = self
             .designer
             .column_options
-            .iter()
-            .any(|option| matches!(option, DesignerColumnOption::IdentityGeneration));
+            .contains(&DesignerColumnOption::IdentityGeneration);
+        let bounds_controls = self.designer.column_options.iter().any(|option| {
+            matches!(
+                option,
+                DesignerColumnOption::IdentityStart
+                    | DesignerColumnOption::IdentitySeed
+                    | DesignerColumnOption::IdentityIncrement
+                    | DesignerColumnOption::IdentityCurrent
+            )
+        });
+        let identity_controls = generation_controls || bounds_controls;
+        // The identity settings only appear for a column the engine accepts an identity on (or
+        // one that already is the identity column): SQL Server shows them for a numeric,
+        // non-computed column once it is the identity, and leaves text/computed columns out.
+        // A PostgreSQL serial column has no identity of its own (empty `identity`) and keeps its
+        // sequence controls out too.
+        let identity_options = column
+            .map(|column| {
+                column.auto_increment
+                    && if generation_controls {
+                        !column.identity.trim().is_empty()
+                    } else {
+                        bounds_controls && identity_editable
+                    }
+            })
+            .unwrap_or(false);
 
         let mut rows: Vec<AnyElement> = Vec::new();
         for option in self.designer.column_options.iter().copied() {
@@ -940,8 +950,8 @@ impl TableDesignView {
                 continue;
             }
             // A control the engine cannot use on the selected column is left out entirely rather
-            // than shown dead: SQL Server's `IDENTITY` (one numeric column per table, and only on a
-            // new one), or MySQL's `AUTO_INCREMENT` on a type it cannot carry.
+            // than shown dead: SQL Server's `IDENTITY` on a text or computed column (or a second
+            // identity column), or MySQL's `AUTO_INCREMENT` on a type it cannot carry.
             if option == DesignerColumnOption::AutoIncrement && !identity_editable {
                 continue;
             }
@@ -949,7 +959,9 @@ impl TableDesignView {
                 option,
                 DesignerColumnOption::IdentityGeneration
                     | DesignerColumnOption::IdentityStart
+                    | DesignerColumnOption::IdentitySeed
                     | DesignerColumnOption::IdentityIncrement
+                    | DesignerColumnOption::IdentityCurrent
             ) && !identity_options
             {
                 continue;
@@ -1087,15 +1099,17 @@ impl TableDesignView {
                         .child(self.identity_generation_combo.clone())
                         .into_any_element(),
                 ),
-                DesignerColumnOption::IdentityStart => detail_editor_row(
-                    t!(option.label_key()),
-                    div()
-                        .w(px(120.0))
-                        .h(px(22.0))
-                        .when(!identity_options, |style| style.opacity(0.5))
-                        .child(self.identity_start_input.clone())
-                        .into_any_element(),
-                ),
+                DesignerColumnOption::IdentitySeed | DesignerColumnOption::IdentityStart => {
+                    detail_editor_row(
+                        t!(option.label_key()),
+                        div()
+                            .w(px(120.0))
+                            .h(px(22.0))
+                            .when(!identity_options, |style| style.opacity(0.5))
+                            .child(self.identity_start_input.clone())
+                            .into_any_element(),
+                    )
+                }
                 DesignerColumnOption::IdentityIncrement => detail_editor_row(
                     t!(option.label_key()),
                     div()
@@ -1103,6 +1117,15 @@ impl TableDesignView {
                         .h(px(22.0))
                         .when(!identity_options, |style| style.opacity(0.5))
                         .child(self.identity_increment_input.clone())
+                        .into_any_element(),
+                ),
+                DesignerColumnOption::IdentityCurrent => detail_editor_row(
+                    t!(option.label_key()),
+                    div()
+                        .w(px(120.0))
+                        .h(px(22.0))
+                        .when(!identity_options, |style| style.opacity(0.5))
+                        .child(self.auto_increment_input.clone())
                         .into_any_element(),
                 ),
                 DesignerColumnOption::Collation => detail_editor_row(
@@ -4557,7 +4580,7 @@ fn design_check_cell(
     selected: bool,
     weak: &WeakEntity<TableDesignView>,
     row: usize,
-    toggle: Option<usize>,
+    toggle: Option<(usize, DesignerFieldColumn)>,
 ) -> AnyElement {
     let down = weak.clone();
     let moved = weak.clone();
@@ -4579,7 +4602,7 @@ fn design_check_cell(
             });
         })
         .child(checkbox_box(checked, theme));
-    if let Some(toggle_row) = toggle {
+    if let Some((toggle_row, toggle_kind)) = toggle {
         cell = cell
             .cursor_pointer()
             .on_click(move |event: &ClickEvent, _window, cx| {
@@ -4589,7 +4612,7 @@ fn design_check_cell(
                 let _ = click.update(cx, |view, cx| {
                     // A drag that ends over the check box must not flip it.
                     if !view.field_drag_in_progress() {
-                        view.toggle_not_null(toggle_row, cx);
+                        view.toggle_design_check(toggle_row, toggle_kind, cx);
                     }
                 });
             });
@@ -4661,6 +4684,7 @@ fn design_field_column_cell(
     weak: &WeakEntity<TableDesignView>,
     editor: Option<Entity<TextInput>>,
     default_anchor: Option<Rc<RefCell<Option<Point<Pixels>>>>>,
+    auto_increment_editable: bool,
 ) -> AnyElement {
     let id = SharedString::from(format!("design-{}-{row}", field_column_id(kind)));
     if let Some(text_column) = field_column_text(kind) {
@@ -4701,7 +4725,18 @@ fn design_field_column_cell(
             selected,
             weak,
             row,
-            Some(row),
+            Some((row, DesignerFieldColumn::NotNull)),
+        ),
+        DesignerFieldColumn::AutoIncrement => design_check_cell(
+            id,
+            width,
+            column.auto_increment,
+            theme,
+            grid_column,
+            selected,
+            weak,
+            row,
+            auto_increment_editable.then_some((row, DesignerFieldColumn::AutoIncrement)),
         ),
         DesignerFieldColumn::Generated | DesignerFieldColumn::Computed => design_check_cell(
             id,
@@ -5091,7 +5126,9 @@ fn detail_option_id(option: DesignerColumnOption) -> &'static str {
         DesignerColumnOption::AutoIncrement => "auto-increment",
         DesignerColumnOption::IdentityGeneration => "identity-generation",
         DesignerColumnOption::IdentityStart => "identity-start",
+        DesignerColumnOption::IdentitySeed => "identity-seed",
         DesignerColumnOption::IdentityIncrement => "identity-increment",
+        DesignerColumnOption::IdentityCurrent => "identity-current",
         DesignerColumnOption::Unsigned => "unsigned",
         DesignerColumnOption::Zerofill => "zerofill",
         DesignerColumnOption::Collation => "collation",

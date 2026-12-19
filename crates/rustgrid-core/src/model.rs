@@ -714,7 +714,8 @@ pub struct TableOptions {
     pub charset: String,
     pub collation: String,
     pub comment: String,
-    /// The next auto-increment value, as text.
+    /// The table's auto-increment counter, as text: MySQL/MariaDB's next `AUTO_INCREMENT` value,
+    /// or SQL Server's current identity value (what `DBCC CHECKIDENT ... RESEED` sets).
     pub auto_increment: String,
 }
 

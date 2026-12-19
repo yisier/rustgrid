@@ -13,6 +13,7 @@ use crate::model::{
     PageRequest, QueryResult, RowInsert, RowUpdate, TableInfo, TablePage, TableSchema, TableStatus,
 };
 use crate::routine::{RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind};
+use crate::sequence::SequenceInfo;
 use crate::user::{
     AccountKind, ObjectPrivilegeRow, PrivilegeCatalog, ServerSecurableGrant, UserAccount,
     UserDetails, UserEdit, UserEditSection, UserMapping,
@@ -683,6 +684,49 @@ pub trait Connection: Send + Sync {
 
     /// List the scheduled events of a database, ordered by name, for the backup object tree.
     async fn list_events(&self, database: &str) -> Result<Vec<String>>;
+
+    /// List the sequences of a database, ordered by name, for the Sequences category.
+    ///
+    /// Names are schema-qualified (`schema.sequence`) on engines that place sequences in schemas,
+    /// and bare otherwise. Drivers without sequence support keep this default (empty list).
+    async fn list_sequences(&self, _database: &str) -> Result<Vec<SequenceInfo>> {
+        Ok(Vec::new())
+    }
+
+    /// Load one sequence's full properties, run state and `CREATE SEQUENCE` DDL, for the
+    /// sequence property page.
+    async fn sequence_details(&self, _database: &str, _name: &str) -> Result<SequenceInfo> {
+        Err(Error::Query(
+            "this driver does not support sequences".to_string(),
+        ))
+    }
+
+    /// The statements [`Connection::save_sequence`] runs to apply `modified` to `original`.
+    /// `reset` restarts the next value at the modified start value.
+    fn sequence_update_sql(
+        &self,
+        _database: &str,
+        _original: &SequenceInfo,
+        _modified: &SequenceInfo,
+        _reset: bool,
+    ) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Apply an edited sequence. `original` is the state last loaded from the server and
+    /// `modified` carries the edited parameters; `reset` also restarts the next value at the
+    /// modified start value.
+    async fn save_sequence(
+        &self,
+        _database: &str,
+        _original: &SequenceInfo,
+        _modified: &SequenceInfo,
+        _reset: bool,
+    ) -> Result<()> {
+        Err(Error::Query(
+            "this driver does not support editing sequences".to_string(),
+        ))
+    }
 
     /// Introspect one object for a backup: its `CREATE` statement, column names and
     /// `CREATE TRIGGER` statements. The returned `rows` is always empty; tables stream their

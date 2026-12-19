@@ -274,6 +274,8 @@ impl AppView {
                 MainTab::Views
             } else if tab.routine.is_some() {
                 MainTab::Functions
+            } else if tab.sequence.is_some() {
+                MainTab::Sequences
             } else {
                 MainTab::Queries
             };
@@ -315,6 +317,10 @@ impl AppView {
         self.remove_query_editor(index);
         self.query_info_editors.remove(&removed.id);
         self.batch_error_editors.remove(&removed.id);
+        self.sequence_inputs.remove(&removed.id);
+        let ddl_key = format!("sequence-ddl-{}", removed.id);
+        self.preview_editors.remove(&ddl_key);
+        self.preview_decorations.remove(&ddl_key);
         let mut grid_ids: Vec<u64> = removed.all_grid_ids();
         if let Some(id) = removed.grid_id
             && !grid_ids.contains(&id)

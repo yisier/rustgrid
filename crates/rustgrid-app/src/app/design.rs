@@ -37,6 +37,7 @@ pub(super) const FIELD_DECIMALS_WIDTH: f32 = 90.0;
 pub(super) const FIELD_NOTNULL_WIDTH: f32 = 70.0;
 /// The 默认 cell's width: wide enough for the common `CURRENT_TIMESTAMP` / `now()` expressions.
 pub(super) const FIELD_DEFAULT_WIDTH: f32 = 160.0;
+pub(super) const FIELD_AUTO_INCREMENT_WIDTH: f32 = 100.0;
 pub(super) const FIELD_VIRTUAL_WIDTH: f32 = 65.0;
 pub(super) const FIELD_KEY_WIDTH: f32 = 100.0;
 pub(super) const FIELD_COMMENT_WIDTH: f32 = 200.0;
@@ -341,6 +342,7 @@ pub(super) fn field_column_width(kind: DesignerFieldColumn) -> f32 {
         DesignerFieldColumn::Decimals | DesignerFieldColumn::Scale => FIELD_DECIMALS_WIDTH,
         DesignerFieldColumn::NotNull => FIELD_NOTNULL_WIDTH,
         DesignerFieldColumn::Default => FIELD_DEFAULT_WIDTH,
+        DesignerFieldColumn::AutoIncrement => FIELD_AUTO_INCREMENT_WIDTH,
         DesignerFieldColumn::Generated | DesignerFieldColumn::Computed => FIELD_VIRTUAL_WIDTH,
         DesignerFieldColumn::Key => FIELD_KEY_WIDTH,
         DesignerFieldColumn::Comment => FIELD_COMMENT_WIDTH,
@@ -355,6 +357,7 @@ pub(super) fn field_column_id(kind: DesignerFieldColumn) -> &'static str {
         DesignerFieldColumn::Length | DesignerFieldColumn::Size => "size",
         DesignerFieldColumn::Decimals | DesignerFieldColumn::Scale => "scale",
         DesignerFieldColumn::NotNull => "notnull",
+        DesignerFieldColumn::AutoIncrement => "auto-increment",
         DesignerFieldColumn::Generated | DesignerFieldColumn::Computed => "computed",
         DesignerFieldColumn::Key => "key",
         DesignerFieldColumn::Comment => "comment",
@@ -1780,8 +1783,29 @@ impl TableDesignView {
         };
         self.enum_values_input
             .update(cx, |input, cx| input.set_text(enum_values, cx));
-        let identity =
-            column.filter(|column| column.auto_increment && !column.identity.trim().is_empty());
+        let generation_controls = self
+            .designer
+            .column_options
+            .contains(&DesignerColumnOption::IdentityGeneration);
+        let bounds_controls = self.designer.column_options.iter().any(|option| {
+            matches!(
+                option,
+                DesignerColumnOption::IdentityStart
+                    | DesignerColumnOption::IdentitySeed
+                    | DesignerColumnOption::IdentityIncrement
+                    | DesignerColumnOption::IdentityCurrent
+            )
+        });
+        // PostgreSQL's serial columns have no identity of their own (empty `identity`) and keep
+        // their sequence controls hidden; SQL Server's identity always carries seed/increment.
+        let identity = column.filter(|column| {
+            column.auto_increment
+                && if generation_controls {
+                    !column.identity.trim().is_empty()
+                } else {
+                    bounds_controls
+                }
+        });
         let generation = identity
             .map(|column| column.identity.clone())
             .filter(|identity| !identity.trim().is_empty())
@@ -1808,6 +1832,17 @@ impl TableDesignView {
             combo.set_selected(generation, cx);
             combo.set_enabled(enabled, cx);
         });
+        // SQL Server's 当前标识值 lives in the detail panel too (the table's identity counter,
+        // edited once the selected column is the identity column).
+        if self
+            .designer
+            .column_options
+            .contains(&DesignerColumnOption::IdentityCurrent)
+        {
+            let current = self.schema.options.auto_increment.clone();
+            self.auto_increment_input
+                .update(cx, |input, cx| input.set_text(current, cx));
+        }
         // The detail panel's per-column collation picker follows the selected field.
         if self
             .designer
@@ -2468,6 +2503,9 @@ impl TableDesignView {
         }
         match kind {
             DesignerFieldColumn::NotNull => (if column.nullable { 0 } else { 1 }).to_string(),
+            DesignerFieldColumn::AutoIncrement => {
+                (if column.auto_increment { 1 } else { 0 }).to_string()
+            }
             DesignerFieldColumn::Generated | DesignerFieldColumn::Computed => {
                 column.generated.clone()
             }
@@ -2786,6 +2824,9 @@ impl TableDesignView {
         self.clear_editors(cx);
         if matches!(tab, DesignerTab::Options | DesignerTab::Comment) {
             self.sync_option_inputs(cx);
+        }
+        if tab == DesignerTab::Fields {
+            self.sync_selected_input(cx);
         }
         cx.notify();
     }
@@ -3157,6 +3198,7 @@ impl TableDesignView {
         };
         match kind {
             DesignerFieldColumn::NotNull => self.toggle_not_null(row, cx),
+            DesignerFieldColumn::AutoIncrement => self.toggle_auto_increment_row(row, cx),
             DesignerFieldColumn::Key => self.toggle_field_primary_key(row, cx),
             DesignerFieldColumn::Sparse => {
                 self.selected_field = Some(row);
@@ -3927,13 +3969,19 @@ impl TableDesignView {
 
     /// Write one chosen type into one field (no UI bookkeeping).
     fn apply_type(&mut self, row: usize, data_type: &str) {
+        let mut dropped_identity = false;
         if let Some(column) = self.schema.columns.get_mut(row) {
             let was_member_list = is_member_list_type(&column.data_type);
             column.data_type = data_type.to_string();
             // A type that cannot carry the engine's auto-increment (SQL Server's `IDENTITY` is
-            // numeric-only) drops it, so the preview never emits an invalid column.
+            // numeric-only) drops it, so the preview never emits an invalid column. Its identity
+            // seed/increment go with it, or a later type change would bring a stale sequence back.
             if column.auto_increment && !self.designer.auto_increment.allows(data_type) {
                 column.auto_increment = false;
+                column.identity.clear();
+                column.identity_start.clear();
+                column.identity_increment.clear();
+                dropped_identity = true;
             }
             // The same goes for a server-maintained clause: MySQL's `ON UPDATE CURRENT_TIMESTAMP`
             // only exists on `timestamp`/`datetime`, so changing the type away from them drops it
@@ -3965,6 +4013,14 @@ impl TableDesignView {
                 fill_default_length(&self.designer, column);
             }
         }
+        if dropped_identity
+            && self
+                .designer
+                .column_options
+                .contains(&DesignerColumnOption::IdentityCurrent)
+        {
+            self.schema.options.auto_increment.clear();
+        }
     }
 
     pub(super) fn select_type(&mut self, row: usize, data_type: &str, cx: &mut Context<'_, Self>) {
@@ -3992,21 +4048,71 @@ impl TableDesignView {
         self.mark_dirty(cx);
     }
 
+    /// Whether the selected/`row` column's auto-increment (identity) flag may be changed here.
+    /// The engine restricts the type, at most one column per table, and — for SQL Server — the
+    /// `IDENTITY` can only be introduced on a newly added column or a brand-new table.
+    pub(super) fn auto_increment_editable(&self, row: usize) -> bool {
+        let Some(column) = self.schema.columns.get(row) else {
+            return false;
+        };
+        // A generated/computed column's value is its expression, never an identity counter.
+        if !column.generated.trim().is_empty() {
+            return false;
+        }
+        let rule = &self.designer.auto_increment;
+        let column_is_new = self.original.as_ref().is_none_or(|original| {
+            !original
+                .columns
+                .iter()
+                .any(|existing| existing.name == column.name)
+        });
+        // An engine that cannot change an existing column's identity (not SQL Server, which
+        // rebuilds; engines with `change_existing: false`) also cannot move identity to a new
+        // column while the table already has an identity column: it stays where it is.
+        if rule.one_per_table
+            && !rule.change_existing
+            && !self.is_new
+            && column_is_new
+            && self.original.as_ref().is_some_and(|original| {
+                original
+                    .columns
+                    .iter()
+                    .any(|existing| existing.auto_increment)
+            })
+        {
+            return false;
+        }
+        (rule.change_existing || self.is_new || column_is_new)
+            && (column.auto_increment || rule.allows(&column.data_type))
+    }
+
     /// Toggle the selected column's auto-increment (identity). Engines allow one such column per
     /// table at most, so turning it on moves it here — the flags are a `bool` per column and only
     /// one engine-level rule decides which of them may be set.
     pub(super) fn toggle_auto_increment(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(index) = self.selected_field else {
-            return;
-        };
-        let Some(column) = self.schema.columns.get(index) else {
-            return;
-        };
-        // Only a type the engine accepts may carry it (SQL Server's `IDENTITY` is numeric-only).
-        if !column.auto_increment && !self.designer.auto_increment.allows(&column.data_type) {
+        if let Some(index) = self.selected_field {
+            self.toggle_auto_increment_row(index, cx);
+        }
+    }
+
+    /// Toggle one field row's auto-increment (identity), keeping the detail panel in step when
+    /// that row is selected. Refuses when the engine cannot change that column's flag.
+    pub(super) fn toggle_auto_increment_row(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+        if !self.auto_increment_editable(index) {
             return;
         }
         let turning_on = !self.schema.columns[index].auto_increment;
+        let shows_identity = self
+            .designer
+            .column_options
+            .contains(&DesignerColumnOption::IdentityCurrent);
+        let previous_identity = self
+            .schema
+            .columns
+            .iter()
+            .find(|column| column.auto_increment)
+            .map(|column| column.name.clone())
+            .unwrap_or_default();
         self.remember_undo();
         if turning_on && self.designer.auto_increment.one_per_table {
             // One identity column per table: moving it here takes it off whichever column had it.
@@ -4019,33 +4125,74 @@ impl TableDesignView {
                 }
             }
         }
-        // Only engines that declare the identity sequence controls (PostgreSQL) use these fields,
-        // and only they must keep a default off an identity column.
-        let identity_controls = self
+        let generation_controls = self
             .designer
             .column_options
-            .iter()
-            .any(|option| matches!(option, DesignerColumnOption::IdentityGeneration));
+            .contains(&DesignerColumnOption::IdentityGeneration);
+        let bounds_controls = self.designer.column_options.iter().any(|option| {
+            matches!(
+                option,
+                DesignerColumnOption::IdentityStart
+                    | DesignerColumnOption::IdentitySeed
+                    | DesignerColumnOption::IdentityIncrement
+                    | DesignerColumnOption::IdentityCurrent
+            )
+        });
         if let Some(column) = self.schema.columns.get_mut(index) {
             column.auto_increment = !column.auto_increment;
             if column.auto_increment {
                 column.nullable = false;
-                if identity_controls {
+                if generation_controls || bounds_controls {
+                    // An identity column cannot also carry a `DEFAULT`.
                     column.default.clear();
-                    // Start as PostgreSQL's `BY DEFAULT` mode with the sequence's usual 1/1
-                    // options; both are editable below.
+                }
+                if generation_controls {
+                    // PostgreSQL's `BY DEFAULT` mode with the sequence's usual 1/1 options.
                     column.identity = "BY DEFAULT".to_string();
+                }
+                if bounds_controls {
+                    // SQL Server's `IDENTITY(seed, increment)` defaults to (1,1), as Navicat shows.
                     column.identity_start = "1".to_string();
                     column.identity_increment = "1".to_string();
                 }
-            } else if identity_controls {
+            } else {
                 column.identity.clear();
                 column.identity_start.clear();
                 column.identity_increment.clear();
             }
         }
-        self.sync_selected_input(cx);
+        if shows_identity {
+            let current_identity = self
+                .schema
+                .columns
+                .iter()
+                .find(|column| column.auto_increment)
+                .map(|column| column.name.clone())
+                .unwrap_or_default();
+            if current_identity != previous_identity {
+                // The SQL Server current identity value belonged to the column that just lost the
+                // identity flag; the new column's counter starts from its copied/seed values.
+                self.schema.options.auto_increment.clear();
+            }
+        }
+        if self.selected_field == Some(index) {
+            self.sync_selected_input(cx);
+        }
         self.mark_dirty(cx);
+    }
+
+    /// Enter/Space or a click on a fields-grid check-box cell toggles its flag.
+    pub(super) fn toggle_design_check(
+        &mut self,
+        row: usize,
+        kind: DesignerFieldColumn,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match kind {
+            DesignerFieldColumn::NotNull => self.toggle_not_null(row, cx),
+            DesignerFieldColumn::AutoIncrement => self.toggle_auto_increment_row(row, cx),
+            _ => {}
+        }
     }
 
     pub(super) fn toggle_unsigned(&mut self, cx: &mut Context<'_, Self>) {

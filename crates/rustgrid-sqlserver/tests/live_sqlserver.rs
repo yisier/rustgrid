@@ -785,3 +785,92 @@ async fn designer_round_trips_a_table() {
         .expect("drop the scratch table");
     connection.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires a live SQL Server (RUSTGRID_SQLSERVER_*)"]
+async fn sequences_round_trip() {
+    use rustgrid_core::SequenceStartEdit;
+
+    let (connection, database) = scratch_database().await;
+    let name = "dbo.rg_seq_live";
+    let _ = connection
+        .execute_query(Some(&database), &format!("DROP SEQUENCE IF EXISTS {name}"))
+        .await;
+    connection
+        .execute_query(
+            Some(&database),
+            &format!(
+                "CREATE SEQUENCE {name} AS int START WITH 500 INCREMENT BY 5 \
+                 MINVALUE 100 MAXVALUE 10000 CYCLE CACHE 20"
+            ),
+        )
+        .await
+        .expect("create sequence");
+
+    let list = connection
+        .list_sequences(&database)
+        .await
+        .expect("list sequences");
+    let listed = list
+        .iter()
+        .find(|sequence| sequence.name == name)
+        .expect("created sequence is listed")
+        .clone();
+    assert_eq!(listed.data_type, "int");
+    assert_eq!(listed.start_edit, SequenceStartEdit::Restarts);
+    assert_eq!(listed.start, Some(500));
+    assert_eq!(listed.minimum, Some(100));
+    assert_eq!(listed.maximum, Some(10000));
+    assert_eq!(listed.increment, Some(5));
+    assert_eq!(listed.cache, Some(20));
+    assert!(listed.cycle);
+    assert_eq!(listed.is_called, Some(false));
+
+    let details = connection
+        .sequence_details(&database, name)
+        .await
+        .expect("sequence details");
+    assert!(details.ddl.contains("CREATE SEQUENCE"));
+    assert_eq!(details.last_value, Some(500));
+    assert_eq!(details.is_called, Some(false));
+
+    connection
+        .execute_query(Some(&database), &format!("SELECT NEXT VALUE FOR {name}"))
+        .await
+        .expect("next value");
+    let used = connection
+        .sequence_details(&database, name)
+        .await
+        .expect("details after next value");
+    assert_eq!(used.is_called, Some(true));
+    assert_eq!(used.last_value, Some(500));
+
+    let mut modified = used.clone();
+    modified.increment = Some(7);
+    modified.minimum = Some(150);
+    modified.maximum = Some(12000);
+    modified.start = Some(700);
+    modified.cache = Some(5);
+    modified.cycle = false;
+    connection
+        .save_sequence(&database, &used, &modified, true)
+        .await
+        .expect("save sequence");
+    let after = connection
+        .sequence_details(&database, name)
+        .await
+        .expect("details after save");
+    assert_eq!(after.increment, Some(7));
+    assert_eq!(after.minimum, Some(150));
+    assert_eq!(after.maximum, Some(12000));
+    assert_eq!(after.start, Some(700));
+    assert_eq!(after.cache, Some(5));
+    assert!(!after.cycle);
+    assert_eq!(after.is_called, Some(false));
+    assert_eq!(after.last_value, Some(700));
+
+    let _ = connection
+        .execute_query(Some(&database), &format!("DROP SEQUENCE IF EXISTS {name}"))
+        .await;
+    connection.close().await.expect("close");
+}

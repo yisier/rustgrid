@@ -8,8 +8,8 @@ use rustgrid_core::{
     BackupObjectKind, CellValue, ColumnInfo, Connection, ConnectionConfig, DatabaseInfo,
     DatabaseOptions, DriverDialect, DriverId, Error, FilterCondition, FilterConjunction,
     FilterNode, FilterOperator, ObjectDump, ObjectKind, PageRequest, QueryResult, Result,
-    RowInsert, RowUpdate, SortColumn, TableInfo, TablePage, TableSchema, TableStatus, ViewDetails,
-    ViewEdit, ViewInfo,
+    RowInsert, RowUpdate, SequenceInfo, SortColumn, TableInfo, TablePage, TableSchema, TableStatus,
+    ViewDetails, ViewEdit, ViewInfo,
 };
 
 use crate::api::{self, Hdbc, type_name};
@@ -1597,6 +1597,38 @@ impl Connection for OdbcConnection {
 
     async fn list_events(&self, _database: &str) -> Result<Vec<String>> {
         Ok(Vec::new())
+    }
+
+    async fn list_sequences(&self, database: &str) -> Result<Vec<SequenceInfo>> {
+        crate::sequence::list_sequences(self, database).await
+    }
+
+    async fn sequence_details(&self, database: &str, name: &str) -> Result<SequenceInfo> {
+        crate::sequence::sequence_details(self, database, name).await
+    }
+
+    fn sequence_update_sql(
+        &self,
+        database: &str,
+        original: &SequenceInfo,
+        modified: &SequenceInfo,
+        reset: bool,
+    ) -> Vec<String> {
+        crate::sequence::sequence_update_sql(database, original, modified, reset)
+    }
+
+    async fn save_sequence(
+        &self,
+        database: &str,
+        original: &SequenceInfo,
+        modified: &SequenceInfo,
+        reset: bool,
+    ) -> Result<()> {
+        for statement in crate::sequence::sequence_update_sql(database, original, modified, reset) {
+            let target = (!database.is_empty()).then_some(database);
+            self.execute_query(target, &statement).await?;
+        }
+        Ok(())
     }
 
     async fn object_ddl(

@@ -333,9 +333,11 @@ impl GridView {
             cx.notify();
             return;
         }
+        let dialect = self.state.dialect;
         let columns: Vec<String> = (start_col..=end_col)
-            .map(|col| format!("`{}`", self.state.columns[col].name.replace('`', "``")))
+            .map(|col| dialect.quote_identifier(&self.state.columns[col].name))
             .collect();
+        let reference = crate::session::display_table_reference(dialect, &database, &table);
         let mut sql = String::new();
         for row in start_row..=end_row {
             let values: Vec<String> = (start_col..=end_col)
@@ -349,9 +351,7 @@ impl GridView {
                 })
                 .collect();
             sql.push_str(&format!(
-                "INSERT INTO `{}`.`{}` ({}) VALUES ({});\n",
-                database,
-                table,
+                "INSERT INTO {reference} ({}) VALUES ({});\n",
                 columns.join(", "),
                 values.join(", ")
             ));

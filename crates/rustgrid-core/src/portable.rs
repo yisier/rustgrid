@@ -215,7 +215,11 @@ fn map_column(column: &ColumnDef, source: DriverDialect, target: DriverDialect) 
                 mapped.identity_start = column.identity_start.clone();
                 mapped.identity_increment = column.identity_increment.clone();
             }
-            DriverDialect::SqlServer => mapped.auto_increment = true,
+            DriverDialect::SqlServer => {
+                mapped.auto_increment = true;
+                mapped.identity_start = column.identity_start.clone();
+                mapped.identity_increment = column.identity_increment.clone();
+            }
             DriverDialect::Oracle => {
                 // Cross-engine transfers keep the source ids, so the target identity must accept
                 // an explicit value; Oracle's `ALWAYS` rejects one and cannot be overridden.
@@ -920,6 +924,27 @@ mod tests {
         let sqlserver = map_schema(&schema, DriverDialect::Mysql, DriverDialect::SqlServer);
         assert!(sqlserver.columns[0].auto_increment);
         assert_eq!(sqlserver.columns[0].data_type, "bigint");
+        // Identity seed/increment carried from a source that had them (empty falls back to 1,1).
+        let source_identity = TableSchema {
+            columns: vec![ColumnDef {
+                name: "id".to_string(),
+                data_type: "bigint".to_string(),
+                primary_key: true,
+                auto_increment: true,
+                identity_start: "100".to_string(),
+                identity_increment: "5".to_string(),
+                nullable: false,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mapped = map_schema(
+            &source_identity,
+            DriverDialect::Postgres,
+            DriverDialect::SqlServer,
+        );
+        assert_eq!(mapped.columns[0].identity_start, "100");
+        assert_eq!(mapped.columns[0].identity_increment, "5");
         let sqlite = map_schema(&schema, DriverDialect::Mysql, DriverDialect::Sqlite);
         assert_eq!(sqlite.columns[0].data_type, "INTEGER");
         assert!(sqlite.columns[0].auto_increment);

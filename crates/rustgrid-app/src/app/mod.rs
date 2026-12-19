@@ -30,9 +30,9 @@ use rustgrid_core::{
     FilterConjunction, FilterGroup, FilterNode, FilterOperator, ObjectGrant, ObjectPrivilegeRow,
     PageRequest, PrivilegeCatalog, PrivilegeId, PrivilegePreset, PrivilegeScope, QueryResult,
     RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, SavedBackup,
-    SavedQuery, SavedTransfer, ServerSecurableGrant, TableStatus, TlsMode, TunnelAuth, TunnelKind,
-    TunnelLayer, UserAccount, UserDetails, UserEdit, UserEditSection, UserEditorSpec, UserMapping,
-    ViewEdit,
+    SavedQuery, SavedTransfer, SequenceInfo, ServerSecurableGrant, TableScript, TableStatus,
+    TlsMode, TunnelAuth, TunnelKind, TunnelLayer, UserAccount, UserDetails, UserEdit,
+    UserEditSection, UserEditorSpec, UserMapping, ViewEdit,
 };
 use rustgrid_export::ExportFormat;
 
@@ -376,6 +376,9 @@ pub(super) const VIEW_PAGE_VIEWS: &str = "views";
 
 /// The stable settings key for the Functions object list's remembered layout.
 pub(super) const VIEW_PAGE_FUNCTIONS: &str = "functions";
+
+/// The stable settings key for the Sequences object list's remembered layout.
+pub(super) const VIEW_PAGE_SEQUENCES: &str = "sequences";
 
 /// The ten text inputs of the connection form, created when the form opens. Order follows
 /// [`FORM_FIELDS`] so `FormField as usize` indexes the array.
@@ -1556,6 +1559,12 @@ enum ContextTarget {
         name: String,
         kind: RoutineKind,
     },
+    /// A sequence in the connection tree's Sequences category or object list.
+    Sequence {
+        connection_index: usize,
+        database_index: usize,
+        name: String,
+    },
     /// The Functions toolbar's "New" menu: pick a function or a procedure.
     NewRoutine {
         connection_index: usize,
@@ -1774,10 +1783,14 @@ struct ObjectPane {
     table_columns: Rc<RefCell<DetailColumns>>,
     /// The Functions 详细列表's content-fitted / user-resized column widths.
     routine_columns: Rc<RefCell<DetailColumns>>,
+    /// The Sequences 详细列表's content-fitted / user-resized column widths.
+    sequence_columns: Rc<RefCell<DetailColumns>>,
     /// The Tables/Views 详细列表's active sort (点击表头 column).
     table_sort: DetailSort,
     /// The Functions 详细列表's active sort.
     routine_sort: DetailSort,
+    /// The Sequences 详细列表's active sort.
+    sequence_sort: DetailSort,
     /// The visible row keys of the last render, in display order (Shift-extend / marquee base).
     visible_keys: Vec<String>,
     /// Focus target for the list, so F2 reaches [`AppView::begin_rename_table`].
@@ -2427,16 +2440,18 @@ enum MainTab {
     Tables,
     Views,
     Functions,
+    Sequences,
     Users,
     Queries,
     Backups,
     Sync,
 }
 
-const MAIN_TABS: [(MainTab, &str, &str); 7] = [
+const MAIN_TABS: [(MainTab, &str, &str); 8] = [
     (MainTab::Tables, "icons/tables.svg", "main.tables"),
     (MainTab::Views, "icons/views.svg", "main.views"),
     (MainTab::Functions, "icons/functions.svg", "main.functions"),
+    (MainTab::Sequences, "icons/sequences.svg", "main.sequences"),
     (MainTab::Users, "icons/user.svg", "main.users"),
     (MainTab::Queries, "icons/queries.svg", "main.queries"),
     (MainTab::Backups, "icons/backups.svg", "main.backups"),
@@ -2897,6 +2912,8 @@ pub struct AppView {
     /// A group query's current connection/statement error, in a read-only editor (select and
     /// Ctrl+C), by tab id. Only the page on screen is rendered, so one editor per tab is enough.
     batch_error_editors: std::collections::HashMap<u64, Entity<ui::SqlEditor>>,
+    /// The numeric inputs of each open sequence page, by query tab id.
+    sequence_inputs: std::collections::HashMap<u64, sequence::SequenceInputs>,
     /// The tab shown last frame, so a tab change (by click, Ctrl+Tab or a close) can move the
     /// keyboard focus to the newly shown pane and, unless the search is kept, clear it.
     last_shown_tab: Option<Option<TabTarget>>,
@@ -3369,6 +3386,8 @@ pub(crate) mod redis_lex;
 mod routine;
 mod routine_view;
 mod runsql;
+mod script;
+mod sequence;
 mod sidebar;
 mod sql_completion;
 pub(crate) mod sql_lex;
@@ -3935,6 +3954,7 @@ impl AppView {
             stop_on_error: settings.stop_on_error,
             update_source: settings.update_source,
             query_info_editors: std::collections::HashMap::new(),
+            sequence_inputs: std::collections::HashMap::new(),
             batch_error_editors: std::collections::HashMap::new(),
             last_shown_tab: None,
             bound_keys,

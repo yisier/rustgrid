@@ -13,6 +13,7 @@ mod api;
 mod connection;
 mod driver;
 mod schema;
+mod sequence;
 
 pub use connection::OdbcConnection;
 pub use driver::OdbcDriver;

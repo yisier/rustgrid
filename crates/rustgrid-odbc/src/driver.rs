@@ -2,7 +2,8 @@ use async_trait::async_trait;
 use rustgrid_core::{
     AdvancedFields, Connection, ConnectionConfig, ConnectionFormSpec, ConnectionHomePage,
     ConnectionPage, ConnectionProfile, DatabaseEditorSpec, Driver, DriverCapabilities,
-    DriverDescriptor, DriverDialect, DriverIconStyle, DriverId, Error, Result, TableDesignerSpec,
+    DriverCapability, DriverDescriptor, DriverDialect, DriverIconStyle, DriverId, Error, Result,
+    TableDesignerSpec,
 };
 
 use crate::api;
@@ -54,6 +55,17 @@ impl Driver for OdbcDriver {
 
     fn supports_schemas(&self) -> bool {
         false
+    }
+
+    /// Dameng (DM8) has sequences and the Oracle-compatible catalogs to read and alter them;
+    /// the other ODBC engines keep the capability off.
+    fn capabilities_for(&self, profile: &ConnectionProfile) -> DriverCapabilities {
+        let capabilities = self.descriptor().capabilities;
+        if engine_hint(profile) == "dameng" {
+            capabilities.with(DriverCapability::Sequences)
+        } else {
+            capabilities
+        }
     }
 
     fn database_editor(&self) -> DatabaseEditorSpec {

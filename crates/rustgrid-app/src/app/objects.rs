@@ -40,6 +40,7 @@ fn view_page_for_category(category: Category) -> &'static str {
         Category::Tables => VIEW_PAGE_TABLES,
         Category::Views => VIEW_PAGE_VIEWS,
         Category::Functions => VIEW_PAGE_FUNCTIONS,
+        Category::Sequences => VIEW_PAGE_SEQUENCES,
         Category::Queries => VIEW_PAGE_QUERIES,
         Category::Backups => VIEW_PAGE_BACKUPS,
     }
@@ -65,6 +66,7 @@ struct ObjectRenderData {
     tables: Option<Loadable<Vec<rustgrid_core::TableInfo>>>,
     table_statuses: Option<Vec<(String, rustgrid_core::TableStatus)>>,
     routines: Option<Loadable<Vec<RoutineInfo>>>,
+    sequences: Option<Loadable<Vec<rustgrid_core::SequenceInfo>>>,
     search: String,
     selected: std::collections::HashSet<String>,
     rename: Option<RenameRow>,
@@ -184,6 +186,25 @@ fn routine_sort_key(routine: &RoutineInfo, column: usize) -> SortKey {
     }
 }
 
+/// The sort value of one Sequences 详细列表 cell: 名称 / 数据类型 / 起始值 / 最小值 / 最大值 /
+/// 步长 / 缓存 / 循环 / 已存储值.
+fn sequence_sort_key(sequence: &rustgrid_core::SequenceInfo, column: usize) -> SortKey {
+    let yes = t!("common.yes").to_string();
+    let no = t!("common.no").to_string();
+    let as_number = |value: Option<i128>| SortKey::number(value.map(|v| v as f64));
+    match column {
+        1 => SortKey::text(&sequence.data_type),
+        2 => as_number(sequence.start),
+        3 => as_number(sequence.minimum),
+        4 => as_number(sequence.maximum),
+        5 => as_number(sequence.increment),
+        6 => as_number(sequence.cache),
+        7 => SortKey::text(if sequence.cycle { &yes } else { &no }),
+        8 => as_number(sequence.last_value),
+        _ => SortKey::text(&object_display(&sequence.name)),
+    }
+}
+
 /// The schema prefix of a schema-qualified object name (`dbo` in `dbo.users`).
 fn schema_of(name: &str) -> Option<&str> {
     name.split_once('.')
@@ -268,6 +289,7 @@ pub(super) enum ObjectLeafKind {
     Table,
     View,
     Routine,
+    Sequence,
 }
 
 impl AppView {
@@ -307,6 +329,10 @@ impl AppView {
                 &database.routines,
                 Loadable::Loaded(routines) if routines.iter().any(|routine| routine.name == name)
             ),
+            ObjectLeafKind::Sequence => matches!(
+                &database.sequences,
+                Loadable::Loaded(sequences) if sequences.iter().any(|sequence| sequence.name == name)
+            ),
         };
         if !present {
             return false;
@@ -319,6 +345,7 @@ impl AppView {
                 format!("tbl-{connection_index}-{database_index}-{name}")
             }
             ObjectLeafKind::Routine => format!("rtn-{connection_index}-{database_index}-{name}"),
+            ObjectLeafKind::Sequence => format!("seq-{connection_index}-{database_index}-{name}"),
         };
         let selected_table = match kind {
             ObjectLeafKind::Table | ObjectLeafKind::View => Some((
@@ -327,7 +354,7 @@ impl AppView {
                 name.to_string(),
                 kind == ObjectLeafKind::View,
             )),
-            ObjectLeafKind::Routine => None,
+            ObjectLeafKind::Routine | ObjectLeafKind::Sequence => None,
         };
         // The cursor update touches the tree entity, which may already be updating when this is
         // reached from a tree row's own listener; defer it like the tree's other row actions.
@@ -527,6 +554,9 @@ impl AppView {
         }
         if category == Category::Functions {
             return self.render_routine_object_toolbar(pane, cx);
+        }
+        if category == Category::Sequences {
+            return self.render_sequence_object_toolbar(pane, cx);
         }
         if category == Category::Views {
             return self.render_view_object_toolbar(pane, cx);
@@ -994,6 +1024,79 @@ impl AppView {
             .child(self.render_object_view_controls(Category::Functions, cx))
     }
 
+    /// The toolbar for the Sequences object list (设计序列 / 刷新).
+    fn render_sequence_object_toolbar(
+        &self,
+        pane: &Entity<ObjectPane>,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
+        let theme = self.theme;
+        let has_selection = pane.read(cx).selected.is_some();
+        let pane_for_design = pane.clone();
+        let pane_for_refresh = pane.clone();
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .bg(rgb(theme.toolbar_bg))
+            .border_b_1()
+            .border_color(rgb(theme.border))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .child(self.toolbar_item(
+                        "sequence-design",
+                        "icons/design_table.svg",
+                        t!("sequence.design").to_string(),
+                        has_selection,
+                        cx.listener(move |this, _event, _window, cx| {
+                            let Some((connection_index, database_index, name)) = ({
+                                let pane = pane_for_design.read(cx);
+                                pane.selected
+                                    .clone()
+                                    .map(|name| (pane.connection_index, pane.database_index, name))
+                            }) else {
+                                return;
+                            };
+                            let Some(database) =
+                                this.database_name(connection_index, database_index)
+                            else {
+                                return;
+                            };
+                            this.open_sequence_by_name(connection_index, database, name, cx);
+                        }),
+                    ))
+                    .child(toolbar_separator(theme))
+                    .child(self.toolbar_item_action(
+                        "sequence-refresh",
+                        "icons/refresh.svg",
+                        t!("common.refresh").to_string(),
+                        true,
+                        &RefreshPage,
+                        Some(PAGE_CONTEXT),
+                        cx.listener(move |this, _event, _window, cx| {
+                            let (connection_index, database_index) = {
+                                let pane = pane_for_refresh.read(cx);
+                                (pane.connection_index, pane.database_index)
+                            };
+                            this.refresh_object_category(
+                                Category::Sequences,
+                                connection_index,
+                                database_index,
+                                cx,
+                            );
+                        }),
+                    )),
+            )
+            .child(self.render_object_view_controls(Category::Sequences, cx))
+    }
+
     /// The toolbar for the Views object list (Navicat's 打开视图 / 设计视图 / 新建视图 /
     /// 删除视图 / 导出向导).
     fn render_view_object_toolbar(
@@ -1209,7 +1312,7 @@ impl AppView {
             .as_ref()
             .map(|pane| pane.read(cx).category)?;
         match category {
-            Category::Tables | Category::Views | Category::Functions => {
+            Category::Tables | Category::Views | Category::Functions | Category::Sequences => {
                 Some(view_page_for_category(category))
             }
             _ => None,
@@ -1294,6 +1397,7 @@ impl AppView {
             MainTab::Tables => Some(VIEW_PAGE_TABLES),
             MainTab::Views => Some(VIEW_PAGE_VIEWS),
             MainTab::Functions => Some(VIEW_PAGE_FUNCTIONS),
+            MainTab::Sequences => Some(VIEW_PAGE_SEQUENCES),
             MainTab::Queries => Some(VIEW_PAGE_QUERIES),
             _ => None,
         };
@@ -1433,6 +1537,15 @@ impl AppView {
                 _ => 0,
             };
         }
+        if category == Category::Sequences {
+            return match &database.sequences {
+                Loadable::Loaded(sequences) => sequences
+                    .iter()
+                    .filter(|sequence| in_schema(&sequence.name))
+                    .count(),
+                _ => 0,
+            };
+        }
         let Loadable::Loaded(tables) = &database.tables else {
             return 0;
         };
@@ -1504,6 +1617,47 @@ impl AppView {
         }
         cx.notify();
     }
+
+    /// Mirror a sequence leaf click from the connection tree into the Sequences object list.
+    pub(super) fn select_sequence_from_tree(
+        &mut self,
+        connection_index: usize,
+        database_index: usize,
+        name: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(pane) = self.object_pane.as_ref() else {
+            return;
+        };
+        let (pane_connection, pane_database, pane_category, pane_schema) = {
+            let pane = pane.read(cx);
+            (
+                pane.connection_index,
+                pane.database_index,
+                pane.category,
+                pane.schema.clone(),
+            )
+        };
+        if pane_connection != connection_index
+            || pane_database != database_index
+            || pane_category != Category::Sequences
+        {
+            return;
+        }
+        if let Some(scope) = pane_schema.as_deref()
+            && schema_of(name) != Some(scope)
+        {
+            return;
+        }
+        self.objects_selection.select_one(name.to_string());
+        let pane = self.object_pane.clone();
+        if let Some(pane) = pane {
+            cx.defer(move |cx| {
+                pane.update(cx, |pane, cx| pane.select_from_tree(cx));
+            });
+        }
+        cx.notify();
+    }
 }
 
 impl ObjectPane {
@@ -1532,8 +1686,10 @@ impl ObjectPane {
             detail_scroll: DetailScroll::default(),
             table_columns: Rc::new(RefCell::new(DetailColumns::default())),
             routine_columns: Rc::new(RefCell::new(DetailColumns::default())),
+            sequence_columns: Rc::new(RefCell::new(DetailColumns::default())),
             table_sort: DetailSort::default(),
             routine_sort: DetailSort::default(),
+            sequence_sort: DetailSort::default(),
             visible_keys: Vec::new(),
             focus: cx.focus_handle(),
             theme,
@@ -1577,6 +1733,7 @@ impl ObjectPane {
             tables,
             table_statuses,
             routines,
+            sequences,
             search,
             selected,
             rename,
@@ -1622,6 +1779,42 @@ impl ObjectPane {
                             self.render_routine_detail(&items, &selected, theme, cx)
                         }
                         ViewMode::Grid => self.render_routine_grid(&items, &selected, theme, cx),
+                    }
+                }
+            };
+        }
+        if self.category == Category::Sequences {
+            let Some(sequences) = sequences else {
+                return div().into_any_element();
+            };
+            return match sequences {
+                Loadable::Idle => div().into_any_element(),
+                Loadable::Loading => {
+                    object_message(theme.text_muted, t!("common.loading").to_string())
+                }
+                Loadable::Failed(error) => object_message(theme.danger, error),
+                Loadable::Loaded(sequences) => {
+                    let mut items: Vec<&rustgrid_core::SequenceInfo> = sequences
+                        .iter()
+                        .filter(|sequence| {
+                            schema
+                                .as_deref()
+                                .is_none_or(|scope| schema_of(&sequence.name) == Some(scope))
+                                && (query.is_empty()
+                                    || sequence.name.to_lowercase().contains(&query))
+                        })
+                        .collect();
+                    let sort = self.sequence_sort;
+                    sort.sort_by(&mut items, |sequence| {
+                        sequence_sort_key(sequence, sort.column)
+                    });
+                    self.visible_keys
+                        .extend(items.iter().map(|sequence| sequence.name.clone()));
+                    match mode {
+                        ViewMode::Detail => {
+                            self.render_sequence_detail(&items, &selected, theme, cx)
+                        }
+                        ViewMode::Grid => self.render_sequence_grid(&items, &selected, theme, cx),
                     }
                 }
             };
@@ -3059,6 +3252,7 @@ impl ObjectPane {
         match (self.category, self.selected_routine) {
             (Category::Functions, Some(kind)) => self.open_routine_named(name, kind, cx),
             (Category::Functions, None) => {}
+            (Category::Sequences, _) => self.open_sequence_named(name, cx),
             _ => self.open_object_named(name, cx),
         }
     }
@@ -3084,6 +3278,346 @@ impl ObjectPane {
             app.notify_rename_pane(RowPane::Objects, cx);
         });
         cx.notify();
+    }
+
+    /// The content-fitted widths of the Sequences 详细列表 columns: 名称 / 数据类型 / 起始值 /
+    /// 最小值 / 最大值 / 步长 / 缓存 / 循环 / 已存储值.
+    fn sequence_detail_widths(&self, sequences: &[&rustgrid_core::SequenceInfo]) -> Vec<f32> {
+        let dash = "—".to_string();
+        let number = |value: Option<i128>| {
+            value
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| dash.clone())
+        };
+        let yes = t!("common.yes").to_string();
+        let no = t!("common.no").to_string();
+        let mut longest = [
+            ui::approx_text_width(&t!("common.name")) + 30.0,
+            ui::approx_text_width(&t!("sequence.field.data_type")),
+            ui::approx_text_width(&t!("sequence.field.start")),
+            ui::approx_text_width(&t!("sequence.field.min")),
+            ui::approx_text_width(&t!("sequence.field.max")),
+            ui::approx_text_width(&t!("sequence.field.increment")),
+            ui::approx_text_width(&t!("sequence.field.cache")),
+            ui::approx_text_width(&t!("sequence.field.cycle")),
+            ui::approx_text_width(&t!("sequence.field.last_value")),
+        ];
+        for sequence in sequences {
+            longest[0] =
+                longest[0].max(ui::approx_text_width(&object_display(&sequence.name)) + 30.0);
+            longest[1] = longest[1].max(ui::approx_text_width(&sequence.data_type));
+            longest[2] = longest[2].max(ui::approx_text_width(&number(sequence.start)));
+            longest[3] = longest[3].max(ui::approx_text_width(&number(sequence.minimum)));
+            longest[4] = longest[4].max(ui::approx_text_width(&number(sequence.maximum)));
+            longest[5] = longest[5].max(ui::approx_text_width(&number(sequence.increment)));
+            longest[6] = longest[6].max(ui::approx_text_width(&number(sequence.cache)));
+            longest[7] = longest[7].max(ui::approx_text_width(if sequence.cycle {
+                &yes
+            } else {
+                &no
+            }));
+            longest[8] = longest[8].max(ui::approx_text_width(&number(sequence.last_value)));
+        }
+        let mins: [f32; 9] = [220.0, 110.0, 100.0, 100.0, 100.0, 90.0, 90.0, 80.0, 140.0];
+        longest
+            .iter()
+            .zip(mins)
+            .map(|(longest, min)| ui::detail_column_width(*longest, min))
+            .collect()
+    }
+
+    fn render_sequence_detail(
+        &self,
+        sequences: &[&rustgrid_core::SequenceInfo],
+        selected: &std::collections::HashSet<String>,
+        theme: Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let labels = vec![
+            t!("common.name").to_string(),
+            t!("sequence.field.data_type").to_string(),
+            t!("sequence.field.start").to_string(),
+            t!("sequence.field.min").to_string(),
+            t!("sequence.field.max").to_string(),
+            t!("sequence.field.increment").to_string(),
+            t!("sequence.field.cache").to_string(),
+            t!("sequence.field.cycle").to_string(),
+            t!("sequence.field.last_value").to_string(),
+        ];
+        let fitted = self.sequence_detail_widths(sequences);
+        let widths = self.sequence_columns.borrow_mut().resolve(&fitted);
+        let sort = self.sequence_sort;
+        let mut header = ui::detail_header_row(theme);
+        for (index, label) in labels.into_iter().enumerate() {
+            let width = widths[index];
+            let cell = ui::detail_header_cell(
+                SharedString::from(format!("sequence-sort-{index}")),
+                label,
+                sort.indicator(index),
+                theme,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.sequence_sort.toggle(index);
+                    cx.notify();
+                }),
+            );
+            header = header.child(ui::detail_header_column(
+                SharedString::from(format!("sequence-resize-{index}")),
+                width,
+                self.sequence_columns.borrow().resizing(index),
+                theme,
+                cell,
+                cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                    cx.stop_propagation();
+                    this.sequence_columns
+                        .borrow_mut()
+                        .begin_resize(index, event.position.x, width);
+                    cx.notify();
+                }),
+            ));
+        }
+        let mut list = ui::DetailList::new(
+            "sequence-detail",
+            &self.detail_scroll,
+            ui::detail_content_width(&widths),
+            header,
+        );
+        for sequence in sequences {
+            let key = sequence.name.clone();
+            let row = self.sequence_row(sequence, selected.contains(&key), &widths, theme, cx);
+            list = list.child(object_row_with_rect(self.app.clone(), row, key));
+        }
+        list.render(theme)
+    }
+
+    fn sequence_row(
+        &self,
+        sequence: &rustgrid_core::SequenceInfo,
+        selected: bool,
+        widths: &[f32],
+        theme: Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> impl IntoElement + use<> {
+        let connection_index = self.connection_index;
+        let database_index = self.database_index;
+        let name = sequence.name.clone();
+        let label_name = object_display(&name);
+        let hit_key = name.clone();
+        let open_name = name.clone();
+        let menu_name = name.clone();
+        let menu_app = self.app.clone();
+        let dash = "—".to_string();
+        let number = |value: Option<i128>| {
+            value
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| dash.clone())
+        };
+        let yes = t!("common.yes").to_string();
+        let no = t!("common.no").to_string();
+        let values = [
+            sequence.data_type.clone(),
+            number(sequence.start),
+            number(sequence.minimum),
+            number(sequence.maximum),
+            number(sequence.increment),
+            number(sequence.cache),
+            if sequence.cycle { yes } else { no },
+            number(sequence.last_value),
+        ];
+        let cell = |column: usize, text: String| {
+            div()
+                .w(px(widths[column + 1]))
+                .flex_none()
+                .text_color(rgb(theme.text_muted))
+                .child(ui::detail_cell_text(
+                    SharedString::from(format!(
+                        "sequence-cell-{connection_index}-{database_index}-{name}-{column}"
+                    )),
+                    text,
+                ))
+        };
+        let mut row = ui::detail_row(
+            SharedString::from(format!(
+                "obj-sequence-{connection_index}-{database_index}-{name}"
+            )),
+            selected,
+            theme,
+        )
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            let opens = this.click_opens(event.click_count(), event.modifiers(), cx);
+            window.focus(&this.focus, cx);
+            this.hit_object(&hit_key, event.modifiers(), cx);
+            if opens {
+                this.open_sequence_named(open_name.clone(), cx);
+            }
+        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                window.focus(&this.focus, cx);
+                this.ensure_object_selected(&menu_name, cx);
+                let _ = menu_app.update(cx, |app, cx| {
+                    app.context_menu = Some(ContextMenu {
+                        target: ContextTarget::Sequence {
+                            connection_index,
+                            database_index,
+                            name: menu_name.clone(),
+                        },
+                        position: event.position,
+                    });
+                    cx.notify();
+                });
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .w(px(widths[0]))
+                .flex_none()
+                .overflow_hidden()
+                .child(ui::leading_icon_badge(
+                    "icons/sequences.svg",
+                    theme.icon_sequences,
+                    ui::DETAIL_BADGE_SIZE,
+                ))
+                .child(ui::detail_cell_text(
+                    SharedString::from(format!(
+                        "sequence-cell-{connection_index}-{database_index}-{name}-name"
+                    )),
+                    label_name,
+                )),
+        );
+        for (column, value) in values.into_iter().enumerate() {
+            row = row.child(cell(column, value));
+        }
+        row
+    }
+
+    fn render_sequence_grid(
+        &self,
+        sequences: &[&rustgrid_core::SequenceInfo],
+        selected: &std::collections::HashSet<String>,
+        theme: Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let width = ui::grid_item_width(
+            sequences
+                .iter()
+                .map(|sequence| ui::approx_text_width(&object_display(&sequence.name)))
+                .fold(0.0, f32::max),
+        );
+        let rows = self.grid.rows_per_column();
+        let mut columns = ui::grid_columns();
+        let mut column = ui::grid_column();
+        let mut count = 0usize;
+        for sequence in sequences {
+            if count == rows {
+                columns = columns.child(column);
+                column = ui::grid_column();
+                count = 0;
+            }
+            let key = sequence.name.clone();
+            let tile = self.sequence_tile(sequence, selected.contains(&key), theme, width, cx);
+            column = column.child(object_row_with_rect(self.app.clone(), tile, key));
+            count += 1;
+        }
+        if count > 0 {
+            columns = columns.child(column);
+        }
+        self.render_grid(columns, theme, cx)
+    }
+
+    fn sequence_tile(
+        &self,
+        sequence: &rustgrid_core::SequenceInfo,
+        selected: bool,
+        theme: Theme,
+        width: f32,
+        cx: &mut Context<'_, Self>,
+    ) -> impl IntoElement + use<> {
+        let connection_index = self.connection_index;
+        let database_index = self.database_index;
+        let name = sequence.name.clone();
+        let label_name = object_display(&name);
+        let hit_key = name.clone();
+        let open_name = name.clone();
+        let menu_name = name.clone();
+        let menu_app = self.app.clone();
+        ui::grid_item_sized(
+            SharedString::from(format!(
+                "obj-sequence-tile-{connection_index}-{database_index}-{name}"
+            )),
+            selected,
+            theme,
+            width,
+        )
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            let opens = this.click_opens(event.click_count(), event.modifiers(), cx);
+            window.focus(&this.focus, cx);
+            this.hit_object(&hit_key, event.modifiers(), cx);
+            if opens {
+                this.open_sequence_named(open_name.clone(), cx);
+            }
+        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                window.focus(&this.focus, cx);
+                this.ensure_object_selected(&menu_name, cx);
+                let _ = menu_app.update(cx, |app, cx| {
+                    app.context_menu = Some(ContextMenu {
+                        target: ContextTarget::Sequence {
+                            connection_index,
+                            database_index,
+                            name: menu_name.clone(),
+                        },
+                        position: event.position,
+                    });
+                    cx.notify();
+                });
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        )
+        .child(ui::leading_icon_badge(
+            "icons/sequences.svg",
+            theme.icon_sequences,
+            16.0,
+        ))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_color(rgb(theme.text))
+                .child(label_name),
+        )
+    }
+
+    /// Open a sequence property page (used by the row double-click / Enter handler).
+    fn open_sequence_named(&mut self, name: String, cx: &mut Context<'_, Self>) {
+        let connection_index = self.connection_index;
+        let database_index = self.database_index;
+        if let Some(app) = self.app.upgrade() {
+            app.update(cx, |app, cx| {
+                let Some(database) = app.database_name(connection_index, database_index) else {
+                    return;
+                };
+                app.reveal_object_in_tree(
+                    connection_index,
+                    database_index,
+                    &name,
+                    ObjectLeafKind::Sequence,
+                    cx,
+                );
+                app.open_sequence_by_name(connection_index, database, name, cx);
+            });
+        }
     }
 
     pub(super) fn focus_handle(&self) -> FocusHandle {
@@ -3165,21 +3699,27 @@ impl ObjectPane {
         if changed {
             let connection_index = self.connection_index;
             let database_index = self.database_index;
+            let sequences = self.category == Category::Sequences;
             let leaf = match self.category {
                 Category::Views => Some(ObjectLeafKind::View),
                 Category::Functions => Some(ObjectLeafKind::Routine),
+                Category::Sequences => Some(ObjectLeafKind::Sequence),
                 Category::Tables if !self.key_value => Some(ObjectLeafKind::Table),
                 _ => None,
             };
-            app.update(cx, |app, _| match (single, kind) {
-                (Some(name), Some(kind)) => {
-                    app.set_info_routine(connection_index, database_index, name, kind);
-                }
-                (Some(name), None) => {
-                    app.set_info_table(connection_index, database_index, name);
-                }
-                (None, _) => app.clear_info_selection(),
-            });
+            if sequences {
+                app.update(cx, |app, _| app.clear_info_selection());
+            } else {
+                app.update(cx, |app, _| match (single, kind) {
+                    (Some(name), Some(kind)) => {
+                        app.set_info_routine(connection_index, database_index, name, kind);
+                    }
+                    (Some(name), None) => {
+                        app.set_info_table(connection_index, database_index, name);
+                    }
+                    (None, _) => app.clear_info_selection(),
+                });
+            }
             // Selecting a table/view/routine in the object list puts the tree's cursor on the same
             // leaf, so opening it (double-click or 单击模式) highlights the object there too.
             if let (Some(name), Some(kind)) = (self.selected.clone(), leaf) {
@@ -3275,7 +3815,17 @@ impl Render for ObjectPane {
             app.update(cx, |app, _| app.clear_row_rects(MarqueeTarget::Objects));
         }
 
-        let (search, tables, table_statuses, routines, rename, mode, selected, supports_schemas) = {
+        let (
+            search,
+            tables,
+            table_statuses,
+            routines,
+            sequences,
+            rename,
+            mode,
+            selected,
+            supports_schemas,
+        ) = {
             let Some(app) = self.app.upgrade() else {
                 return div().into_any_element();
             };
@@ -3307,6 +3857,12 @@ impl Render for ObjectPane {
                 Loadable::Failed(error) => Loadable::Failed(error.clone()),
                 Loadable::Loaded(items) => Loadable::Loaded(items.clone()),
             });
+            let sequences = database.map(|database| match &database.sequences {
+                Loadable::Idle => Loadable::Idle,
+                Loadable::Loading => Loadable::Loading,
+                Loadable::Failed(error) => Loadable::Failed(error.clone()),
+                Loadable::Loaded(items) => Loadable::Loaded(items.clone()),
+            });
             // A key list is always the detailed key table (键名 / 类型 / TTL / 内存); the SQL
             // tile grid is not one of its layouts.
             let mode = if self.key_value && self.category == Category::Tables {
@@ -3325,6 +3881,7 @@ impl Render for ObjectPane {
                 tables,
                 table_statuses,
                 routines,
+                sequences,
                 app.rename_row(RowPane::Objects),
                 mode,
                 selected,
@@ -3341,6 +3898,7 @@ impl Render for ObjectPane {
                 tables,
                 table_statuses,
                 routines,
+                sequences,
                 search,
                 selected,
                 rename,
@@ -3458,6 +4016,7 @@ impl Render for ObjectPane {
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
                 let resized = match this.category {
                     Category::Functions => this.routine_columns.borrow_mut().drag_resize(event),
+                    Category::Sequences => this.sequence_columns.borrow_mut().drag_resize(event),
                     _ => this.table_columns.borrow_mut().drag_resize(event),
                 };
                 if resized {
@@ -3477,7 +4036,8 @@ impl Render for ObjectPane {
                 cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
                     let table = this.table_columns.borrow_mut().end_resize();
                     let routine = this.routine_columns.borrow_mut().end_resize();
-                    if table || routine {
+                    let sequence = this.sequence_columns.borrow_mut().end_resize();
+                    if table || routine || sequence {
                         cx.notify();
                     }
                     if this.grid.end() {

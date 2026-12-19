@@ -373,3 +373,90 @@ fn connects_by_sid_descriptor() {
         connection.close().await.expect("close");
     });
 }
+
+#[tokio::test]
+#[ignore = "requires a live Oracle server (RUSTGRID_ORACLE_PASSWORD)"]
+async fn sequences_round_trip() {
+    use rustgrid_core::SequenceStartEdit;
+
+    let connection = OracleDriver::new()
+        .connect(&config())
+        .await
+        .expect("connect");
+    let schema = "TEST";
+    let bare = "RG_SEQ_LIVE";
+    let qualified = format!("{schema}.{bare}");
+    let _ = connection
+        .execute_query(None, &format!("DROP SEQUENCE {qualified}"))
+        .await;
+    connection
+        .execute_query(
+            None,
+            &format!(
+                "CREATE SEQUENCE {qualified} START WITH 500 INCREMENT BY 5 \
+                 MINVALUE 100 MAXVALUE 10000 CYCLE CACHE 20"
+            ),
+        )
+        .await
+        .expect("create sequence");
+
+    let list = connection.list_sequences("").await.expect("list sequences");
+    let listed = list
+        .iter()
+        .find(|sequence| sequence.name == qualified)
+        .expect("created sequence is listed")
+        .clone();
+    assert_eq!(listed.data_type, "NUMBER");
+    assert_eq!(listed.start_edit, SequenceStartEdit::Restarts);
+    assert_eq!(listed.minimum, Some(100));
+    assert_eq!(listed.maximum, Some(10000));
+    assert_eq!(listed.increment, Some(5));
+    assert_eq!(listed.cache, Some(20));
+    assert!(listed.cycle);
+    assert_eq!(listed.last_value, Some(500));
+    assert_eq!(listed.is_called, None);
+
+    let details = connection
+        .sequence_details("", &qualified)
+        .await
+        .expect("sequence details");
+    assert!(details.ddl.to_ascii_uppercase().contains("CREATE SEQUENCE"));
+    assert_eq!(details.start, Some(500));
+
+    connection
+        .execute_query(None, &format!("SELECT {qualified}.NEXTVAL FROM dual"))
+        .await
+        .expect("nextval");
+    let used = connection
+        .sequence_details("", &qualified)
+        .await
+        .expect("details after nextval");
+    assert_eq!(used.last_value, Some(600));
+
+    let mut modified = used.clone();
+    modified.increment = Some(7);
+    modified.minimum = Some(150);
+    modified.maximum = Some(12000);
+    modified.start = Some(700);
+    modified.cache = Some(5);
+    modified.cycle = false;
+    connection
+        .save_sequence("", &used, &modified, true)
+        .await
+        .expect("save sequence");
+    let after = connection
+        .sequence_details("", &qualified)
+        .await
+        .expect("details after save");
+    assert_eq!(after.increment, Some(7));
+    assert_eq!(after.minimum, Some(150));
+    assert_eq!(after.maximum, Some(12000));
+    assert_eq!(after.cache, Some(5));
+    assert!(!after.cycle);
+    assert_eq!(after.last_value, Some(700));
+
+    let _ = connection
+        .execute_query(None, &format!("DROP SEQUENCE {qualified}"))
+        .await;
+    connection.close().await.expect("close");
+}

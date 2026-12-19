@@ -199,7 +199,8 @@ impl Driver for MariaDbDriver {
             capabilities: DriverCapabilities::none()
                 .with(DriverCapability::DatabaseManagement)
                 .with(DriverCapability::Users)
-                .with(DriverCapability::Routines),
+                .with(DriverCapability::Routines)
+                .with(DriverCapability::Sequences),
             database_editor: self.database_editor(),
             connection_form: Default::default(),
             order: 60,

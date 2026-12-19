@@ -5,6 +5,7 @@ mod extension;
 mod helpers;
 mod routine;
 mod schema;
+mod sequence;
 mod user;
 mod view;
 

@@ -323,3 +323,102 @@ async fn legacy_catalog_and_serial_paths() {
         .expect("drop the scratch objects");
     connection.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires a live PostgreSQL 9.x (RUSTGRID_PG_*); skips on 10+"]
+async fn legacy_sequences_round_trip() {
+    let config = config();
+    let database = config
+        .database
+        .clone()
+        .unwrap_or_else(|| "postgres".to_string());
+    let connection = PostgresDriver::new()
+        .connect(&config)
+        .await
+        .expect("connect");
+    let version = connection.server_version().await.expect("server version");
+    let major = version
+        .split('.')
+        .next()
+        .and_then(|part| part.parse::<u32>().ok())
+        .unwrap_or(0);
+    if major >= 10 {
+        eprintln!("skipping the legacy sequence test: server is {version}");
+        connection.close().await.unwrap();
+        return;
+    }
+    let name = "public.rustgrid_legacy_seq";
+    let _ = connection
+        .execute_query(Some(&database), &format!("DROP SEQUENCE IF EXISTS {name}"))
+        .await;
+    connection
+        .execute_query(
+            Some(&database),
+            &format!(
+                "CREATE SEQUENCE {name} INCREMENT BY 3 MINVALUE 10 MAXVALUE 1000 \
+                 START WITH 20 CACHE 5 CYCLE"
+            ),
+        )
+        .await
+        .expect("create sequence");
+
+    let list = connection
+        .list_sequences(&database)
+        .await
+        .expect("list sequences");
+    let listed = list
+        .iter()
+        .find(|sequence| sequence.name == name)
+        .expect("created sequence is listed")
+        .clone();
+    assert_eq!(listed.data_type, "bigint");
+    assert_eq!(listed.start, Some(20));
+    assert_eq!(listed.minimum, Some(10));
+    assert_eq!(listed.maximum, Some(1000));
+    assert_eq!(listed.increment, Some(3));
+    assert_eq!(listed.cache, Some(5));
+    assert!(listed.cycle);
+
+    let details = connection
+        .sequence_details(&database, name)
+        .await
+        .expect("sequence details");
+    assert_eq!(details.last_value, Some(20));
+    assert_eq!(details.is_called, Some(false));
+
+    let mut modified = details.clone();
+    modified.increment = Some(4);
+    modified.maximum = Some(2000);
+    modified.start = Some(25);
+    modified.cache = Some(2);
+    modified.cycle = false;
+    connection
+        .save_sequence(&database, &details, &modified, true)
+        .await
+        .expect("save sequence");
+    let after = connection
+        .sequence_details(&database, name)
+        .await
+        .expect("details after save");
+    assert_eq!(after.increment, Some(4));
+    assert_eq!(after.maximum, Some(2000));
+    assert_eq!(after.start, Some(25));
+    assert_eq!(after.cache, Some(2));
+    assert!(!after.cycle);
+    assert_eq!(after.is_called, Some(false));
+
+    connection
+        .execute_query(Some(&database), &format!("SELECT nextval('{name}')"))
+        .await
+        .expect("nextval");
+    let called = connection
+        .sequence_details(&database, name)
+        .await
+        .expect("details after nextval");
+    assert_eq!(called.is_called, Some(true));
+
+    let _ = connection
+        .execute_query(Some(&database), &format!("DROP SEQUENCE {name}"))
+        .await;
+    connection.close().await.unwrap();
+}

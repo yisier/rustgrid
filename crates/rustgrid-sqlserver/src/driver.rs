@@ -134,7 +134,12 @@ impl Driver for SqlServerDriver {
         DriverDescriptor {
             // SQL Server keeps unique and check constraints apart from plain indexes, so the
             // designer gives each its own tab (MySQL reports both through 索引). Its column extras
-            // are 排序规则 and 稀疏 — 无符号/填充零 are MySQL's, and 自动递增 is an identity column.
+            // are 排序规则 and 自动递增 — 无符号/填充零 are MySQL's, and 自动递增 is an identity
+            // column with seed/increment/current value edited in the field detail panel (default
+            // 1,1). The field list also carries a 自增 check box cell like other SQL Server
+            // designers, so identity can be ticked straight in the row. 比例 (scale), 计算列
+            // (computed) and 稀疏 (sparse) are left out of the field grid: they are rarely used
+            // and clutter the row; loaded values still round-trip through the model untouched.
             table_designer: TableDesignerSpec {
                 tabs: vec![
                     DesignerTab::Fields,
@@ -148,20 +153,20 @@ impl Driver for SqlServerDriver {
                 ],
                 column_options: vec![
                     DesignerColumnOption::Default,
-                    DesignerColumnOption::AutoIncrement,
                     DesignerColumnOption::Collation,
-                    DesignerColumnOption::Sparse,
+                    DesignerColumnOption::AutoIncrement,
+                    DesignerColumnOption::IdentitySeed,
+                    DesignerColumnOption::IdentityIncrement,
+                    DesignerColumnOption::IdentityCurrent,
                 ],
                 field_columns: vec![
                     DesignerFieldColumn::Size,
-                    DesignerFieldColumn::Scale,
                     DesignerFieldColumn::NotNull,
                     DesignerFieldColumn::Default,
-                    DesignerFieldColumn::Computed,
+                    DesignerFieldColumn::AutoIncrement,
                     DesignerFieldColumn::Key,
                     DesignerFieldColumn::Comment,
                     DesignerFieldColumn::Collation,
-                    DesignerFieldColumn::Sparse,
                 ],
                 option_fields: Vec::new(),
                 default_suggestions: vec![
@@ -207,13 +212,13 @@ impl Driver for SqlServerDriver {
                 on_update: None,
                 // SQL Server defaults a length-less `varchar` to one character by itself.
                 length_default: None,
-                // SQL Server has at most one `IDENTITY` column per table, only a numeric one, and
-                // `ALTER COLUMN` cannot give an existing column an `IDENTITY`: it is offered on a
-                // new column (or a new table) and shown read-only on one the table already has.
+                // SQL Server has at most one `IDENTITY` column per table and only a numeric one;
+                // the designer lets an existing column's identity flag/seed/increment change and
+                // the driver rebuilds the table on save (ALTER COLUMN cannot alter IDENTITY).
                 auto_increment: AutoIncrementRule {
                     types: vec!["tinyint", "smallint", "int", "bigint", "decimal", "numeric"],
                     one_per_table: true,
-                    change_existing: false,
+                    change_existing: true,
                 },
                 // SQL Server indexes sort per column; 子部分 is MySQL's.
                 index_columns: vec![DesignerIndexColumn::Sort],
@@ -256,7 +261,8 @@ impl Driver for SqlServerDriver {
                 .with(DriverCapability::DatabaseManagement)
                 .with(DriverCapability::Users)
                 .with(DriverCapability::Routines)
-                .with(DriverCapability::Schemas),
+                .with(DriverCapability::Schemas)
+                .with(DriverCapability::Sequences),
             database_editor: self.database_editor(),
             connection_form: ConnectionFormSpec {
                 // 常规 + TLS + 隧道 + 高级. SQL Server's own field is 验证 on 常规 plus the
@@ -579,6 +585,49 @@ mod tests {
             form.labels.first().map(|label| label.field),
             Some(ConnectionStandardField::Database)
         );
+    }
+
+    #[test]
+    fn designer_declares_the_identity_seed_and_increment_controls() {
+        let descriptor = SqlServerDriver::new().descriptor();
+        let designer = descriptor.table_designer;
+        assert!(
+            designer
+                .field_columns
+                .contains(&DesignerFieldColumn::AutoIncrement)
+        );
+        assert!(
+            designer
+                .column_options
+                .contains(&DesignerColumnOption::IdentitySeed)
+        );
+        assert!(
+            designer
+                .column_options
+                .contains(&DesignerColumnOption::IdentityIncrement)
+        );
+        assert!(
+            designer
+                .column_options
+                .contains(&DesignerColumnOption::IdentityCurrent)
+        );
+        for removed in [
+            DesignerFieldColumn::Scale,
+            DesignerFieldColumn::Computed,
+            DesignerFieldColumn::Sparse,
+        ] {
+            assert!(!designer.field_columns.contains(&removed), "{removed:?}");
+        }
+        assert!(
+            !designer
+                .column_options
+                .contains(&DesignerColumnOption::Sparse)
+        );
+        // The identity settings live in the field detail panel rather than an Options tab.
+        assert!(!designer.tabs.contains(&DesignerTab::Options));
+        assert!(designer.option_fields.is_empty());
+        // Existing columns can have identity changed too: the driver rebuilds the table on save.
+        assert!(designer.auto_increment.change_existing);
     }
 
     #[test]

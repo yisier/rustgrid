@@ -379,8 +379,12 @@ pub enum DesignerColumnOption {
     IdentityGeneration,
     /// The identity sequence's start value (PostgreSQL).
     IdentityStart,
-    /// The identity sequence's increment (PostgreSQL).
+    /// The identity column's seed, the first argument of `IDENTITY(seed, increment)` (SQL Server).
+    IdentitySeed,
+    /// The identity sequence's increment (PostgreSQL, SQL Server).
     IdentityIncrement,
+    /// The identity column's current value (`DBCC CHECKIDENT ... RESEED`, SQL Server).
+    IdentityCurrent,
     /// Unsigned integer columns (MySQL/MariaDB).
     Unsigned,
     /// Zerofill (MySQL/MariaDB).
@@ -407,7 +411,9 @@ impl DesignerColumnOption {
             | DesignerColumnOption::Collation
             | DesignerColumnOption::IdentityGeneration
             | DesignerColumnOption::IdentityStart
-            | DesignerColumnOption::IdentityIncrement => false,
+            | DesignerColumnOption::IdentitySeed
+            | DesignerColumnOption::IdentityIncrement
+            | DesignerColumnOption::IdentityCurrent => false,
             DesignerColumnOption::AutoIncrement
             | DesignerColumnOption::Unsigned
             | DesignerColumnOption::Zerofill
@@ -424,7 +430,9 @@ impl DesignerColumnOption {
             DesignerColumnOption::AutoIncrement => "design.auto_increment",
             DesignerColumnOption::IdentityGeneration => "design.identity.generation",
             DesignerColumnOption::IdentityStart => "design.identity.start",
+            DesignerColumnOption::IdentitySeed => "design.identity.seed",
             DesignerColumnOption::IdentityIncrement => "design.identity.increment",
+            DesignerColumnOption::IdentityCurrent => "design.identity.current",
             DesignerColumnOption::Unsigned => "design.unsigned",
             DesignerColumnOption::Zerofill => "design.fill_zero",
             DesignerColumnOption::Collation => "design.collation",
@@ -450,6 +458,8 @@ pub enum DesignerFieldColumn {
     Scale,
     /// Whether the column is `NOT NULL`.
     NotNull,
+    /// Whether the column is an auto-increment / identity column.
+    AutoIncrement,
     /// A generated-column expression (MySQL's 虚拟).
     Generated,
     /// A computed-column expression under SQL Server's name (计算列).
@@ -475,6 +485,7 @@ impl DesignerFieldColumn {
             DesignerFieldColumn::Decimals => "design.col.decimals",
             DesignerFieldColumn::Scale => "design.col.scale",
             DesignerFieldColumn::NotNull => "design.col.not_null",
+            DesignerFieldColumn::AutoIncrement => "design.col.auto_increment",
             DesignerFieldColumn::Generated => "design.col.virtual",
             DesignerFieldColumn::Computed => "design.col.computed",
             DesignerFieldColumn::Key => "design.col.key",
@@ -495,7 +506,7 @@ pub enum DesignerOptionField {
     Charset,
     /// The table's collation.
     Collation,
-    /// The next auto-increment value.
+    /// The next auto-increment value (MySQL/MariaDB).
     AutoIncrement,
     /// The table's comment.
     Comment,

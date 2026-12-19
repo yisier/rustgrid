@@ -7,8 +7,8 @@ use rustgrid_core::{
     BackupObjectKind, ColumnInfo, Connection, DatabaseInfo, DatabaseOptions, DriverId, Error,
     FilterNode, ObjectDump, ObjectKind, ObjectPrivilegeRow, PageRequest, PrivilegeCatalog,
     QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert,
-    RowUpdate, TableInfo, TablePage, TableSchema, TableStatus, UserAccount, UserDetails, UserEdit,
-    UserEditSection, ViewDetails, ViewEdit,
+    RowUpdate, SequenceInfo, TableInfo, TablePage, TableSchema, TableStatus, UserAccount,
+    UserDetails, UserEdit, UserEditSection, ViewDetails, ViewEdit,
 };
 
 use crate::helpers::{
@@ -937,6 +937,37 @@ impl Connection for OracleConnection {
         Ok(Vec::new())
     }
 
+    async fn list_sequences(&self, database: &str) -> Result<Vec<SequenceInfo>> {
+        crate::sequence::list_sequences(self, database).await
+    }
+
+    async fn sequence_details(&self, database: &str, name: &str) -> Result<SequenceInfo> {
+        crate::sequence::sequence_details(self, database, name).await
+    }
+
+    fn sequence_update_sql(
+        &self,
+        database: &str,
+        original: &SequenceInfo,
+        modified: &SequenceInfo,
+        reset: bool,
+    ) -> Vec<String> {
+        crate::sequence::sequence_update_sql(database, original, modified, reset)
+    }
+
+    async fn save_sequence(
+        &self,
+        database: &str,
+        original: &SequenceInfo,
+        modified: &SequenceInfo,
+        reset: bool,
+    ) -> Result<()> {
+        for statement in crate::sequence::sequence_update_sql(database, original, modified, reset) {
+            self.run_text(&statement).await?;
+        }
+        Ok(())
+    }
+
     async fn backup_object_metadata(
         &self,
         database: &str,
@@ -1275,7 +1306,7 @@ fn copy_identifier(base: &str, kind: &str, index: usize) -> String {
 }
 
 /// The Oracle maintenance accounts hidden from the connection tree (mirrors Navicat's default).
-fn is_maintenance_schema(name: &str) -> bool {
+pub(crate) fn is_maintenance_schema(name: &str) -> bool {
     const HIDDEN: &[&str] = &[
         "SYS",
         "SYSTEM",

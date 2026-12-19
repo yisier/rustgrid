@@ -1128,15 +1128,24 @@ impl AppView {
                 // to the right-clicked object. A document store speaks no SQL and a Redis key has
                 // neither a DDL nor a data script, so neither offers it.
                 if !key_value && !documents {
-                    items = items.child(self.dump_sql_submenu_item(
-                        ci,
-                        di,
-                        Some(name.clone()),
-                        None,
-                        is_view,
-                        window,
-                        cx,
-                    ));
+                    items = items
+                        .child(self.script_as_submenu_item(
+                            ci,
+                            di,
+                            name.clone(),
+                            is_view,
+                            window,
+                            cx,
+                        ))
+                        .child(self.dump_sql_submenu_item(
+                            ci,
+                            di,
+                            Some(name.clone()),
+                            None,
+                            is_view,
+                            window,
+                            cx,
+                        ));
                 }
                 items = items
                     .child(PopupMenuItem::separator())
@@ -1302,6 +1311,36 @@ impl AppView {
                         cx.listener(move |this, _event, _window, cx| {
                             this.context_menu = None;
                             this.refresh_object_category(Category::Functions, ci, di, cx);
+                        }),
+                    ));
+            }
+            ContextTarget::Sequence {
+                connection_index,
+                database_index,
+                name,
+            } => {
+                let ci = *connection_index;
+                let di = *database_index;
+                let design_name = name.clone();
+                items = items
+                    .child(self.context_item(
+                        "sequence-design",
+                        t!("sequence.design").to_string(),
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.context_menu = None;
+                            let Some(database) = this.database_name(ci, di) else {
+                                return;
+                            };
+                            this.open_sequence_by_name(ci, database, design_name.clone(), cx);
+                        }),
+                    ))
+                    .child(PopupMenuItem::separator())
+                    .child(self.context_item(
+                        "sequence-refresh",
+                        t!("connection.refresh").to_string(),
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.context_menu = None;
+                            this.refresh_object_category(Category::Sequences, ci, di, cx);
                         }),
                     ));
             }
@@ -2336,6 +2375,56 @@ impl AppView {
             menu
         });
         PopupMenuItem::submenu(t!("object.copy_table").to_string(), menu)
+    }
+
+    /// The 编写脚本为 submenu: generate a `SELECT` / `INSERT` / `UPDATE` / `DELETE` template for
+    /// the right-clicked table (a view only has `SELECT`) and open it in a new query tab.
+    fn script_as_submenu_item(
+        &self,
+        connection_index: usize,
+        database_index: usize,
+        name: String,
+        is_view: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> PopupMenuItem {
+        let kinds: &[(TableScript, &'static str)] = if is_view {
+            &[(TableScript::Select, "object.script_select")]
+        } else {
+            &[
+                (TableScript::Select, "object.script_select"),
+                (TableScript::Insert, "object.script_insert"),
+                (TableScript::Update, "object.script_update"),
+                (TableScript::Delete, "object.script_delete"),
+            ]
+        };
+        let mut items = Vec::new();
+        for (kind, label_key) in kinds.iter().copied() {
+            let target = name.clone();
+            items.push(
+                PopupMenuItem::new(t!(label_key).to_string()).on_click(cx.listener(
+                    move |this, _event, _window, cx| {
+                        this.context_menu = None;
+                        this.open_table_script(
+                            connection_index,
+                            database_index,
+                            target.clone(),
+                            kind,
+                            cx,
+                        );
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+            let mut menu = menu.min_w(px(150.0));
+            for item in items {
+                menu = menu.item(item);
+            }
+            menu
+        });
+        PopupMenuItem::submenu(t!("object.script_as").to_string(), menu)
     }
 
     /// The 转储 SQL 文件 submenu: the dump modes, each starting a `.sql` dump of the database,

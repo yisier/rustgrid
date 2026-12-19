@@ -22,6 +22,8 @@ struct TreeConnection {
     icon_style: DriverIconStyle,
     /// Whether the engine has stored routines; when false the Functions category is hidden.
     supports_routines: bool,
+    /// Whether the engine has sequences; when false the Sequences category is hidden.
+    supports_sequences: bool,
     /// Whether the engine has schemas; when false the flat category tree is used and the
     /// schema create/drop actions are not offered.
     supports_schemas: bool,
@@ -54,6 +56,7 @@ struct TreeDatabase {
     categories: CategoryExpansion,
     tables: Loadable<Vec<TreeTable>>,
     routines: Loadable<Vec<RoutineInfo>>,
+    sequences: Loadable<Vec<rustgrid_core::SequenceInfo>>,
     /// Schema names derived from the object names (`dbo`, `sales`, ...). Empty for engines whose
     /// objects are not schema-qualified (MySQL/SQLite), which then render categories directly.
     schemas: Vec<String>,
@@ -125,6 +128,13 @@ fn database_schemas(database: &DatabaseNode) -> Vec<String> {
     if let Loadable::Loaded(routines) = &database.routines {
         for routine in routines {
             if let Some((schema, _)) = split_schema(&routine.name) {
+                names.insert(schema);
+            }
+        }
+    }
+    if let Loadable::Loaded(sequences) = &database.sequences {
+        for sequence in sequences {
+            if let Some((schema, _)) = split_schema(&sequence.name) {
                 names.insert(schema);
             }
         }
@@ -424,6 +434,7 @@ fn snapshot_connections(app: &AppView, search: Option<&str>) -> Vec<TreeConnecti
                     .as_ref()
                     .map_or(DriverIconStyle::Plain, |descriptor| descriptor.icon_style),
                 supports_routines: app.driver_supports(index, DriverCapability::Routines),
+                supports_sequences: app.driver_supports(index, DriverCapability::Sequences),
                 supports_schemas: app.driver_supports(index, DriverCapability::Schemas),
                 supports_backups: app.driver_supports_backup(index),
                 supports_key_value: key_value,
@@ -579,6 +590,16 @@ fn snapshot_database(
     } else {
         Loadable::Idle
     };
+    let sequences = if database.expanded {
+        match &database.sequences {
+            Loadable::Idle => Loadable::Idle,
+            Loadable::Loading => Loadable::Loading,
+            Loadable::Failed(error) => Loadable::Failed(error.clone()),
+            Loadable::Loaded(sequences) => Loadable::Loaded(sequences.clone()),
+        }
+    } else {
+        Loadable::Idle
+    };
     let mut schemas = if database.opened || database.expanded {
         database_schemas(database)
     } else {
@@ -679,6 +700,7 @@ fn snapshot_database(
         categories,
         tables,
         routines,
+        sequences,
         schemas,
         expanded_schemas,
         opened_schemas: database.opened_schemas.clone(),
@@ -1560,6 +1582,7 @@ impl TreePane {
                                 &connection.saved_queries,
                                 &connection.backups,
                                 connection.supports_routines,
+                                connection.supports_sequences,
                                 connection.supports_schemas,
                                 connection.supports_backups,
                                 connection.supports_key_value,
@@ -1584,6 +1607,7 @@ impl TreePane {
         saved_queries: &[TreeSavedQuery],
         backups: &[TreeBackup],
         supports_routines: bool,
+        supports_sequences: bool,
         supports_schemas: bool,
         supports_backups: bool,
         supports_key_value: bool,
@@ -1808,6 +1832,9 @@ impl TreePane {
                                 if category == Category::Functions && !supports_routines {
                                     continue;
                                 }
+                                if category == Category::Sequences && !supports_sequences {
+                                    continue;
+                                }
                                 if category == Category::Views && supports_documents {
                                     continue;
                                 }
@@ -1836,6 +1863,7 @@ impl TreePane {
                                     saved_queries,
                                     backups,
                                     supports_routines,
+                                    supports_sequences,
                                     supports_backups,
                                     cx,
                                 ));
@@ -2003,6 +2031,7 @@ impl TreePane {
         saved_queries: &[TreeSavedQuery],
         backups: &[TreeBackup],
         supports_routines: bool,
+        supports_sequences: bool,
         supports_backups: bool,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
@@ -2152,6 +2181,9 @@ impl TreePane {
                     if category == Category::Functions && !supports_routines {
                         continue;
                     }
+                    if category == Category::Sequences && !supports_sequences {
+                        continue;
+                    }
                     if category == Category::Backups && !supports_backups {
                         continue;
                     }
@@ -2210,6 +2242,7 @@ impl TreePane {
             Category::Tables => theme.icon_tables,
             Category::Views => theme.icon_views,
             Category::Functions => theme.icon_functions,
+            Category::Sequences => theme.icon_sequences,
             Category::Queries => theme.icon_queries,
             Category::Backups => theme.icon_backups,
         };
@@ -2222,6 +2255,9 @@ impl TreePane {
         let routines_busy = category == Category::Functions
             && expanded
             && matches!(database.routines, Loadable::Idle | Loadable::Loading);
+        let sequences_busy = category == Category::Sequences
+            && expanded
+            && matches!(database.sequences, Loadable::Idle | Loadable::Loading);
 
         let row = div()
             .id(SharedString::from(cat_id))
@@ -2299,7 +2335,7 @@ impl TreePane {
                     .whitespace_nowrap()
                     .child(label.clone()),
             )
-            .when(routines_busy, |row| {
+            .when(routines_busy || sequences_busy, |row| {
                 row.child(tree_loading_spinner(
                     SharedString::from(format!(
                         "cat-loading-{connection_index}-{database_index}-{scope}-{}",
@@ -2436,6 +2472,59 @@ impl TreePane {
                                             kind,
                                             cx,
                                         )
+                                    });
+                                },
+                            ));
+                            sub = sub.child(self.nav_row(element, nav));
+                        }
+                    }
+                },
+                Category::Sequences => match &database.sequences {
+                    Loadable::Idle | Loadable::Loading => {}
+                    Loadable::Failed(error) => {
+                        sub = sub.child(tree_message(error.clone(), 52.0, theme.danger));
+                    }
+                    Loadable::Loaded(sequences) => {
+                        for (index, sequence) in sequences.iter().enumerate() {
+                            if let Some(schema) = schema
+                                && !split_schema(&sequence.name)
+                                    .is_some_and(|(candidate, _)| candidate == schema)
+                            {
+                                continue;
+                            }
+                            let element = self.render_sequence_leaf(
+                                connection_index,
+                                database_index,
+                                index,
+                                &database.name,
+                                indent + 18.0,
+                                sequence,
+                                cx,
+                            );
+                            let open_app = self.app.clone();
+                            let open_database = database.name.clone();
+                            let open_name = sequence.name.clone();
+                            let display = split_schema(&sequence.name)
+                                .map(|(_, name)| name.to_string())
+                                .unwrap_or_else(|| sequence.name.clone());
+                            let nav = NavRow::new(
+                                format!(
+                                    "seq-{connection_index}-{database_index}-{}",
+                                    sequence.name
+                                ),
+                                display,
+                            )
+                            .opens(Rc::new(
+                                move |_this, _window, cx| {
+                                    let (database, name) =
+                                        (open_database.clone(), open_name.clone());
+                                    let _ = open_app.update(cx, |app, cx| {
+                                        app.open_sequence_by_name(
+                                            connection_index,
+                                            database,
+                                            name,
+                                            cx,
+                                        );
                                     });
                                 },
                             ));
@@ -2616,6 +2705,110 @@ impl TreePane {
             .child(
                 div()
                     .flex_1()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(display),
+            )
+    }
+
+    /// One sequence leaf under the connection tree's Sequences category.
+    #[allow(clippy::too_many_arguments)]
+    fn render_sequence_leaf(
+        &self,
+        connection_index: usize,
+        database_index: usize,
+        sequence_index: usize,
+        database_name: &str,
+        indent: f32,
+        sequence: &SequenceInfo,
+        cx: &mut Context<'_, Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        let _ = sequence_index;
+        let sequence_id = format!("seq-{connection_index}-{database_index}-{}", sequence.name);
+        let selected = self.selected.as_deref() == Some(sequence_id.as_str());
+        let name = sequence.name.clone();
+        let display = split_schema(&sequence.name)
+            .map(|(_, object)| object.to_string())
+            .unwrap_or_else(|| sequence.name.clone());
+        let click_name = name.clone();
+        let click_id = sequence_id.clone();
+        let database_name = database_name.to_string();
+        let app = self.app.clone();
+        let menu_app = self.app.clone();
+        let menu_name = sequence.name.clone();
+
+        div()
+            .id(SharedString::from(sequence_id.clone()))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .w_full()
+            .h(px(22.0))
+            .pl(px(indent))
+            .pr_2()
+            .rounded_sm()
+            .cursor_pointer()
+            .when(selected, move |style| {
+                style
+                    .bg(rgb(theme.tree_active_bg))
+                    .text_color(rgb(theme.tree_active_text))
+            })
+            .when(!selected, move |style| {
+                style.hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+            })
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                window.focus(&this.focus, cx);
+                this.selected = Some(click_id.clone());
+                this.selected_table = None;
+                let click_count = event.click_count();
+                let _ = app.update(cx, |app, cx| {
+                    app.select_sequence_from_tree(
+                        connection_index,
+                        database_index,
+                        &click_name,
+                        cx,
+                    );
+                    if app.click_opens(click_count, event.modifiers()) {
+                        app.open_sequence_by_name(
+                            connection_index,
+                            database_name.clone(),
+                            click_name.clone(),
+                            cx,
+                        );
+                    }
+                });
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&this.focus, cx);
+                    this.selected = Some(format!(
+                        "seq-{connection_index}-{database_index}-{menu_name}"
+                    ));
+                    this.selected_table = None;
+                    let _ = menu_app.update(cx, |app, cx| {
+                        app.context_menu = Some(ContextMenu {
+                            target: ContextTarget::Sequence {
+                                connection_index,
+                                database_index,
+                                name: menu_name.clone(),
+                            },
+                            position: event.position,
+                        });
+                        cx.notify();
+                    });
+                    cx.notify();
+                }),
+            )
+            .child(tree_icon("icons/sequences.svg", theme.icon_sequences))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .child(display),
@@ -3875,6 +4068,7 @@ mod nav_tests {
             tables: Loadable::Loaded(tables),
             table_statuses: Loadable::Idle,
             routines: Loadable::Idle,
+            sequences: Loadable::Idle,
             opened: true,
             expanded: false,
             categories: CategoryExpansion::default(),

@@ -342,3 +342,117 @@ async fn live_dameng_browse_query_and_edit() {
         .expect("drop probe table");
     connection.close().await.expect("close");
 }
+
+#[tokio::test]
+#[ignore = "requires a live Dameng (DM8) ODBC server"]
+async fn live_dameng_sequences_round_trip() {
+    use rustgrid_core::SequenceStartEdit;
+
+    let Ok(password) = std::env::var("RUSTGRID_DAMENG_PASSWORD") else {
+        eprintln!("RUSTGRID_DAMENG_PASSWORD not set; skipping");
+        return;
+    };
+    let env_or =
+        |key: &str, default: &str| std::env::var(key).unwrap_or_else(|_| default.to_string());
+    let config = ConnectionConfig {
+        driver: DriverId::new("odbc"),
+        host: env_or("RUSTGRID_DAMENG_HOST", "127.0.0.1"),
+        port: env_or("RUSTGRID_DAMENG_PORT", "5236")
+            .parse()
+            .unwrap_or(5236),
+        username: env_or("RUSTGRID_DAMENG_USER", "SYSDBA"),
+        password: Some(password),
+        database: None,
+        options: BTreeMap::from([
+            (
+                "odbc.driver".to_string(),
+                env_or("RUSTGRID_DAMENG_DRIVER", "DM8 ODBC DRIVER"),
+            ),
+            ("odbc.engine".to_string(), "dameng".to_string()),
+        ]),
+        settings: ConnectionOptions::default(),
+    };
+    let driver = OdbcDriver::new();
+    let connection = driver
+        .connect(&config)
+        .await
+        .expect("connect DM8 through ODBC");
+    let schema = env_or("RUSTGRID_DAMENG_SCHEMA", "SYSDBA");
+    let qualified = format!("{schema}.RG_SEQ_LIVE");
+    let _ = connection
+        .execute_query(None, &format!("DROP SEQUENCE {qualified}"))
+        .await;
+    connection
+        .execute_query(
+            None,
+            &format!(
+                "CREATE SEQUENCE {qualified} START WITH 500 INCREMENT BY 5 \
+                 MINVALUE 100 MAXVALUE 10000 CYCLE CACHE 20"
+            ),
+        )
+        .await
+        .expect("create sequence");
+
+    let list = connection
+        .list_sequences(&schema)
+        .await
+        .expect("list sequences");
+    let listed = list
+        .iter()
+        .find(|sequence| sequence.name == qualified)
+        .expect("created sequence is listed")
+        .clone();
+    assert_eq!(listed.data_type, "NUMBER");
+    assert_eq!(listed.start_edit, SequenceStartEdit::Unsupported);
+    assert_eq!(listed.start, Some(500));
+    assert_eq!(listed.minimum, Some(100));
+    assert_eq!(listed.maximum, Some(10000));
+    assert_eq!(listed.increment, Some(5));
+    assert_eq!(listed.cache, Some(20));
+    assert!(listed.cycle);
+    assert_eq!(listed.last_value, Some(500));
+
+    let details = connection
+        .sequence_details(&schema, &qualified)
+        .await
+        .expect("sequence details");
+    assert!(details.ddl.to_ascii_uppercase().contains("CREATE SEQUENCE"));
+    assert_eq!(details.start, Some(500));
+
+    connection
+        .execute_query(None, &format!("SELECT {qualified}.NEXTVAL FROM DUAL"))
+        .await
+        .expect("nextval");
+    let used = connection
+        .sequence_details(&schema, &qualified)
+        .await
+        .expect("details after nextval");
+    assert_eq!(used.last_value, Some(600));
+
+    let mut modified = used.clone();
+    modified.increment = Some(7);
+    modified.minimum = Some(150);
+    modified.maximum = Some(12000);
+    modified.start = Some(700);
+    modified.cache = Some(5);
+    modified.cycle = false;
+    connection
+        .save_sequence(&schema, &used, &modified, true)
+        .await
+        .expect("save sequence");
+    let after = connection
+        .sequence_details(&schema, &qualified)
+        .await
+        .expect("details after save");
+    assert_eq!(after.increment, Some(7));
+    assert_eq!(after.minimum, Some(150));
+    assert_eq!(after.maximum, Some(12000));
+    assert_eq!(after.cache, Some(5));
+    assert!(!after.cycle);
+    assert_eq!(after.last_value, Some(700));
+
+    let _ = connection
+        .execute_query(None, &format!("DROP SEQUENCE {qualified}"))
+        .await;
+    connection.close().await.expect("close");
+}

@@ -700,13 +700,18 @@ impl AppView {
         // table dropped outside the app would stay in the tree and in the object list forever (the
         // node would simply look unchanged). Databases that were never opened keep their `Idle`
         // cache and load lazily.
-        let reload_objects: Vec<(String, bool, bool)> = previous
+        let reload_objects: Vec<(String, bool, bool, bool)> = previous
             .iter()
             .filter_map(|database| {
                 let tables = matches!(database.tables, Loadable::Loaded(_) | Loadable::Failed(_));
                 let routines =
                     matches!(database.routines, Loadable::Loaded(_) | Loadable::Failed(_));
-                (tables || routines).then(|| (database.name.clone(), tables, routines))
+                let sequences = matches!(
+                    database.sequences,
+                    Loadable::Loaded(_) | Loadable::Failed(_)
+                );
+                (tables || routines || sequences)
+                    .then(|| (database.name.clone(), tables, routines, sequences))
             })
             .collect();
 
@@ -735,7 +740,7 @@ impl AppView {
                 // The object lists to re-fetch once the merged node is in place (see
                 // `reload_objects`): the database's position in the new list, its name, and which
                 // of its lists were loaded before.
-                let mut reload: Vec<(usize, String, bool, bool)> = Vec::new();
+                let mut reload: Vec<(usize, String, bool, bool, bool)> = Vec::new();
                 // Whether the server actually answered. A filtered connection falls back to its
                 // configured list when the listing is refused (see `resolve_visible_databases`), so
                 // the fallback must not turn a failed refresh into a successful one.
@@ -763,6 +768,7 @@ impl AppView {
                                             tables: existing.tables,
                                             table_statuses: existing.table_statuses,
                                             routines: existing.routines,
+                                            sequences: existing.sequences,
                                             opened: existing.opened,
                                             expanded: existing.expanded,
                                             categories: existing.categories,
@@ -780,6 +786,7 @@ impl AppView {
                                             tables: Loadable::Idle,
                                             table_statuses: Loadable::Idle,
                                             routines: Loadable::Idle,
+                                            sequences: Loadable::Idle,
                                             opened: false,
                                             expanded,
                                             categories: Default::default(),
@@ -797,15 +804,16 @@ impl AppView {
                             // `previous`, so 刷新 actually reloads what the tree and the object
                             // list show instead of replaying the stale cache.
                             for (position, database) in merged.iter().enumerate() {
-                                if let Some((_, tables, routines)) = reload_objects
+                                if let Some((_, tables, routines, sequences)) = reload_objects
                                     .iter()
-                                    .find(|(name, _, _)| name == &database.name)
+                                    .find(|(name, _, _, _)| name == &database.name)
                                 {
                                     reload.push((
                                         position,
                                         database.name.clone(),
                                         *tables,
                                         *routines,
+                                        *sequences,
                                     ));
                                 }
                             }
@@ -825,7 +833,7 @@ impl AppView {
                 }
                 view.notify_object_pane(cx);
                 cx.notify();
-                for (database_index, database_name, tables, routines) in reload {
+                for (database_index, database_name, tables, routines, sequences) in reload {
                     if tables {
                         view.load_tables(
                             index,
@@ -840,7 +848,16 @@ impl AppView {
                             index,
                             database_index,
                             objects_connection.clone(),
-                            database_name,
+                            database_name.clone(),
+                            cx,
+                        );
+                    }
+                    if sequences {
+                        view.load_sequences(
+                            index,
+                            database_index,
+                            objects_connection.clone(),
+                            database_name.clone(),
                             cx,
                         );
                     }
@@ -882,13 +899,19 @@ impl AppView {
         }
         let mut should_load = false;
         let mut should_load_routines = false;
+        let mut should_load_sequences = false;
         let mut should_load_schemas = false;
         let mut just_opened = false;
         let supports_routines = self.driver_supports(connection_index, DriverCapability::Routines);
+        let supports_sequences =
+            self.driver_supports(connection_index, DriverCapability::Sequences);
         let supports_schemas = self.driver_supports(connection_index, DriverCapability::Schemas);
         let supports_key_value = self.driver_supports(connection_index, DriverCapability::KeyValue);
-        // Do not leave a stale Functions tab selected on an engine without routines.
+        // Do not leave a stale Functions/Sequences tab selected on an engine without them.
         if !supports_routines && self.main_tab == MainTab::Functions {
+            self.main_tab = MainTab::Tables;
+        }
+        if !supports_sequences && self.main_tab == MainTab::Sequences {
             self.main_tab = MainTab::Tables;
         }
 
@@ -915,6 +938,12 @@ impl AppView {
                     && matches!(database.routines, Loadable::Idle | Loadable::Failed(_))
                 {
                     should_load_routines = true;
+                }
+                if supports_sequences
+                    && self.main_tab == MainTab::Sequences
+                    && matches!(database.sequences, Loadable::Idle | Loadable::Failed(_))
+                {
+                    should_load_sequences = true;
                 }
                 if supports_schemas
                     && (database.schemas.is_none()
@@ -943,6 +972,19 @@ impl AppView {
             && let Some(database_name) = self.database_name(connection_index, database_index)
         {
             self.load_routines(
+                connection_index,
+                database_index,
+                connection,
+                database_name,
+                cx,
+            );
+        }
+
+        if should_load_sequences
+            && let Some(connection) = self.connection_arc(connection_index)
+            && let Some(database_name) = self.database_name(connection_index, database_index)
+        {
+            self.load_sequences(
                 connection_index,
                 database_index,
                 connection,
@@ -988,6 +1030,7 @@ impl AppView {
                     _ => match self.main_tab {
                         MainTab::Views => Category::Views,
                         MainTab::Functions if supports_routines => Category::Functions,
+                        MainTab::Sequences if supports_sequences => Category::Sequences,
                         MainTab::Queries => Category::Queries,
                         _ => Category::Tables,
                     },
@@ -1067,6 +1110,7 @@ impl AppView {
             MainTab::Tables => Category::Tables,
             MainTab::Views => Category::Views,
             MainTab::Functions => Category::Functions,
+            MainTab::Sequences => Category::Sequences,
             _ => return,
         };
         // Never leave the pane on a category the engine does not have.
@@ -1075,9 +1119,17 @@ impl AppView {
         {
             category = Category::Tables;
         }
+        if category == Category::Sequences
+            && !self.driver_supports(connection_index, DriverCapability::Sequences)
+        {
+            category = Category::Tables;
+        }
         self.show_object_category(connection_index, database_index, schema, category, cx);
         if category == Category::Functions {
             self.ensure_routines_loaded(connection_index, database_index, cx);
+        }
+        if category == Category::Sequences {
+            self.ensure_sequences_loaded(connection_index, database_index, cx);
         }
         self.active_grid = None;
         self.active_query = None;
@@ -1213,9 +1265,14 @@ impl AppView {
         category: Category,
         cx: &mut Context<'_, Self>,
     ) {
-        // A category the engine does not have (SQLite functions) is never opened.
+        // A category the engine does not have (SQLite functions, MySQL sequences) is never opened.
         if category == Category::Functions
             && !self.driver_supports(connection_index, DriverCapability::Routines)
+        {
+            return;
+        }
+        if category == Category::Sequences
+            && !self.driver_supports(connection_index, DriverCapability::Sequences)
         {
             return;
         }
@@ -1235,6 +1292,7 @@ impl AppView {
             self.clear_info_selection();
             let mut should_load = false;
             let mut should_load_routines = false;
+            let mut should_load_sequences = false;
             if let Some(node) = self.connections.get_mut(connection_index)
                 && let Loadable::Loaded(databases) = &mut node.databases
                 && let Some(database) = databases.get_mut(database_index)
@@ -1250,6 +1308,11 @@ impl AppView {
                 {
                     should_load_routines = true;
                 }
+                if category == Category::Sequences
+                    && matches!(database.sequences, Loadable::Idle | Loadable::Failed(_))
+                {
+                    should_load_sequences = true;
+                }
             }
 
             if should_load
@@ -1264,6 +1327,13 @@ impl AppView {
                 && let Some(name) = self.database_name(connection_index, database_index)
             {
                 self.load_routines(connection_index, database_index, connection, name, cx);
+            }
+
+            if should_load_sequences
+                && let Some(connection) = self.connection_arc(connection_index)
+                && let Some(name) = self.database_name(connection_index, database_index)
+            {
+                self.load_sequences(connection_index, database_index, connection, name, cx);
             }
         }
 
@@ -1291,6 +1361,7 @@ impl AppView {
             Category::Tables => self.main_tab = MainTab::Tables,
             Category::Views => self.main_tab = MainTab::Views,
             Category::Functions => self.main_tab = MainTab::Functions,
+            Category::Sequences => self.main_tab = MainTab::Sequences,
             Category::Queries => self.main_tab = MainTab::Queries,
             _ => {}
         }
@@ -1432,8 +1503,11 @@ impl AppView {
     ) {
         let mut should_load = false;
         let mut should_load_routines = false;
+        let mut should_load_sequences = false;
         let mut should_load_schemas = false;
         let supports_routines = self.driver_supports(connection_index, DriverCapability::Routines);
+        let supports_sequences =
+            self.driver_supports(connection_index, DriverCapability::Sequences);
         let supports_schemas = self.driver_supports(connection_index, DriverCapability::Schemas);
 
         if let Some(node) = self.connections.get_mut(connection_index)
@@ -1451,6 +1525,11 @@ impl AppView {
                 && matches!(database.routines, Loadable::Idle | Loadable::Failed(_))
             {
                 should_load_routines = true;
+            }
+            if supports_sequences
+                && matches!(database.sequences, Loadable::Idle | Loadable::Failed(_))
+            {
+                should_load_sequences = true;
             }
             if supports_schemas
                 && (database.schemas.is_none()
@@ -1484,6 +1563,18 @@ impl AppView {
                 cx,
             );
         }
+        if should_load_sequences
+            && let Some(connection) = self.connection_arc(connection_index)
+            && let Some(database_name) = self.database_name(connection_index, database_index)
+        {
+            self.load_sequences(
+                connection_index,
+                database_index,
+                connection,
+                database_name,
+                cx,
+            );
+        }
         if should_load_schemas
             && let Some(connection) = self.connection_arc(connection_index)
             && let Some(database_name) = self.database_name(connection_index, database_index)
@@ -1500,6 +1591,7 @@ impl AppView {
         let category = match self.main_tab {
             MainTab::Views => Category::Views,
             MainTab::Functions if supports_routines => Category::Functions,
+            MainTab::Sequences if supports_sequences => Category::Sequences,
             MainTab::Queries => Category::Queries,
             _ => Category::Tables,
         };
@@ -1693,6 +1785,7 @@ impl AppView {
             .and_then(|name| self.database_index_by_name(connection_index, name));
         let mut load_tables = false;
         let mut load_routines = false;
+        let mut load_sequences = false;
         let mut load_schemas = false;
         if let Some(database_index) = database_index
             && let Some(node) = self.connections.get_mut(connection_index)
@@ -1710,6 +1803,7 @@ impl AppView {
                     ObjectLeafKind::Table => database.categories.tables = true,
                     ObjectLeafKind::View => database.categories.views = true,
                     ObjectLeafKind::Routine => database.categories.functions = true,
+                    ObjectLeafKind::Sequence => database.categories.sequences = true,
                 }
             }
             // A locate never reloads objects the tree already has; it only fills in what was
@@ -1720,6 +1814,11 @@ impl AppView {
                 .as_ref()
                 .is_some_and(|(_, kind)| *kind == ObjectLeafKind::Routine)
                 && matches!(database.routines, Loadable::Idle | Loadable::Failed(_));
+            load_sequences = target
+                .leaf
+                .as_ref()
+                .is_some_and(|(_, kind)| *kind == ObjectLeafKind::Sequence)
+                && matches!(database.sequences, Loadable::Idle | Loadable::Failed(_));
             load_schemas = supports_schemas
                 && target.schema.is_some()
                 && (database.schemas.is_none()
@@ -1740,6 +1839,15 @@ impl AppView {
             }
             if load_routines {
                 self.load_routines(
+                    connection_index,
+                    database_index,
+                    connection.clone(),
+                    database_name.clone(),
+                    cx,
+                );
+            }
+            if load_sequences {
+                self.load_sequences(
                     connection_index,
                     database_index,
                     connection.clone(),
@@ -1768,6 +1876,9 @@ impl AppView {
                 ObjectLeafKind::Routine => {
                     format!("rtn-{connection_index}-{database_index}-{name}")
                 }
+                ObjectLeafKind::Sequence => {
+                    format!("seq-{connection_index}-{database_index}-{name}")
+                }
             },
             (None, Some(database_index)) => match target.schema.as_deref() {
                 Some(schema) => format!("schema-{connection_index}-{database_index}-{schema}"),
@@ -1776,7 +1887,9 @@ impl AppView {
             _ => format!("conn-{connection_index}"),
         };
         let selected_table = match (&target.leaf, database_index) {
-            (Some((name, kind)), Some(database_index)) if *kind != ObjectLeafKind::Routine => {
+            (Some((name, kind)), Some(database_index))
+                if !matches!(kind, ObjectLeafKind::Routine | ObjectLeafKind::Sequence) =>
+            {
                 Some((
                     connection_index,
                     database_index,
@@ -2091,6 +2204,127 @@ impl AppView {
                 cx,
             );
         }
+    }
+
+    /// Load a database's sequences into its node.
+    pub(super) fn load_sequences(
+        &mut self,
+        connection_index: usize,
+        database_index: usize,
+        connection: Arc<dyn Connection>,
+        database_name: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(node) = self.connections.get_mut(connection_index)
+            && let Loadable::Loaded(databases) = &mut node.databases
+            && let Some(database) = databases.get_mut(database_index)
+        {
+            database.sequences = Loadable::Loading;
+        }
+
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let result = match runtime
+                .spawn(async move { connection.list_sequences(&database_name).await })
+                .await
+            {
+                Ok(inner) => inner,
+                Err(error) => Err(Error::other(error)),
+            };
+
+            let _ = this.update(cx, |view, cx| {
+                let ok = result.is_ok();
+                if let Some(node) = view.connections.get_mut(connection_index)
+                    && let Loadable::Loaded(databases) = &mut node.databases
+                    && let Some(database) = databases.get_mut(database_index)
+                {
+                    database.sequences = match result {
+                        Ok(sequences) => Loadable::Loaded(sequences),
+                        Err(error) => Loadable::Failed(error.to_string()),
+                    };
+                }
+                view.notify_object_pane(cx);
+                view.finish_object_refresh(connection_index, database_index, ok, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Ensure a database's sequences are loaded, e.g. when the Sequences tab becomes active.
+    pub(super) fn ensure_sequences_loaded(
+        &mut self,
+        connection_index: usize,
+        database_index: usize,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let needs = self
+            .connections
+            .get(connection_index)
+            .and_then(|node| match &node.databases {
+                Loadable::Loaded(databases) => databases.get(database_index).map(|database| {
+                    matches!(database.sequences, Loadable::Idle | Loadable::Failed(_))
+                }),
+                _ => None,
+            })
+            .unwrap_or(false);
+        if !needs {
+            return;
+        }
+        let Some(connection) = self.connection_arc(connection_index) else {
+            return;
+        };
+        let Some(name) = self.database_name(connection_index, database_index) else {
+            return;
+        };
+        self.load_sequences(connection_index, database_index, connection, name, cx);
+    }
+
+    /// Re-fetch a database's sequences after one was changed, locating it by the live connection.
+    pub(super) fn reload_sequences(
+        &mut self,
+        connection: &Arc<dyn Connection>,
+        database: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(connection_index) = self.connections.iter().position(|node| {
+            matches!(
+                &node.status,
+                ConnectionStatus::Connected(active) if Arc::ptr_eq(active, connection)
+            )
+        }) else {
+            return;
+        };
+        let database_index =
+            self.connections
+                .get(connection_index)
+                .and_then(|node| match &node.databases {
+                    Loadable::Loaded(databases) => databases
+                        .iter()
+                        .position(|existing| existing.name == database),
+                    _ => None,
+                });
+        if let Some(database_index) = database_index
+            && let Some(connection) = self.connection_arc(connection_index)
+        {
+            self.load_sequences(
+                connection_index,
+                database_index,
+                connection,
+                database.to_string(),
+                cx,
+            );
+        }
+    }
+
+    /// Reload a database's sequences after a sequence page saved a change.
+    pub(super) fn reload_sequences_after_change(
+        &mut self,
+        connection: &Arc<dyn Connection>,
+        database: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.reload_sequences(connection, database, cx);
     }
 
     pub(super) fn select_table(
@@ -2865,6 +3099,13 @@ impl AppView {
                 self.database_name(connection_index, database_index),
             ) {
                 self.reload_routines(&connection, &database, cx);
+            }
+        } else if category == Category::Sequences {
+            if let (Some(connection), Some(database)) = (
+                self.connection_arc(connection_index),
+                self.database_name(connection_index, database_index),
+            ) {
+                self.reload_sequences(&connection, &database, cx);
             }
         } else {
             self.reload_tables(connection_index, database_index, cx);

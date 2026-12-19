@@ -8,8 +8,9 @@ use rustgrid_core::{
     BackupObjectKind, CellValue, ColumnInfo, Connection, DatabaseInfo, DatabaseOptions, DriverId,
     Error, ExtensionChange, ExtensionInfo, FilterNode, ObjectDump, ObjectKind, ObjectPrivilegeRow,
     PageRequest, PrivilegeCatalog, QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo,
-    RoutineKind, RowInsert, RowUpdate, ScriptSession, TableInfo, TablePage, TableSchema,
-    TableStatus, UserAccount, UserDetails, UserEdit, UserEditSection, ViewDetails, ViewEdit,
+    RoutineKind, RowInsert, RowUpdate, ScriptSession, SequenceInfo, TableInfo, TablePage,
+    TableSchema, TableStatus, UserAccount, UserDetails, UserEdit, UserEditSection, ViewDetails,
+    ViewEdit,
 };
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Column, Either, Executor, Row, SqlSafeStr, Statement, TypeInfo};
@@ -1085,6 +1086,37 @@ impl Connection for PostgresConnection {
 
     async fn list_events(&self, _database: &str) -> Result<Vec<String>> {
         Ok(Vec::new())
+    }
+
+    async fn list_sequences(&self, database: &str) -> Result<Vec<SequenceInfo>> {
+        crate::sequence::list_sequences(self, database).await
+    }
+
+    async fn sequence_details(&self, database: &str, name: &str) -> Result<SequenceInfo> {
+        crate::sequence::sequence_details(self, database, name).await
+    }
+
+    fn sequence_update_sql(
+        &self,
+        database: &str,
+        original: &SequenceInfo,
+        modified: &SequenceInfo,
+        reset: bool,
+    ) -> Vec<String> {
+        crate::sequence::sequence_update_sql(database, original, modified, reset)
+    }
+
+    async fn save_sequence(
+        &self,
+        database: &str,
+        original: &SequenceInfo,
+        modified: &SequenceInfo,
+        reset: bool,
+    ) -> Result<()> {
+        for statement in crate::sequence::sequence_update_sql(database, original, modified, reset) {
+            self.run_text(Some(database), &statement).await?;
+        }
+        Ok(())
     }
 
     async fn backup_object_metadata(

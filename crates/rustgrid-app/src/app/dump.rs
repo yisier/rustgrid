@@ -1044,7 +1044,7 @@ fn insert_columns(dialect: rustgrid_core::DriverDialect, fields: &[String]) -> O
 
 /// Quote an object name for the `INSERT` statement. Schema-qualified engines report `schema.name`,
 /// so each dotted segment is quoted separately (`"public"."users"`).
-fn quote_object_name(
+pub(super) fn quote_object_name(
     dialect: rustgrid_core::DriverDialect,
     schema_qualified: bool,
     name: &str,

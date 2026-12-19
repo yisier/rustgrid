@@ -198,8 +198,10 @@ impl AppView {
             } else if self.main_tab == MainTab::Sync {
                 main_zoom = true;
                 self.render_sync(cx)
-            } else if matches!(self.main_tab, MainTab::Functions | MainTab::Views)
-                && self.object_pane.is_none()
+            } else if matches!(
+                self.main_tab,
+                MainTab::Functions | MainTab::Views | MainTab::Sequences
+            ) && self.object_pane.is_none()
             {
                 main_zoom = true;
                 div().flex_1().into_any_element()
@@ -316,7 +318,7 @@ impl AppView {
             MainTab::Queries => self.refresh_query_files_feedback(cx),
             MainTab::Backups => self.refresh_selected_backup(cx),
             MainTab::Sync => self.refresh_transfer_configs(cx),
-            MainTab::Tables | MainTab::Views | MainTab::Functions => {
+            MainTab::Tables | MainTab::Views | MainTab::Functions | MainTab::Sequences => {
                 let Some(pane) = self.object_pane.as_ref() else {
                     return;
                 };
@@ -1013,6 +1015,18 @@ impl Render for TabBar {
                                 query.database.clone().unwrap_or_default(),
                                 connection_name,
                                 t!("common.view")
+                            ),
+                        )
+                    } else if let Some(sequence) = &query.sequence {
+                        (
+                            "icons/sequences.svg",
+                            app.theme.icon_sequences,
+                            format!(
+                                "{} @{} ({}) - {}",
+                                sequence.original_name,
+                                query.database.clone().unwrap_or_default(),
+                                connection_name,
+                                t!("common.sequence")
                             ),
                         )
                     } else if let Some(routine) = &query.routine {

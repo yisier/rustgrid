@@ -7,7 +7,7 @@ use gpui::ScrollHandle;
 use rustgrid_core::{
     CellValue, ColumnInfo, Connection, ConnectionProfile, DriverDialect, FilterCondition,
     FilterConjunction, FilterNode, FilterOperator, QueryResult, RoutineDetails, RoutineInfo,
-    RoutineKind, SortColumn, TableInfo, TableStatus, ViewDetails, is_numeric_literal,
+    RoutineKind, SequenceInfo, SortColumn, TableInfo, TableStatus, ViewDetails, is_numeric_literal,
     is_numeric_type,
 };
 
@@ -45,6 +45,8 @@ pub struct DatabaseNode {
     /// The database's stored routines (functions and procedures), loaded lazily when the
     /// Functions tab or the connection tree's Functions category needs them.
     pub routines: Loadable<Vec<RoutineInfo>>,
+    /// The database's sequences, loaded lazily when the Sequences category needs them.
+    pub sequences: Loadable<Vec<SequenceInfo>>,
     pub opened: bool,
     pub expanded: bool,
     pub categories: CategoryExpansion,
@@ -70,15 +72,17 @@ pub enum Category {
     Tables,
     Views,
     Functions,
+    Sequences,
     Queries,
     Backups,
 }
 
 impl Category {
-    pub const ALL: [Category; 5] = [
+    pub const ALL: [Category; 6] = [
         Category::Tables,
         Category::Views,
         Category::Functions,
+        Category::Sequences,
         Category::Queries,
         Category::Backups,
     ];
@@ -88,6 +92,7 @@ impl Category {
             Category::Tables => "common.tables",
             Category::Views => "common.views",
             Category::Functions => "common.functions",
+            Category::Sequences => "common.sequences",
             Category::Queries => "common.queries",
             Category::Backups => "common.backups",
         }
@@ -98,6 +103,7 @@ impl Category {
             Category::Tables => "t",
             Category::Views => "v",
             Category::Functions => "f",
+            Category::Sequences => "s",
             Category::Queries => "q",
             Category::Backups => "b",
         }
@@ -108,6 +114,7 @@ impl Category {
             Category::Tables => "icons/tables.svg",
             Category::Views => "icons/views.svg",
             Category::Functions => "icons/functions.svg",
+            Category::Sequences => "icons/sequences.svg",
             Category::Queries => "icons/queries.svg",
             Category::Backups => "icons/backups.svg",
         }
@@ -119,6 +126,7 @@ pub struct CategoryExpansion {
     pub tables: bool,
     pub views: bool,
     pub functions: bool,
+    pub sequences: bool,
     pub queries: bool,
     pub backups: bool,
 }
@@ -129,6 +137,7 @@ impl CategoryExpansion {
             Category::Tables => self.tables,
             Category::Views => self.views,
             Category::Functions => self.functions,
+            Category::Sequences => self.sequences,
             Category::Queries => self.queries,
             Category::Backups => self.backups,
         }
@@ -139,6 +148,7 @@ impl CategoryExpansion {
             Category::Tables => &mut self.tables,
             Category::Views => &mut self.views,
             Category::Functions => &mut self.functions,
+            Category::Sequences => &mut self.sequences,
             Category::Queries => &mut self.queries,
             Category::Backups => &mut self.backups,
         };
@@ -417,6 +427,99 @@ impl RoutineTabState {
             find_query: String::new(),
             saving: false,
         }
+    }
+}
+
+/// One editable numeric field of the sequence property page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SequenceField {
+    Start,
+    Minimum,
+    Maximum,
+    Increment,
+    Cache,
+}
+
+/// The editable text values of a sequence property page.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SequenceDraft {
+    pub start: String,
+    pub minimum: String,
+    pub maximum: String,
+    pub increment: String,
+    pub cache: String,
+    pub cycle: bool,
+    pub reset: bool,
+}
+
+impl SequenceDraft {
+    pub fn from_info(info: &SequenceInfo) -> Self {
+        let text = |value: Option<i128>| value.map(|value| value.to_string()).unwrap_or_default();
+        Self {
+            start: text(info.start),
+            minimum: text(info.minimum),
+            maximum: text(info.maximum),
+            increment: text(info.increment),
+            cache: text(info.cache),
+            cycle: info.cycle,
+            reset: false,
+        }
+    }
+
+    pub fn set(&mut self, field: SequenceField, text: String) {
+        match field {
+            SequenceField::Start => self.start = text,
+            SequenceField::Minimum => self.minimum = text,
+            SequenceField::Maximum => self.maximum = text,
+            SequenceField::Increment => self.increment = text,
+            SequenceField::Cache => self.cache = text,
+        }
+    }
+
+    /// Whether the form differs from the loaded sequence, including the reset checkbox.
+    pub fn changed(&self, info: &SequenceInfo) -> bool {
+        let text = |value: Option<i128>| value.map(|value| value.to_string()).unwrap_or_default();
+        self.reset
+            || self.start != text(info.start)
+            || self.minimum != text(info.minimum)
+            || self.maximum != text(info.maximum)
+            || self.increment != text(info.increment)
+            || self.cache != text(info.cache)
+            || self.cycle != info.cycle
+    }
+}
+
+/// The state carried by a [`QueryTab`] whose `sequence` is set: the sequence property page.
+pub struct SequenceTabState {
+    /// The sequence name the tab was opened for.
+    pub original_name: String,
+    /// The loaded server state; `None` until the first load succeeds.
+    pub details: Option<SequenceInfo>,
+    pub draft: SequenceDraft,
+    pub loading: bool,
+    pub saving: bool,
+    pub error: Option<String>,
+    /// Whether the read-only DDL viewer is expanded in the panel.
+    pub ddl_open: bool,
+}
+
+impl SequenceTabState {
+    pub fn new(name: String) -> Self {
+        Self {
+            original_name: name,
+            details: None,
+            draft: SequenceDraft::default(),
+            loading: false,
+            saving: false,
+            error: None,
+            ddl_open: false,
+        }
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.details
+            .as_ref()
+            .is_some_and(|info| self.draft.changed(info))
     }
 }
 
@@ -699,6 +802,8 @@ pub struct QueryTab {
     pub routine: Option<RoutineTabState>,
     /// `Some` when this tab designs a database view instead of a free-form query.
     pub view: Option<ViewTabState>,
+    /// `Some` when this tab edits a database sequence's properties instead of a query.
+    pub sequence: Option<SequenceTabState>,
     /// `Some` when this tab runs on every connection of a connection-tree group (one result page
     /// per connection) instead of on a single connection.
     pub batch: Option<BatchQuery>,
@@ -734,6 +839,7 @@ impl QueryTab {
             grid_id: None,
             routine: None,
             view: None,
+            sequence: None,
             batch: None,
         }
     }
@@ -746,6 +852,10 @@ impl QueryTab {
     /// Whether this tab has edits that have not been saved (or that were never persisted).
     pub fn is_dirty(&self) -> bool {
         self.sql != self.baseline
+            || self
+                .sequence
+                .as_ref()
+                .is_some_and(|sequence| sequence.is_dirty())
     }
 
     /// Every grid this tab created: a single-connection query's result sets, or every connection
@@ -1274,7 +1384,11 @@ pub(crate) fn display_table_path(dialect: DriverDialect, database: &str, table: 
 }
 
 /// The relation a table page's statement shows, quoted `dialect`'s way.
-fn display_table_reference(dialect: DriverDialect, database: &str, table: &str) -> String {
+pub(crate) fn display_table_reference(
+    dialect: DriverDialect,
+    database: &str,
+    table: &str,
+) -> String {
     match dialect {
         // MySQL and ClickHouse address a table as `database`.`table`; their table part is one
         // identifier and is never split on a dot.
