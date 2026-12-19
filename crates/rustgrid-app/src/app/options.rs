@@ -107,7 +107,7 @@ fn theme_from_value(value: &str) -> ThemeSetting {
 }
 
 /// The 关于 page's update sources: the GitHub release page and its CNB mirror. Both serve the same
-/// manifest (see `docs/update-sources.md`).
+/// manifest.
 fn update_source_options() -> Vec<ComboOption> {
     vec![
         ComboOption::new(UpdateSource::Github.value(), "GitHub"),

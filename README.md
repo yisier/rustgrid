@@ -146,11 +146,10 @@ cargo run -p rustgrid-app
 - `crates/rustgrid-oracle` — Oracle driver (Oracle's pure-Rust `oracledb` thin driver, no Instant
   Client).
 - `crates/rustgrid-clickhouse` — ClickHouse driver (HTTP interface, read-only data grid, SQL
-  editor); see `docs/clickhouse-driver.md`.
-- `crates/rustgrid-redis` — Redis driver (standalone / Sentinel / Cluster); see
-  `docs/redis-driver.md`.
+  editor).
+- `crates/rustgrid-redis` — Redis driver (standalone / Sentinel / Cluster).
 - `crates/rustgrid-mongodb` — MongoDB driver (collections as tables, documents as rows, JSON
-  commands in the query tab); see `docs/mongodb-driver.md`.
+  commands in the query tab).
 - `crates/rustgrid-tunnel` — shared SSH / SOCKS5 / HTTP tunnel used by the network drivers.
 - `crates/rustgrid-odbc` — generic ODBC driver (DB2, Dameng, ...).
 - `crates/rustgrid-backup` — the `.rgbak` backup container.

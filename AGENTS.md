@@ -11,7 +11,7 @@ never in UI code) and **small install size is a hard requirement**.
 - Root `Cargo.toml` owns every version under `[workspace.dependencies]` (members use
   `dep.workspace = true`); `Cargo.lock` is committed. Edition 2024, MSRV 1.100, stable toolchain,
   rustfmt max_width 100. Changelogs: `CHANGELOG.md` (English), `CHANGELOG_zh.md`,
-  `CHANGELOG_ru.md`. Docs: `docs/{clickhouse-driver,update-sources,website}.md`. `site/` is the
+  `CHANGELOG_ru.md`. `site/` is the
   website; `packaging/macos/` builds the `.app`; `.github/workflows/release.yml` builds and
   UPX-packs release archives (not macOS); `tools/` holds `fxc-shim`, `rgbench` (workspace member,
   `harness` profile), and test proxies/labs.
@@ -467,7 +467,7 @@ never in UI code) and **small install size is a hard requirement**.
   `SET` and tracks `USE` client-side. Designer edits fields/defaults/comments via
   `MergeTree ORDER BY tuple()` + `ALTER TABLE … ADD/DROP/MODIFY COLUMN`/`MODIFY COMMENT`, one
   statement per request; engine/sorting key/partition/TTL/indexes stay in SQL editor. No
-  users/routines/events/backup. See `docs/clickhouse-driver.md`.
+  users/routines/events/backup.
 - **Redis**: redis-rs 0.32 (tokio, cluster, sentinel, tokio-rustls), RESP2 on purpose (2.8–7.x;
   RESP3 needs 6.0). DB -> container, key -> "table"; `TYPE` drives columns; edits use key's own
   commands (`SET`, `HSET`, `LSET`, `SADD`, `ZADD`, `HDEL`, `SREM`, `ZREM`, `UNLINK`, `RENAME`).

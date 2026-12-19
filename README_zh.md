@@ -134,10 +134,9 @@ cargo run -p rustgrid-app
 - `crates/rustgrid-sqlserver` —— SQL Server 驱动。
 - `crates/rustgrid-postgresql` —— PostgreSQL 驱动。
 - `crates/rustgrid-oracle` —— Oracle 驱动（Oracle 官方纯 Rust `oracledb` thin 驱动，无需 Instant Client）。
-- `crates/rustgrid-redis` —— Redis 驱动（单机 / Sentinel / 集群），详见 `docs/redis-driver.md`。
-- `crates/rustgrid-mongodb` —— MongoDB 驱动（集合即表、文档即行，查询页跑 JSON 命令），详见
-  `docs/mongodb-driver.md`。
-- `crates/rustgrid-clickhouse` — ClickHouse 驱动（HTTP 接口、数据网格只读、SQL 编辑器），见 `docs/clickhouse-driver.md`。
+- `crates/rustgrid-redis` —— Redis 驱动（单机 / Sentinel / 集群）。
+- `crates/rustgrid-mongodb` —— MongoDB 驱动（集合即表、文档即行，查询页跑 JSON 命令）。
+- `crates/rustgrid-clickhouse` — ClickHouse 驱动（HTTP 接口、数据网格只读、SQL 编辑器）。
 - `crates/rustgrid-tunnel` —— 共享的 SSH / SOCKS5 / HTTP 隧道，供网络驱动复用。
 - `crates/rustgrid-odbc` —— 通用 ODBC 驱动（DB2、达梦 等）。
 - `crates/rustgrid-backup` —— `.rgbak` 备份容器。

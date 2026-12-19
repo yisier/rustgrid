@@ -215,7 +215,7 @@ impl LanguageSetting {
 
 /// Where the updater reads its release manifest and downloads the archive from.
 ///
-/// Both sources serve the same `latest.json` manifest (see `docs/update-sources.md`); GitHub is the
+/// Both sources serve the same `latest.json` manifest; GitHub is the
 /// canonical release host, CNB (`cnb.cool`) its mirror for networks that cannot reach GitHub
 /// reliably. Stored in `settings.json` (`"github"` / `"cnb"`), chosen on 选项 → 关于.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

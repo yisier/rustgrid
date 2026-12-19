@@ -1,5 +1,5 @@
 //! Update detection and self-upgrade from a static release manifest served by GitHub Releases or
-//! its CNB mirror (see `docs/update-sources.md` and `.github/workflows/release.yml`).
+//! its CNB mirror (see `.github/workflows/release.yml`).
 //!
 //! [`self_update`]'s **manifest** backend drives the whole flow: read `latest.json`, compare its
 //! semver against this build's `CARGO_PKG_VERSION`, download the portable archive for the running
@@ -26,7 +26,7 @@ use std::time::Duration;
 const REPO_OWNER: &str = "yisier";
 const REPO_NAME: &str = "rustgrid";
 
-/// The CNB mirror of the release page (see `docs/update-sources.md`).
+/// The CNB mirror of the release page.
 const CNB_REPO: &str = "yisier1/rustgrid";
 
 /// Stable manifest URLs. `releases/latest/download/<file>` is a plain redirect to the newest
@@ -1193,7 +1193,7 @@ mod tests {
     #[ignore = "network: reads the live GitHub and CNB release manifests"]
     fn the_live_manifests_are_readable() {
         // Both sources serve the same schema-1 manifest, which is the path every new release goes
-        // through (see `docs/update-sources.md`). One host being unreachable is exactly what the
+        // through. One host being unreachable is exactly what the
         // fallback is for, so at least one must answer; a fetched release must be newer than this
         // build (`None` just means it already is the newest).
         let mut answered = 0;

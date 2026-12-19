@@ -4,7 +4,7 @@
 # Called automatically by `release.yml` once a GitHub release is published, and runnable by hand
 # (`workflow_dispatch`) to back-fill an existing tag or to retry a mirror that failed. The GitHub
 # release stays canonical: a failure here only leaves the CNB mirror behind, and the app's updater
-# falls back to the GitHub manifest (see `docs/update-sources.md`).
+# falls back to the GitHub manifest.
 #
 # Required repository secret: `CNB_TOKEN` — a CNB access token (https://cnb.cool/profile/token)
 # that can write the repository and its releases. Without it the job skips with a warning, so a
@@ -50,7 +50,7 @@ jobs:
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
         run: |
           if [ -z "${CNB_TOKEN:-}" ]; then
-            echo "::warning::CNB_TOKEN is not configured; skipping the CNB mirror (see docs/update-sources.md)."
+            echo "::warning::CNB_TOKEN is not configured; skipping the CNB mirror."
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=true" >> "$GITHUB_OUTPUT"
