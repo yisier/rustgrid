@@ -161,6 +161,7 @@ impl TableDesignView {
         root.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
             this.hscroll_drag(event, cx);
             this.vscroll_drag(event, cx);
+            this.design_column_drag(event, cx);
         }))
         .on_mouse_up(
             MouseButton::Left,
@@ -168,7 +169,8 @@ impl TableDesignView {
                 this.field_mouse_up(event, window, cx);
                 let h = this.hscroll_grab.take().is_some();
                 let v = this.vscroll_grab.take().is_some();
-                if h || v {
+                let r = this.design_column_resize.take().is_some();
+                if h || v || r {
                     cx.notify();
                 }
             }),
@@ -598,8 +600,17 @@ impl TableDesignView {
         // 列名 and 类型 lead every engine's field list; the cells after them are the engine's own
         // (长度/小数位/默认/虚拟 for MySQL, 大小/比例/默认/计算列/排序规则/稀疏 for SQL Server).
         let spec_columns = self.shown_field_columns();
-        let mut widths = vec![FIELD_NAME_WIDTH, FIELD_TYPE_WIDTH];
-        widths.extend(spec_columns.iter().copied().map(field_column_width));
+        let mut columns: Vec<(&'static str, f32)> = vec![
+            (FIELD_NAME_COLUMN, FIELD_NAME_WIDTH),
+            (FIELD_TYPE_COLUMN, FIELD_TYPE_WIDTH),
+        ];
+        columns.extend(
+            spec_columns
+                .iter()
+                .copied()
+                .map(|kind| (field_column_id(kind), field_column_width(kind))),
+        );
+        let widths = self.design_widths(DesignGrid::Fields, &columns);
         let content_width: f32 = DESIGN_GUTTER_WIDTH + widths.iter().sum::<f32>();
 
         let columns = self.schema.columns.clone();
@@ -753,7 +764,7 @@ impl TableDesignView {
                                             .flex_none()
                                             .child(design_edit_cell(
                                                 SharedString::from(format!("design-name-{row}")),
-                                                FIELD_NAME_WIDTH,
+                                                row_widths[0],
                                                 column.name.clone(),
                                                 theme,
                                                 0,
@@ -780,7 +791,7 @@ impl TableDesignView {
                                     )
                                     .child(design_type_cell(
                                         SharedString::from(format!("design-type-{row}")),
-                                        FIELD_TYPE_WIDTH,
+                                        row_widths[1],
                                         column.data_type.clone(),
                                         theme,
                                         1,
@@ -799,7 +810,7 @@ impl TableDesignView {
                                         *kind,
                                         row,
                                         column,
-                                        field_column_width(*kind),
+                                        row_widths[column_index],
                                         theme,
                                         column_index,
                                         cell_selected(column_index),
@@ -841,6 +852,8 @@ impl TableDesignView {
         let spec_columns = self.shown_field_columns();
         let mut labels: Vec<&'static str> = vec!["design.col.name", "design.col.type"];
         labels.extend(spec_columns.iter().map(|kind| kind.label_key()));
+        let mut keys: Vec<&'static str> = vec![FIELD_NAME_COLUMN, FIELD_TYPE_COLUMN];
+        keys.extend(spec_columns.iter().map(|kind| field_column_id(*kind)));
         let mut header = div()
             .flex()
             .flex_row()
@@ -859,35 +872,85 @@ impl TableDesignView {
                     .border_color(rgb(theme.grid_line)),
             );
         for (index, key) in labels.iter().enumerate() {
-            let mut cell = div()
-                .flex()
-                .items_center()
-                .h(px(DESIGN_HEADER_HEIGHT))
-                .w(px(widths[index]))
-                .flex_none()
-                .px(px(DESIGN_CELL_INSET))
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .border_r_1()
-                .border_color(rgb(theme.grid_line))
-                .child(
-                    div()
-                        .flex_none()
-                        .when(index == 0, |label| label.mr(px(6.0)))
-                        .child(t!(*key).to_string()),
-                );
-            if index == 0 {
-                // The 列名 header carries the field search: typing in it selects and reveals each
-                // matching field (Ctrl+F puts the caret here at any time).
-                cell = cell.child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .overflow_hidden()
-                        .child(field_find.clone()),
-                );
-            }
+            let column = keys[index];
+            let resizing = self.design_column_resizing(DesignGrid::Fields, column);
+            let width = widths[index];
+            let field_find = field_find.clone();
+            let is_name = index == 0;
+            let cell = design_header_cell(
+                self.id,
+                DesignGrid::Fields,
+                column,
+                width,
+                resizing,
+                theme,
+                &self.self_weak,
+                move |cell| {
+                    let cell = cell.child(
+                        div()
+                            .flex_none()
+                            .when(is_name, |label| label.mr(px(6.0)))
+                            .child(t!(*key).to_string()),
+                    );
+                    if is_name {
+                        // The 列名 header carries the field search: typing in it selects and reveals
+                        // each matching field (Ctrl+F puts the caret here at any time).
+                        cell.child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .overflow_hidden()
+                                .child(field_find),
+                        )
+                    } else {
+                        cell
+                    }
+                },
+            );
             header = header.child(cell);
+        }
+        header
+    }
+
+    /// A designer grid's header row: a gutter spacer plus one labelled, resizable cell per column.
+    fn design_grid_header(
+        &self,
+        theme: Theme,
+        grid: DesignGrid,
+        labels: &[&'static str],
+        widths: &[f32],
+    ) -> Div {
+        let mut header = div()
+            .flex()
+            .flex_row()
+            .flex_none()
+            .h(px(DESIGN_HEADER_HEIGHT))
+            .w_full()
+            .bg(rgb(theme.header_bg))
+            .border_b_1()
+            .border_color(rgb(theme.border))
+            .child(
+                div()
+                    .w(px(DESIGN_GUTTER_WIDTH))
+                    .h(px(DESIGN_HEADER_HEIGHT))
+                    .flex_none()
+                    .border_r_1()
+                    .border_color(rgb(theme.grid_line)),
+            );
+        for (index, key) in labels.iter().enumerate() {
+            let column = *key;
+            let width = widths.get(index).copied().unwrap_or(120.0);
+            let resizing = self.design_column_resizing(grid, column);
+            header = header.child(design_header_cell(
+                self.id,
+                grid,
+                column,
+                width,
+                resizing,
+                theme,
+                &self.self_weak,
+                |cell| cell.child(t!(*key).to_string()),
+            ));
         }
         header
     }
@@ -1485,7 +1548,20 @@ impl TableDesignView {
         // kinds carry more than one type (MySQL/MariaDB's BTREE/HASH), 注释 only when its indexes
         // carry one.
         let columns = index_grid_columns(&self.designer);
-        let widths: Vec<f32> = columns.iter().map(|(_, width)| *width).collect();
+        let widths = self.design_widths(DesignGrid::Indexes, &columns);
+        let width_at = |key: &'static str| {
+            let index = columns
+                .iter()
+                .position(|(candidate, _)| *candidate == key)
+                .unwrap_or(0);
+            widths.get(index).copied().unwrap_or(0.0)
+        };
+        let name_width = width_at("design.index.name");
+        let fields_width = width_at("design.index.fields");
+        let kind_width = width_at("design.index.type");
+        let method_width = width_at("design.index.method");
+        let comment_width = width_at("design.index.comment");
+        let row_widths = widths.clone();
         let show_method = columns.iter().any(|(key, _)| *key == "design.index.method");
         let show_comment = columns
             .iter()
@@ -1514,7 +1590,12 @@ impl TableDesignView {
                 range
                     .map(|row| {
                         if row >= shown {
-                            return placeholder_row(PlaceholderKind::Index, &widths, theme, &weak);
+                            return placeholder_row(
+                                PlaceholderKind::Index,
+                                &row_widths,
+                                theme,
+                                &weak,
+                            );
                         }
                         let index = &indexes[row];
                         let row_selected = index_rows.contains(row);
@@ -1573,7 +1654,7 @@ impl TableDesignView {
                             )
                             .child(index_edit_cell(
                                 SharedString::from(format!("index-name-{row}")),
-                                INDEX_NAME_WIDTH,
+                                name_width,
                                 index.name.clone(),
                                 theme,
                                 row_selected,
@@ -1584,7 +1665,7 @@ impl TableDesignView {
                             ))
                             .child(design_picker_cell(
                                 SharedString::from(format!("index-fields-{row}")),
-                                INDEX_FIELDS_WIDTH,
+                                fields_width,
                                 index
                                     .columns
                                     .iter()
@@ -1602,7 +1683,7 @@ impl TableDesignView {
                             ))
                             .child(index_choice_cell(
                                 SharedString::from(format!("index-kind-{row}")),
-                                INDEX_KIND_WIDTH,
+                                kind_width,
                                 kind_label,
                                 !index.primary,
                                 theme,
@@ -1615,7 +1696,7 @@ impl TableDesignView {
                         if show_method {
                             line = line.child(index_choice_cell(
                                 SharedString::from(format!("index-method-{row}")),
-                                INDEX_METHOD_WIDTH,
+                                method_width,
                                 method.unwrap_or_default().to_string(),
                                 !index.primary && method.is_some(),
                                 theme,
@@ -1629,7 +1710,7 @@ impl TableDesignView {
                         if show_comment {
                             line = line.child(index_edit_cell(
                                 SharedString::from(format!("index-comment-{row}")),
-                                INDEX_COMMENT_WIDTH,
+                                comment_width,
                                 index.comment.clone(),
                                 theme,
                                 false,
@@ -1648,12 +1729,17 @@ impl TableDesignView {
         .flex_1()
         .min_h(px(0.0));
 
-        let header = self.render_index_header(theme, &columns);
+        let header = self.render_index_header(theme, &columns, &widths);
 
         self.render_grid_scaffold(cx, header, list, content_width)
     }
 
-    fn render_index_header(&self, theme: Theme, columns: &[(&'static str, f32)]) -> Div {
+    fn render_index_header(
+        &self,
+        theme: Theme,
+        columns: &[(&'static str, f32)],
+        widths: &[f32],
+    ) -> Div {
         let mut header = div()
             .flex()
             .flex_row()
@@ -1671,36 +1757,37 @@ impl TableDesignView {
                     .border_r_1()
                     .border_color(rgb(theme.grid_line)),
             );
-        for (key, width) in columns {
-            header = header.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(DESIGN_HEADER_HEIGHT))
-                    .w(px(*width))
-                    .flex_none()
-                    .px(px(DESIGN_CELL_INSET))
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .border_r_1()
-                    .border_color(rgb(theme.grid_line))
-                    .child(t!(*key).to_string()),
-            );
+        for (index, (key, _)) in columns.iter().enumerate() {
+            let column = *key;
+            let width = widths.get(index).copied().unwrap_or(120.0);
+            let resizing = self.design_column_resizing(DesignGrid::Indexes, column);
+            header = header.child(design_header_cell(
+                self.id,
+                DesignGrid::Indexes,
+                column,
+                width,
+                resizing,
+                theme,
+                &self.self_weak,
+                |cell| cell.child(t!(*key).to_string()),
+            ));
         }
         header
     }
 
     fn render_foreign_keys(&self, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
-        let widths = [
-            FK_NAME_WIDTH,
-            FK_COLUMNS_WIDTH,
-            FK_SCHEMA_WIDTH,
-            FK_REF_TABLE_WIDTH,
-            FK_REF_COLUMNS_WIDTH,
-            FK_DELETE_WIDTH,
-            FK_UPDATE_WIDTH,
+        let columns = [
+            ("design.fk.name", FK_NAME_WIDTH),
+            ("design.fk.columns", FK_COLUMNS_WIDTH),
+            ("design.fk.schema", FK_SCHEMA_WIDTH),
+            ("design.fk.ref_table", FK_REF_TABLE_WIDTH),
+            ("design.fk.ref_columns", FK_REF_COLUMNS_WIDTH),
+            ("design.fk.delete", FK_DELETE_WIDTH),
+            ("design.fk.update", FK_UPDATE_WIDTH),
         ];
+        let widths = self.design_widths(DesignGrid::ForeignKeys, &columns);
+        let row_widths = widths.clone();
         let content_width: f32 = DESIGN_GUTTER_WIDTH + widths.iter().sum::<f32>();
         let foreign_keys = self.schema.foreign_keys.clone();
         let selected = self.selected_fk;
@@ -1723,7 +1810,7 @@ impl TableDesignView {
                         if row >= foreign_keys.len() {
                             return placeholder_row(
                                 PlaceholderKind::ForeignKey,
-                                &widths,
+                                &row_widths,
                                 theme,
                                 &weak,
                             );
@@ -1783,7 +1870,7 @@ impl TableDesignView {
                             )
                             .child(fk_edit_cell(
                                 SharedString::from(format!("fk-name-{row}")),
-                                FK_NAME_WIDTH,
+                                row_widths[0],
                                 foreign_key.name.clone(),
                                 theme,
                                 row_selected,
@@ -1794,7 +1881,7 @@ impl TableDesignView {
                             ))
                             .child(design_picker_cell(
                                 SharedString::from(format!("fk-columns-{row}")),
-                                FK_COLUMNS_WIDTH,
+                                row_widths[1],
                                 foreign_key.columns.join(", "),
                                 theme,
                                 true,
@@ -1805,7 +1892,7 @@ impl TableDesignView {
                             ))
                             .child(fk_edit_cell(
                                 SharedString::from(format!("fk-schema-{row}")),
-                                FK_SCHEMA_WIDTH,
+                                row_widths[2],
                                 foreign_key.referenced_schema.clone(),
                                 theme,
                                 row_selected,
@@ -1816,7 +1903,7 @@ impl TableDesignView {
                             ))
                             .child(fk_edit_cell(
                                 SharedString::from(format!("fk-ref-table-{row}")),
-                                FK_REF_TABLE_WIDTH,
+                                row_widths[3],
                                 foreign_key.referenced_table.clone(),
                                 theme,
                                 false,
@@ -1827,7 +1914,7 @@ impl TableDesignView {
                             ))
                             .child(design_picker_cell(
                                 SharedString::from(format!("fk-ref-columns-{row}")),
-                                FK_REF_COLUMNS_WIDTH,
+                                row_widths[4],
                                 foreign_key.referenced_columns.join(", "),
                                 theme,
                                 true,
@@ -1838,7 +1925,7 @@ impl TableDesignView {
                             ))
                             .child(fk_choice_cell(
                                 SharedString::from(format!("fk-delete-{row}")),
-                                FK_DELETE_WIDTH,
+                                row_widths[5],
                                 rule_label(&foreign_key.on_delete),
                                 theme,
                                 false,
@@ -1849,7 +1936,7 @@ impl TableDesignView {
                             ))
                             .child(fk_choice_cell(
                                 SharedString::from(format!("fk-update-{row}")),
-                                FK_UPDATE_WIDTH,
+                                row_widths[6],
                                 rule_label(&foreign_key.on_update),
                                 theme,
                                 false,
@@ -1871,7 +1958,7 @@ impl TableDesignView {
         self.render_grid_scaffold(cx, header, list, content_width)
     }
 
-    fn render_fk_header(&self, theme: Theme, widths: &[f32; 7]) -> Div {
+    fn render_fk_header(&self, theme: Theme, widths: &[f32]) -> Div {
         let labels = [
             "design.fk.name",
             "design.fk.columns",
@@ -1899,20 +1986,19 @@ impl TableDesignView {
                     .border_color(rgb(theme.grid_line)),
             );
         for (index, key) in labels.iter().enumerate() {
-            header = header.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(DESIGN_HEADER_HEIGHT))
-                    .w(px(widths[index]))
-                    .flex_none()
-                    .px(px(DESIGN_CELL_INSET))
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .border_r_1()
-                    .border_color(rgb(theme.grid_line))
-                    .child(t!(*key).to_string()),
-            );
+            let column = *key;
+            let width = widths.get(index).copied().unwrap_or(120.0);
+            let resizing = self.design_column_resizing(DesignGrid::ForeignKeys, column);
+            header = header.child(design_header_cell(
+                self.id,
+                DesignGrid::ForeignKeys,
+                column,
+                width,
+                resizing,
+                theme,
+                &self.self_weak,
+                |cell| cell.child(t!(*key).to_string()),
+            ));
         }
         header
     }
@@ -1921,7 +2007,12 @@ impl TableDesignView {
     /// them; an engine that reports uniqueness through 索引 does not declare the tab at all.
     fn render_unique_keys(&self, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
-        let widths = [UQ_NAME_WIDTH, UQ_FIELDS_WIDTH];
+        let columns = [
+            ("design.uq.name", UQ_NAME_WIDTH),
+            ("design.uq.fields", UQ_FIELDS_WIDTH),
+        ];
+        let widths = self.design_widths(DesignGrid::UniqueKeys, &columns);
+        let row_widths = widths.clone();
         let content_width: f32 = DESIGN_GUTTER_WIDTH + widths.iter().sum::<f32>();
         let unique_keys = self.schema.unique_keys.clone();
         let selected = self.selected_unique_key;
@@ -1942,7 +2033,7 @@ impl TableDesignView {
                         if row >= unique_keys.len() {
                             return placeholder_row(
                                 PlaceholderKind::UniqueKey,
-                                &widths,
+                                &row_widths,
                                 theme,
                                 &weak,
                             );
@@ -2005,7 +2096,7 @@ impl TableDesignView {
                             )
                             .child(unique_key_edit_cell(
                                 SharedString::from(format!("uq-name-{row}")),
-                                UQ_NAME_WIDTH,
+                                row_widths[0],
                                 key.name.clone(),
                                 theme,
                                 row_selected,
@@ -2015,7 +2106,7 @@ impl TableDesignView {
                             ))
                             .child(design_picker_cell(
                                 SharedString::from(format!("uq-fields-{row}")),
-                                UQ_FIELDS_WIDTH,
+                                row_widths[1],
                                 key.columns.join(", "),
                                 theme,
                                 true,
@@ -2032,7 +2123,12 @@ impl TableDesignView {
         .flex_1()
         .min_h(px(0.0));
 
-        let header = design_grid_header(theme, &["design.uq.name", "design.uq.fields"], &widths);
+        let header = self.design_grid_header(
+            theme,
+            DesignGrid::UniqueKeys,
+            &["design.uq.name", "design.uq.fields"],
+            &widths,
+        );
 
         self.render_grid_scaffold(cx, header, list, content_width)
     }
@@ -2040,7 +2136,12 @@ impl TableDesignView {
     /// The 检查 grid: check constraints, edited as name + expression.
     fn render_checks(&self, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
-        let widths = [CHECK_NAME_WIDTH, CHECK_EXPRESSION_WIDTH];
+        let columns = [
+            ("design.check.name", CHECK_NAME_WIDTH),
+            ("design.check.expression", CHECK_EXPRESSION_WIDTH),
+        ];
+        let widths = self.design_widths(DesignGrid::Checks, &columns);
+        let row_widths = widths.clone();
         let content_width: f32 = DESIGN_GUTTER_WIDTH + widths.iter().sum::<f32>();
         let checks = self.schema.checks.clone();
         let selected = self.selected_check;
@@ -2058,7 +2159,12 @@ impl TableDesignView {
                 range
                     .map(|row| {
                         if row >= checks.len() {
-                            return placeholder_row(PlaceholderKind::Check, &widths, theme, &weak);
+                            return placeholder_row(
+                                PlaceholderKind::Check,
+                                &row_widths,
+                                theme,
+                                &weak,
+                            );
                         }
                         let check = &checks[row];
                         let row_selected = rows.contains(row);
@@ -2115,7 +2221,7 @@ impl TableDesignView {
                             )
                             .child(check_edit_cell(
                                 SharedString::from(format!("check-name-{row}")),
-                                CHECK_NAME_WIDTH,
+                                row_widths[0],
                                 check.name.clone(),
                                 theme,
                                 row_selected,
@@ -2126,7 +2232,7 @@ impl TableDesignView {
                             ))
                             .child(check_edit_cell(
                                 SharedString::from(format!("check-expression-{row}")),
-                                CHECK_EXPRESSION_WIDTH,
+                                row_widths[1],
                                 check.expression.clone(),
                                 theme,
                                 false,
@@ -2143,8 +2249,9 @@ impl TableDesignView {
         .flex_1()
         .min_h(px(0.0));
 
-        let header = design_grid_header(
+        let header = self.design_grid_header(
             theme,
+            DesignGrid::Checks,
             &["design.check.name", "design.check.expression"],
             &widths,
         );
@@ -2155,11 +2262,13 @@ impl TableDesignView {
     /// PostgreSQL exclusion constraints: name, the complete `EXCLUDE …` body and its comment.
     fn render_excludes(&self, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
-        let widths = [
-            EXCLUDE_NAME_WIDTH,
-            EXCLUDE_DEFINITION_WIDTH,
-            EXCLUDE_COMMENT_WIDTH,
+        let columns = [
+            ("design.exclude.name", EXCLUDE_NAME_WIDTH),
+            ("design.exclude.definition", EXCLUDE_DEFINITION_WIDTH),
+            ("design.exclude.comment", EXCLUDE_COMMENT_WIDTH),
         ];
+        let widths = self.design_widths(DesignGrid::Excludes, &columns);
+        let row_widths = widths.clone();
         let content_width: f32 = DESIGN_GUTTER_WIDTH + widths.iter().sum::<f32>();
         let excludes = self.schema.excludes.clone();
         let selected = self.selected_exclude;
@@ -2179,7 +2288,7 @@ impl TableDesignView {
                         if row >= excludes.len() {
                             return placeholder_row(
                                 PlaceholderKind::Exclude,
-                                &widths,
+                                &row_widths,
                                 theme,
                                 &weak,
                             );
@@ -2239,7 +2348,7 @@ impl TableDesignView {
                             )
                             .child(exclude_edit_cell(
                                 SharedString::from(format!("exclude-name-{row}")),
-                                EXCLUDE_NAME_WIDTH,
+                                row_widths[0],
                                 exclude.name.clone(),
                                 theme,
                                 row_selected,
@@ -2250,7 +2359,7 @@ impl TableDesignView {
                             ))
                             .child(exclude_edit_cell(
                                 SharedString::from(format!("exclude-definition-{row}")),
-                                EXCLUDE_DEFINITION_WIDTH,
+                                row_widths[1],
                                 exclude.definition.clone(),
                                 theme,
                                 false,
@@ -2261,7 +2370,7 @@ impl TableDesignView {
                             ))
                             .child(exclude_edit_cell(
                                 SharedString::from(format!("exclude-comment-{row}")),
-                                EXCLUDE_COMMENT_WIDTH,
+                                row_widths[2],
                                 exclude.comment.clone(),
                                 theme,
                                 false,
@@ -2278,8 +2387,9 @@ impl TableDesignView {
         .flex_1()
         .min_h(px(0.0));
 
-        let header = design_grid_header(
+        let header = self.design_grid_header(
             theme,
+            DesignGrid::Excludes,
             &[
                 "design.exclude.name",
                 "design.exclude.definition",
@@ -2295,7 +2405,12 @@ impl TableDesignView {
     /// carries it; the SQL editor below the grid edits that definition.
     fn render_rules(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
-        let widths = [RULE_NAME_WIDTH, RULE_DEFINITION_WIDTH];
+        let columns = [
+            ("design.rule.name", RULE_NAME_WIDTH),
+            ("design.rule.definition", RULE_DEFINITION_WIDTH),
+        ];
+        let widths = self.design_widths(DesignGrid::Rules, &columns);
+        let row_widths = widths.clone();
         let content_width: f32 = DESIGN_GUTTER_WIDTH + widths.iter().sum::<f32>();
         let rules = self.schema.rules.clone();
         let list_rules = rules.clone();
@@ -2310,7 +2425,12 @@ impl TableDesignView {
                 range
                     .map(|row| {
                         if row >= list_rules.len() {
-                            return placeholder_row(PlaceholderKind::Rule, &widths, theme, &weak);
+                            return placeholder_row(
+                                PlaceholderKind::Rule,
+                                &row_widths,
+                                theme,
+                                &weak,
+                            );
                         }
                         let rule = &list_rules[row];
                         let row_selected = rows.contains(row);
@@ -2361,7 +2481,7 @@ impl TableDesignView {
                             .child(
                                 design_cell(
                                     SharedString::from(format!("rule-name-{row}")),
-                                    RULE_NAME_WIDTH,
+                                    row_widths[0],
                                     theme,
                                     row_selected,
                                 )
@@ -2371,7 +2491,7 @@ impl TableDesignView {
                             .child(
                                 design_cell(
                                     SharedString::from(format!("rule-definition-{row}")),
-                                    RULE_DEFINITION_WIDTH,
+                                    row_widths[1],
                                     theme,
                                     false,
                                 )
@@ -2387,8 +2507,9 @@ impl TableDesignView {
         .flex_1()
         .min_h(px(0.0));
 
-        let header = design_grid_header(
+        let header = self.design_grid_header(
             theme,
+            DesignGrid::Rules,
             &["design.rule.name", "design.rule.definition"],
             &widths,
         );
@@ -2474,16 +2595,17 @@ impl TableDesignView {
     fn render_triggers(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
         let full = self.designer.trigger_definition == TriggerDefinition::Full;
-        let widths: Vec<f32> = if full {
-            vec![TRIGGER_NAME_WIDTH]
+        let columns: Vec<(&'static str, f32)> = if full {
+            vec![("design.trigger.name", TRIGGER_NAME_WIDTH)]
         } else {
             vec![
-                TRIGGER_NAME_WIDTH,
-                TRIGGER_TIMING_WIDTH,
-                TRIGGER_EVENT_WIDTH,
+                ("design.trigger.name", TRIGGER_NAME_WIDTH),
+                ("design.trigger.timing", TRIGGER_TIMING_WIDTH),
+                ("design.trigger.event", TRIGGER_EVENT_WIDTH),
             ]
         };
-        let widths_for_list = widths.clone();
+        let widths = self.design_widths(DesignGrid::Triggers, &columns);
+        let row_widths = widths.clone();
         let content_width: f32 = DESIGN_GUTTER_WIDTH + widths.iter().sum::<f32>();
         let triggers = self.schema.triggers.clone();
         let list_triggers = triggers.clone();
@@ -2504,7 +2626,7 @@ impl TableDesignView {
                         if row >= list_triggers.len() {
                             return placeholder_row(
                                 PlaceholderKind::Trigger,
-                                &widths_for_list,
+                                &row_widths,
                                 theme,
                                 &weak,
                             );
@@ -2565,7 +2687,7 @@ impl TableDesignView {
                             .child(if full {
                                 design_cell(
                                     SharedString::from(format!("trigger-name-{row}")),
-                                    TRIGGER_NAME_WIDTH,
+                                    row_widths[0],
                                     theme,
                                     row_selected,
                                 )
@@ -2575,7 +2697,7 @@ impl TableDesignView {
                             } else {
                                 trigger_edit_cell(
                                     SharedString::from(format!("trigger-name-{row}")),
-                                    TRIGGER_NAME_WIDTH,
+                                    row_widths[0],
                                     trigger.name.clone(),
                                     theme,
                                     row_selected,
@@ -2591,7 +2713,7 @@ impl TableDesignView {
                             trigger_row
                                 .child(trigger_edit_cell(
                                     SharedString::from(format!("trigger-timing-{row}")),
-                                    TRIGGER_TIMING_WIDTH,
+                                    row_widths[1],
                                     trigger.timing.clone(),
                                     theme,
                                     false,
@@ -2602,7 +2724,7 @@ impl TableDesignView {
                                 ))
                                 .child(trigger_edit_cell(
                                     SharedString::from(format!("trigger-event-{row}")),
-                                    TRIGGER_EVENT_WIDTH,
+                                    row_widths[2],
                                     trigger.event.clone(),
                                     theme,
                                     false,
@@ -2629,7 +2751,7 @@ impl TableDesignView {
                 "design.trigger.event",
             ]
         };
-        let header = design_grid_header(theme, &labels, &widths);
+        let header = self.design_grid_header(theme, DesignGrid::Triggers, &labels, &widths);
         let grid = self.render_grid_scaffold(cx, header, list, content_width);
 
         // The body editor is shared across rows; `trigger_editor_row` keeps its caret stable while
@@ -3058,11 +3180,15 @@ impl TableDesignView {
             );
         }
 
+        // A widened 类型 column widens its list too, but shrinking the column must not squeeze the
+        // list below the engine's default readable width.
+        let type_width =
+            self.design_column_width(DesignGrid::Fields, FIELD_TYPE_COLUMN, FIELD_TYPE_WIDTH);
         let popup = ui::popup_panel(theme)
             .id("design-type-list")
             .left(anchor.x)
             .top(anchor.y)
-            .w(px(FIELD_TYPE_WIDTH))
+            .w(px(type_width.max(FIELD_TYPE_WIDTH)))
             .rounded_md()
             .overflow_hidden()
             .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _window, cx| {
@@ -3126,7 +3252,12 @@ impl TableDesignView {
                         theme,
                     ));
                 }
-                index_kind_width(&self.designer)
+                self.design_column_width(
+                    DesignGrid::Indexes,
+                    "design.index.type",
+                    index_kind_width(&self.designer),
+                )
+                .max(index_kind_width(&self.designer))
             }
             IndexComboField::Method => {
                 let current = index_method_label(&self.designer, index);
@@ -3142,7 +3273,12 @@ impl TableDesignView {
                         theme,
                     ));
                 }
-                INDEX_METHOD_WIDTH
+                self.design_column_width(
+                    DesignGrid::Indexes,
+                    "design.index.method",
+                    INDEX_METHOD_WIDTH,
+                )
+                .max(INDEX_METHOD_WIDTH)
             }
         };
 
@@ -4779,42 +4915,60 @@ fn design_field_column_cell(
     }
 }
 
-/// A designer grid's header row: a gutter spacer plus one labelled cell per column.
-fn design_grid_header(theme: Theme, labels: &[&'static str], widths: &[f32]) -> Div {
-    let mut header = div()
+/// One labelled cell of a designer grid's header plus the draggable strip on its right edge. The
+/// gesture matches the data grid's column resize: press the edge, move to follow the pointer, and
+/// the width clamps to the table grid's own bounds.
+#[allow(clippy::too_many_arguments)]
+fn design_header_cell(
+    designer_id: u64,
+    grid: DesignGrid,
+    column: &'static str,
+    width: f32,
+    resizing: bool,
+    theme: Theme,
+    weak: &WeakEntity<TableDesignView>,
+    content: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
+) -> Stateful<Div> {
+    let down_weak = weak.clone();
+    let cell = div()
+        .id(SharedString::from(format!(
+            "design-head-{designer_id}-{}-{column}",
+            grid.id()
+        )))
+        .relative()
         .flex()
-        .flex_row()
-        .flex_none()
+        .items_center()
         .h(px(DESIGN_HEADER_HEIGHT))
-        .w_full()
-        .bg(rgb(theme.header_bg))
-        .border_b_1()
-        .border_color(rgb(theme.border))
-        .child(
-            div()
-                .w(px(DESIGN_GUTTER_WIDTH))
-                .h(px(DESIGN_HEADER_HEIGHT))
-                .flex_none()
-                .border_r_1()
-                .border_color(rgb(theme.grid_line)),
-        );
-    for (index, key) in labels.iter().enumerate() {
-        header = header.child(
-            div()
-                .flex()
-                .items_center()
-                .h(px(DESIGN_HEADER_HEIGHT))
-                .w(px(widths.get(index).copied().unwrap_or(120.0)))
-                .flex_none()
-                .px(px(DESIGN_CELL_INSET))
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .border_r_1()
-                .border_color(rgb(theme.grid_line))
-                .child(t!(*key).to_string()),
-        );
-    }
-    header
+        .w(px(width))
+        .flex_none()
+        .px(px(DESIGN_CELL_INSET))
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .border_r_1()
+        .border_color(rgb(theme.grid_line));
+    content(cell).child(
+        div()
+            .id(SharedString::from(format!(
+                "design-resize-{designer_id}-{}-{column}",
+                grid.id()
+            )))
+            .absolute()
+            .right(px(0.0))
+            .top(px(0.0))
+            .bottom(px(0.0))
+            .w(px(5.0))
+            .cursor(CursorStyle::ResizeColumn)
+            .when(resizing, |handle| handle.bg(rgb(theme.primary)))
+            .on_mouse_down(
+                MouseButton::Left,
+                move |event: &MouseDownEvent, _window, cx| {
+                    cx.stop_propagation();
+                    let _ = down_weak.update(cx, |view, cx| {
+                        view.begin_design_column_resize(grid, column, width, event.position.x, cx);
+                    });
+                },
+            ),
+    )
 }
 
 /// Which field drop-down a picker cell opens. Every designer grid that is made of a *list* of

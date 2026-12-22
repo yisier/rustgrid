@@ -30,6 +30,9 @@ pub(super) const DESIGN_LABEL_INSET: f32 = 25.0;
 /// in-place editor that replaces the value all start on this inset — one constant, so a cell's
 /// text cannot drift away from its header.
 pub(super) const DESIGN_CELL_INSET: f32 = DESIGN_LABEL_INSET - DESIGN_GUTTER_WIDTH;
+/// The fields grid's leading columns, whose width overrides are keyed by these stable ids.
+pub(super) const FIELD_NAME_COLUMN: &str = "name";
+pub(super) const FIELD_TYPE_COLUMN: &str = "type";
 pub(super) const FIELD_NAME_WIDTH: f32 = 246.0;
 pub(super) const FIELD_TYPE_WIDTH: f32 = 178.0;
 pub(super) const FIELD_LENGTH_WIDTH: f32 = 90.0;
@@ -873,6 +876,47 @@ pub(super) struct FkEdit {
     pub(super) input: Entity<TextInput>,
 }
 
+/// Which designer grid a resizable column belongs to. Width overrides are keyed by grid plus the
+/// column's stable id, so toggling 展示默认值 or switching tabs never moves another column's width.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(super) enum DesignGrid {
+    Fields,
+    Indexes,
+    ForeignKeys,
+    UniqueKeys,
+    Checks,
+    Excludes,
+    Rules,
+    Triggers,
+}
+
+impl DesignGrid {
+    /// The fragment that keeps this grid's header and drag-handle element ids unique.
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            DesignGrid::Fields => "fields",
+            DesignGrid::Indexes => "indexes",
+            DesignGrid::ForeignKeys => "fks",
+            DesignGrid::UniqueKeys => "unique-keys",
+            DesignGrid::Checks => "checks",
+            DesignGrid::Excludes => "excludes",
+            DesignGrid::Rules => "rules",
+            DesignGrid::Triggers => "triggers",
+        }
+    }
+}
+
+/// An in-progress drag of a designer column's right edge, the same gesture as the table grid's
+/// `ColumnResize` and `DetailColumns` drag.
+#[derive(Clone, Copy)]
+pub(super) struct DesignColumnResize {
+    grid: DesignGrid,
+    column: &'static str,
+    /// Pointer x and column width when the drag started.
+    start_x: f32,
+    start_width: f32,
+}
+
 /// The table designer page: owns a working copy of a table's schema, the field grid state and
 /// every editor. App-level overlays stay on `AppView`; this view reaches it through a weak handle.
 pub(super) struct TableDesignView {
@@ -1057,6 +1101,11 @@ pub(super) struct TableDesignView {
     pub(super) hscroll_grab: Option<f32>,
     pub(super) list_scroll: UniformListScrollHandle,
     pub(super) vscroll_grab: Option<f32>,
+    /// Widths the user dragged in this designer window, keyed by grid and stable column id.
+    /// Session-only: a column without an entry keeps its engine default.
+    pub(super) design_column_widths: BTreeMap<(DesignGrid, &'static str), f32>,
+    /// The column edge being dragged right now, if any.
+    pub(super) design_column_resize: Option<DesignColumnResize>,
     /// The designer's own focus handle: it carries the `TableDesigner` key context (Ctrl+S), so
     /// something inside the designer must hold focus for those keys to fire.
     pub(super) focus: FocusHandle,
@@ -1397,6 +1446,8 @@ impl TableDesignView {
             hscroll_grab: None,
             list_scroll: UniformListScrollHandle::new(),
             vscroll_grab: None,
+            design_column_widths: BTreeMap::new(),
+            design_column_resize: None,
             focus: cx.focus_handle(),
             // The designer opens as the active tab, so it takes focus on its first render.
             focus_pending: true,
@@ -2175,6 +2226,86 @@ impl TableDesignView {
             self.sync_default_input(cx);
         }
         cx.notify();
+    }
+
+    /// The width a designer grid column draws at: the user's dragged width when this designer has
+    /// one, else the engine's default.
+    pub(super) fn design_column_width(
+        &self,
+        grid: DesignGrid,
+        column: &'static str,
+        default: f32,
+    ) -> f32 {
+        self.design_column_widths
+            .get(&(grid, column))
+            .copied()
+            .unwrap_or(default)
+    }
+
+    /// Resolve every column of one designer grid against the user's dragged widths.
+    pub(super) fn design_widths(
+        &self,
+        grid: DesignGrid,
+        columns: &[(&'static str, f32)],
+    ) -> Vec<f32> {
+        columns
+            .iter()
+            .map(|(column, default)| self.design_column_width(grid, column, *default))
+            .collect()
+    }
+
+    /// Whether the given grid column's header edge is the one being dragged right now.
+    pub(super) fn design_column_resizing(&self, grid: DesignGrid, column: &'static str) -> bool {
+        self.design_column_resize
+            .is_some_and(|resize| resize.grid == grid && resize.column == column)
+    }
+
+    /// Start dragging the right edge of a designer column; the width follows the pointer until
+    /// mouse-up, exactly like the table grid's column resize.
+    pub(super) fn begin_design_column_resize(
+        &mut self,
+        grid: DesignGrid,
+        column: &'static str,
+        start_width: f32,
+        mouse_x: Pixels,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.design_column_resize = Some(DesignColumnResize {
+            grid,
+            column,
+            start_x: f32::from(mouse_x),
+            start_width,
+        });
+        cx.notify();
+    }
+
+    /// Drag the grasped designer column edge, updating the width override live and clamping it to
+    /// the same bounds the table grid's columns use.
+    pub(super) fn design_column_drag(
+        &mut self,
+        event: &MouseMoveEvent,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(resize) = self.design_column_resize else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.design_column_resize = None;
+            cx.notify();
+            return;
+        }
+        let delta = f32::from(event.position.x) - resize.start_x;
+        let width = (resize.start_width + delta).clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH);
+        if self
+            .design_column_widths
+            .get(&(resize.grid, resize.column))
+            .copied()
+            != Some(width)
+        {
+            self.design_column_widths
+                .insert((resize.grid, resize.column), width);
+            cx.notify();
+        }
     }
 
     /// The engine's field-list columns the grid currently draws: the 默认 cell is left out while
@@ -3070,8 +3201,10 @@ impl TableDesignView {
         };
         let left = anchor.x - px(DESIGN_CELL_INSET);
         let top = anchor.y - px(DESIGN_ROW_HEIGHT);
+        let type_width =
+            self.design_column_width(DesignGrid::Fields, FIELD_TYPE_COLUMN, FIELD_TYPE_WIDTH);
         position.x >= left
-            && position.x <= left + px(FIELD_TYPE_WIDTH)
+            && position.x <= left + px(type_width)
             && position.y >= top
             && position.y <= anchor.y
     }
