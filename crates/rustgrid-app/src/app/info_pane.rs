@@ -2030,18 +2030,37 @@ impl AppView {
     /// Build the info pane's contents for the current selection.
     pub(super) fn info_body(&self, app: &WeakEntity<AppView>, cx: &App) -> AnyElement {
         let theme = self.theme;
+        let with_actions = |body: AnyElement| {
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_end()
+                        .gap_1()
+                        .px_3()
+                        .pt_3()
+                        .child(self.info_pane_actions(app, theme)),
+                )
+                .child(body)
+                .into_any_element()
+        };
         match self.info_target(cx) {
-            InfoTarget::None => div().into_any_element(),
+            InfoTarget::None => with_actions(div().into_any_element()),
             InfoTarget::BackupFile(index) => {
-                self.backup_info_body(BackupSelection::File(index), theme)
+                with_actions(self.backup_info_body(BackupSelection::File(index), theme))
             }
             InfoTarget::BackupConfig(index) => {
-                self.backup_info_body(BackupSelection::Config(index), theme)
+                with_actions(self.backup_info_body(BackupSelection::Config(index), theme))
             }
-            InfoTarget::Query(index) => self.saved_query_info(index, theme),
-            InfoTarget::Connection(index) => self.connection_info(index, theme),
+            InfoTarget::Query(index) => with_actions(self.saved_query_info(index, theme)),
+            InfoTarget::Connection(index) => with_actions(self.connection_info(index, theme)),
             InfoTarget::Database(connection, database) => {
-                self.database_info(connection, database, theme)
+                with_actions(self.database_info(connection, database, theme))
             }
             InfoTarget::Table(connection, database, name) => {
                 let documents = app.upgrade().is_some_and(|app| {
@@ -2050,9 +2069,57 @@ impl AppView {
                 });
                 self.table_info(connection, database, &name, app, theme, documents)
             }
-            InfoTarget::Routine(_, _, name, kind) => self.routine_info(&name, kind, theme),
-            InfoTarget::User(_, index) => self.user_info(index, theme),
+            InfoTarget::Routine(_, _, name, kind) => {
+                with_actions(self.routine_info(&name, kind, theme))
+            }
+            InfoTarget::User(_, index) => with_actions(self.user_info(index, theme)),
         }
+    }
+
+    /// The object-info pane's top-right actions: re-fetch the selected object's details/DDL and
+    /// close the pane.
+    fn info_pane_actions(&self, app: &WeakEntity<AppView>, theme: Theme) -> Div {
+        let refresh_app = app.clone();
+        let close_app = app.clone();
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .child(
+                ui::icon_button(
+                    "info-refresh",
+                    "icons/refresh.svg",
+                    theme.text_muted,
+                    22.0,
+                    22.0,
+                    false,
+                    theme,
+                    move |_event, _window, cx| {
+                        if let Some(app) = refresh_app.upgrade() {
+                            app.update(cx, |app, cx| app.invalidate_info(cx));
+                        }
+                    },
+                )
+                .tooltip(ui::text_tooltip(t!("common.refresh").to_string())),
+            )
+            .child(
+                ui::icon_button(
+                    "info-close",
+                    "icons/cross.svg",
+                    theme.text_muted,
+                    22.0,
+                    22.0,
+                    false,
+                    theme,
+                    move |_event, _window, cx| {
+                        if let Some(app) = close_app.upgrade() {
+                            app.update(cx, |app, cx| app.set_info_open(false, cx));
+                        }
+                    },
+                )
+                .tooltip(ui::text_tooltip(t!("common.close").to_string())),
+            )
     }
 
     /// The details pane of the Users main tab: the selected account's attributes, plus whether it
@@ -2444,10 +2511,12 @@ impl AppView {
                 .flex()
                 .flex_row()
                 .items_center()
+                .justify_between()
                 .gap_1()
                 .px_3()
                 .pt_3()
-                .child(tabs),
+                .child(tabs)
+                .child(self.info_pane_actions(app, theme)),
         )
     }
 
