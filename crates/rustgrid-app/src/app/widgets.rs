@@ -777,7 +777,6 @@ impl AppView {
                 let key_value = self.driver_supports(ci, DriverCapability::KeyValue);
                 let documents = self.driver_supports(ci, DriverCapability::Documents);
 
-                let copy_name = name.clone();
                 let open_shortcut = self.command_shortcut_label(
                     if pane == RowPane::Objects {
                         "objects.open"
@@ -825,23 +824,6 @@ impl AppView {
                         }),
                     ),
                 );
-                items = items.child(self.context_item(
-                    "table-copy-name",
-                    t!("object.copy_name").to_string(),
-                    cx.listener(move |this, _event, _window, cx| {
-                        this.context_menu = None;
-                        let names = if pane == RowPane::Objects
-                            && this.objects_selection.contains(&copy_name)
-                            && this.objects_selection.items().len() > 1
-                        {
-                            this.objects_selection.items()
-                        } else {
-                            vec![copy_name.clone()]
-                        };
-                        cx.write_to_clipboard(ClipboardItem::new_string(names.join("\n")));
-                        cx.notify();
-                    }),
-                ));
 
                 // A view is designed with the view designer, exported from its data and dropped
                 // with `DROP VIEW`; it has no rows of its own, so the table-only operations
@@ -995,6 +977,7 @@ impl AppView {
                         items = items.child(self.copy_table_submenu_item(
                             ci,
                             di,
+                            pane,
                             name.clone(),
                             window,
                             cx,
@@ -1974,22 +1957,6 @@ impl AppView {
                     let for_hide = grid.clone();
                     let for_refresh = grid.clone();
                     let refresh_shortcut = self.command_shortcut_label("grid.refresh", os);
-                    items = items.child(if let Some(name) = column_name {
-                        self.context_item(
-                            "grid-head-copy",
-                            t!("grid.copy_column_name").to_string(),
-                            cx.listener(move |this, _event, _window, cx| {
-                                this.context_menu = None;
-                                cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
-                                cx.notify();
-                            }),
-                        )
-                    } else {
-                        self.context_item_disabled(
-                            "grid-head-copy",
-                            t!("grid.copy_column_name").to_string(),
-                        )
-                    });
                     // 筛选 opens the WHERE panel with this field already added, the way Navicat's
                     // header menu does, so a filter can be started from the column itself.
                     items = items.child(if valid && can_filter {
@@ -2094,22 +2061,37 @@ impl AppView {
                             t!("grid.hide_column").to_string(),
                         )
                     });
-                    items =
-                        items
-                            .child(PopupMenuItem::separator())
-                            .child(self.context_item_shortcut(
-                                "grid-head-refresh",
-                                t!("grid.refresh").to_string(),
-                                refresh_shortcut,
-                                cx.listener(move |this, _event, window, cx| {
+                    items = items
+                        .child(PopupMenuItem::separator())
+                        .child(if let Some(name) = column_name {
+                            self.context_item(
+                                "grid-head-copy",
+                                t!("grid.copy_column_name").to_string(),
+                                cx.listener(move |this, _event, _window, cx| {
                                     this.context_menu = None;
-                                    let grid = for_refresh.clone();
-                                    cx.defer_in(window, move |_this, _window, cx| {
-                                        grid.update(cx, |grid, cx| grid.refresh(cx));
-                                    });
+                                    cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
                                     cx.notify();
                                 }),
-                            ));
+                            )
+                        } else {
+                            self.context_item_disabled(
+                                "grid-head-copy",
+                                t!("grid.copy_column_name").to_string(),
+                            )
+                        })
+                        .child(self.context_item_shortcut(
+                            "grid-head-refresh",
+                            t!("grid.refresh").to_string(),
+                            refresh_shortcut,
+                            cx.listener(move |this, _event, window, cx| {
+                                this.context_menu = None;
+                                let grid = for_refresh.clone();
+                                cx.defer_in(window, move |_this, _window, cx| {
+                                    grid.update(cx, |grid, cx| grid.refresh(cx));
+                                });
+                                cx.notify();
+                            }),
+                        ));
                 }
             }
         }
@@ -2375,12 +2357,13 @@ impl AppView {
         PopupMenuItem::new(label).disabled(true)
     }
 
-    /// The table context menu's 复制 submenu: duplicate the table with its structure and data, or
-    /// its structure only. The copy gets the next free `-copy[N]` name.
+    /// The table context menu's 复制 submenu: duplicate the table with its structure and data,
+    /// copy its structure only, or copy its name. A duplicate gets the next free `-copy[N]` name.
     fn copy_table_submenu_item(
         &self,
         connection_index: usize,
         database_index: usize,
+        pane: RowPane,
         name: String,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -2405,6 +2388,24 @@ impl AppView {
                 },
             )));
         }
+        let copy_name = name.clone();
+        items.push(
+            PopupMenuItem::new(t!("object.copy_table_name").to_string()).on_click(cx.listener(
+                move |this, _event, _window, cx| {
+                    this.context_menu = None;
+                    let names = if pane == RowPane::Objects
+                        && this.objects_selection.contains(&copy_name)
+                        && this.objects_selection.items().len() > 1
+                    {
+                        this.objects_selection.items()
+                    } else {
+                        vec![copy_name.clone()]
+                    };
+                    cx.write_to_clipboard(ClipboardItem::new_string(names.join("\n")));
+                    cx.notify();
+                },
+            )),
+        );
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
             let mut menu = menu.min_w(px(150.0));
             for item in items {
