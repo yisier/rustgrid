@@ -218,7 +218,7 @@ impl CompletionProvider for SqlCompletionProvider {
         &self,
         text: &Rope,
         offset: usize,
-        _trigger: CompletionContext,
+        trigger: CompletionContext,
         _window: &mut Window,
         cx: &mut App,
     ) -> Task<anyhow::Result<CompletionResponse>> {
@@ -239,6 +239,23 @@ impl CompletionProvider for SqlCompletionProvider {
             .expect("completion scope lock")
             .dialect;
         let context = sql::completion_context(&sql_text, offset, dialect);
+        // Whitespace opens the popup only in a field-list position (DBX's positional
+        // whitespace completion): the trigger itself cannot see the document, so the
+        // provider filters space/tab keystrokes here. Explicit completion (Ctrl+Space)
+        // is not filtered.
+        let typed_whitespace = trigger.trigger_kind
+            == lsp_types::CompletionTriggerKind::TRIGGER_CHARACTER
+            && sql_text
+                .get(..offset.min(sql_text.len()))
+                .and_then(|prefix| prefix.chars().next_back())
+                .is_some_and(|character| matches!(character, ' ' | '\t'));
+        if typed_whitespace
+            && (context.suppress
+                || context.kind != sql::SqlCompletionKind::Column
+                || !sql::whitespace_completion_allowed(&sql_text, offset, dialect))
+        {
+            return Task::ready(Ok(CompletionResponse::Array(Vec::new())));
+        }
         // Anchor the replacement range explicitly. gpui's completion menu derives it from the
         // offset of the *first* keystroke that opened the menu (`trigger_start_offset`), so
         // accepting "SELECT" after typing "sele" inserts at the wrong place ("seSELECT"). An
@@ -301,15 +318,26 @@ impl CompletionProvider for SqlCompletionProvider {
     }
 
     fn is_completion_trigger(&self, _offset: usize, new_text: &str, _cx: &mut App) -> bool {
+        if new_text.is_empty() {
+            return false;
+        }
         // Open the menu on an identifier character or a `.` qualifier; the provider then filters by
         // the typed prefix. A Redis key may also contain `:`, `-` and `*` (namespace separators and
-        // patterns), so those open it too.
+        // patterns), so those open it too. In SQL a space/tab asks for the provider's whitespace
+        // completion context (fields after `SELECT `, `WHERE `, `ON `, `SET `, ...).
         let key_value = self
             .source
             .scope
             .read()
             .expect("completion scope lock")
             .key_value;
+        if !key_value
+            && new_text
+                .chars()
+                .all(|character| matches!(character, ' ' | '\t'))
+        {
+            return true;
+        }
         new_text.chars().all(|character| {
             character.is_alphanumeric()
                 || matches!(character, '_' | '.')
@@ -852,6 +880,17 @@ mod tests {
     }
 
     #[test]
+    fn replacement_range_is_empty_after_a_clause_space() {
+        let sql = "SELECT * FROM orders WHERE ";
+        let context = crate::sql::completion_context(sql, sql.len(), DriverDialect::Mysql);
+        assert_eq!(context.prefix, "");
+        assert_eq!(context.prefix_start, sql.len());
+        let range = replacement_range(&Rope::from(sql), &context, sql.len());
+        assert_eq!(range.start, range.end);
+        assert_eq!(range.end.character, sql.len() as u32);
+    }
+
+    #[test]
     fn redis_prefix_keeps_namespace_colons_and_skips_strings_and_comments() {
         let sql = "GET sys_dict:us";
         assert_eq!(
@@ -1207,6 +1246,28 @@ mod tests {
         assert!(
             matches!((column, keyword), (Some(column), Some(keyword)) if column < keyword),
             "the statement's own fields lead the keywords: {labels:?}"
+        );
+    }
+
+    #[test]
+    fn whitespace_after_a_clause_keyword_offers_fields_before_keywords() {
+        let source = catalog_source(&["orders"], &[("orders", &["order_no", "status"])]);
+        let labels = labels_for(&source, "SELECT * FROM orders WHERE ");
+        assert_eq!(
+            labels.first().map(String::as_str),
+            Some("order_no"),
+            "{labels:?}"
+        );
+        assert_eq!(
+            labels.get(1).map(String::as_str),
+            Some("status"),
+            "{labels:?}"
+        );
+        let column = labels.iter().position(|label| label == "order_no");
+        let keyword = labels.iter().position(|label| label == "SELECT");
+        assert!(
+            matches!((column, keyword), (Some(column), Some(keyword)) if column < keyword),
+            "fields must lead system keywords after a clause space: {labels:?}"
         );
     }
 

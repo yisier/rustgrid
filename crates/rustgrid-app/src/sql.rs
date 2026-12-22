@@ -501,6 +501,291 @@ pub fn completion_context(sql: &str, caret: usize, dialect: DriverDialect) -> Sq
     }
 }
 
+/// Clause keywords after whose following whitespace completion should open.
+const WHITESPACE_CLAUSE_BOUNDARIES: &[&str] = &[
+    "FROM",
+    "WHERE",
+    "GROUP",
+    "ORDER",
+    "HAVING",
+    "LIMIT",
+    "UNION",
+    "INTERSECT",
+    "EXCEPT",
+    "JOIN",
+    "ON",
+    "SET",
+    "VALUES",
+    "RETURNING",
+    "INTO",
+    "WINDOW",
+];
+
+/// Continuation keywords that begin a column expression after a space (DBX's
+/// `isColumnCompletionExpressionStart` list, plus `HAVING` for `GROUP BY ... HAVING `).
+const WHITESPACE_EXPRESSION_KEYWORDS: &[&str] = &[
+    "HAVING",
+    "AND",
+    "OR",
+    "NOT",
+    "IS",
+    "LIKE",
+    "IN",
+    "BETWEEN",
+    "BY",
+    "RETURNING",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WhitespaceScopeKind {
+    Root,
+    Paren,
+    Case,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum WhitespaceLast {
+    Word(String),
+    Comma,
+    Other,
+}
+
+struct WhitespaceScope {
+    kind: WhitespaceScopeKind,
+    update: bool,
+    select: bool,
+    delete: bool,
+    insert: bool,
+    from: bool,
+    set: bool,
+    boundary: bool,
+    join: bool,
+    join_allows_on: bool,
+    modifier_rejects_on: bool,
+    last: Option<WhitespaceLast>,
+}
+
+impl WhitespaceScope {
+    fn new(kind: WhitespaceScopeKind) -> Self {
+        Self {
+            kind,
+            update: false,
+            select: false,
+            delete: false,
+            insert: false,
+            from: false,
+            set: false,
+            boundary: false,
+            join: false,
+            join_allows_on: true,
+            modifier_rejects_on: false,
+            last: None,
+        }
+    }
+
+    fn has_query_context(&self) -> bool {
+        self.kind != WhitespaceScopeKind::Case
+            && (self.select || self.update || self.delete || self.insert || self.from)
+    }
+}
+
+/// Whether whitespace typed at `caret` should open the field-list completion popup.
+///
+/// Mirrors DBX's token-based whitespace completion context: the caret must follow a space or
+/// tab, not sit inside a string literal or comment, not be a layout gap in front of an existing
+/// identifier or quoted name, and the tokens before it must put the caret in a field position
+/// (a `SELECT` list, `WHERE`/`HAVING`/`GROUP BY`/`ORDER BY`, a `JOIN`'s `ON`, an `UPDATE`'s
+/// `SET`, or a continuation keyword such as `AND`). Explicit completion (`Ctrl+Space`) does not
+/// go through this gate.
+pub fn whitespace_completion_allowed(sql: &str, caret: usize, dialect: DriverDialect) -> bool {
+    let caret = caret.min(sql.len());
+    if !sql.is_char_boundary(caret) {
+        return false;
+    }
+    if !matches!(sql[..caret].chars().next_back(), Some(' ' | '\t')) {
+        return false;
+    }
+    if in_string_or_comment(sql, caret) {
+        return false;
+    }
+    // Spaces typed directly in front of an existing token are layout/re-indentation, not a
+    // request for a new column: accepting a suggestion there would insert it in front of that
+    // token (DBX #14144).
+    let mut rest = sql[caret..].chars();
+    let next = loop {
+        match rest.next() {
+            Some(' ' | '\t') => continue,
+            other => break other,
+        }
+    };
+    if next.is_some_and(|character| {
+        is_identifier_char(character) || matches!(character, '"' | '`' | '[')
+    }) {
+        return false;
+    }
+
+    let boxed = sqlparser_dialect(dialect);
+    let Ok(tokens) = Tokenizer::new(boxed.as_ref(), &sql[..caret]).tokenize() else {
+        return false;
+    };
+    let mut scopes = vec![WhitespaceScope::new(WhitespaceScopeKind::Root)];
+    for token in tokens {
+        match token {
+            Token::Whitespace(_) | Token::EOF => continue,
+            Token::LParen => {
+                scopes.push(WhitespaceScope::new(WhitespaceScopeKind::Paren));
+                continue;
+            }
+            Token::RParen => {
+                if scopes.len() > 1 {
+                    scopes.pop();
+                }
+                if let Some(active) = scopes.last_mut() {
+                    active.last = Some(WhitespaceLast::Other);
+                    active.modifier_rejects_on = false;
+                }
+                continue;
+            }
+            Token::SemiColon => {
+                scopes.clear();
+                let mut root = WhitespaceScope::new(WhitespaceScopeKind::Root);
+                root.last = Some(WhitespaceLast::Other);
+                scopes.push(root);
+                continue;
+            }
+            Token::Comma => {
+                if let Some(active) = scopes.last_mut() {
+                    active.last = Some(WhitespaceLast::Comma);
+                    active.modifier_rejects_on = false;
+                }
+                continue;
+            }
+            Token::Word(word) if word.quote_style.is_none() => {
+                let normalized = word.value.to_ascii_uppercase();
+                if normalized == "CASE" {
+                    let mut case_scope = WhitespaceScope::new(WhitespaceScopeKind::Case);
+                    case_scope.last = Some(WhitespaceLast::Word(normalized));
+                    scopes.push(case_scope);
+                    continue;
+                }
+                if normalized == "END"
+                    && scopes
+                        .last()
+                        .is_some_and(|scope| scope.kind == WhitespaceScopeKind::Case)
+                {
+                    scopes.pop();
+                    if let Some(parent) = scopes.last_mut() {
+                        parent.last = Some(WhitespaceLast::Other);
+                        parent.modifier_rejects_on = false;
+                    }
+                    continue;
+                }
+                let Some(active) = scopes.last_mut() else {
+                    return false;
+                };
+                if active.kind == WhitespaceScopeKind::Case {
+                    active.last = Some(WhitespaceLast::Word(normalized));
+                    continue;
+                }
+                let previously_rejecting = active.modifier_rejects_on;
+                match normalized.as_str() {
+                    "SELECT" => {
+                        active.select = true;
+                        active.boundary = false;
+                        active.modifier_rejects_on = false;
+                    }
+                    "DELETE" => {
+                        active.delete = true;
+                        active.boundary = false;
+                        active.modifier_rejects_on = false;
+                    }
+                    "UPDATE" => {
+                        active.update = true;
+                        active.boundary = false;
+                        active.modifier_rejects_on = false;
+                    }
+                    "INSERT" => {
+                        active.insert = true;
+                        active.modifier_rejects_on = false;
+                    }
+                    "SET" => {
+                        active.set = true;
+                        active.boundary = false;
+                        active.modifier_rejects_on = false;
+                    }
+                    "FROM" => {
+                        if !matches!(
+                            active.last,
+                            Some(WhitespaceLast::Word(ref previous)) if previous == "DISTINCT"
+                        ) {
+                            active.from = true;
+                        }
+                        active.boundary = true;
+                        active.modifier_rejects_on = false;
+                    }
+                    "NATURAL" | "CROSS" => active.modifier_rejects_on = true,
+                    "LEFT" | "RIGHT" | "FULL" | "OUTER" | "INNER" => {}
+                    "JOIN" => {
+                        active.join = true;
+                        active.join_allows_on = !previously_rejecting;
+                        active.boundary = true;
+                        active.modifier_rejects_on = false;
+                    }
+                    word if WHITESPACE_CLAUSE_BOUNDARIES.contains(&word) => {
+                        active.boundary = true;
+                        active.modifier_rejects_on = false;
+                    }
+                    _ => active.modifier_rejects_on = false,
+                }
+                active.last = Some(WhitespaceLast::Word(normalized));
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(active) = scopes.last_mut() {
+            active.last = Some(WhitespaceLast::Other);
+            active.modifier_rejects_on = false;
+        }
+    }
+
+    let Some(active) = scopes.last() else {
+        return false;
+    };
+    let Some(last) = active.last.as_ref() else {
+        return false;
+    };
+    let has_query_context = scopes.iter().any(WhitespaceScope::has_query_context);
+    match last {
+        WhitespaceLast::Word(word) => match word.as_str() {
+            "WHERE" => active.from && (active.select || active.delete || active.update),
+            "ON" => {
+                active.join
+                    && active.join_allows_on
+                    && (active.from || active.update || active.delete || active.select)
+                    && only_statement_end_after(sql, caret)
+            }
+            "SET" => active.update && active.set,
+            "SELECT" | "DISTINCT" | "ALL" => active.select && !active.boundary,
+            word if WHITESPACE_EXPRESSION_KEYWORDS.contains(&word) => has_query_context,
+            _ => false,
+        },
+        WhitespaceLast::Comma => {
+            (active.select && !active.boundary) || (active.update && active.set)
+        }
+        WhitespaceLast::Other => false,
+    }
+}
+
+/// Whether only whitespace (then `;` or the end of the input) follows `caret`: the `JOIN ... ON `
+/// condition slot only opens when there is no existing condition after the caret.
+fn only_statement_end_after(sql: &str, caret: usize) -> bool {
+    let Some(rest) = sql.get(caret..) else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    rest.is_empty() || rest.starts_with(';')
+}
+
 /// The built-in function names offered by completion for `dialect`.
 pub fn functions_for(dialect: DriverDialect) -> &'static [&'static str] {
     dialect.builtin_functions()
@@ -1197,6 +1482,102 @@ mod tests {
                 .suppress
         );
         assert!(!completion_context("SELECT a.", "SELECT a.".len(), DriverDialect::Mysql).suppress);
+    }
+
+    #[test]
+    fn whitespace_completion_follows_clause_keywords() {
+        let mysql = DriverDialect::Mysql;
+        let allowed_end = [
+            "SELECT ",
+            "SELECT DISTINCT ",
+            "SELECT a, ",
+            "SELECT * FROM orders WHERE ",
+            "SELECT * FROM orders WHERE order_no = 1 AND ",
+            "SELECT * FROM orders WHERE (order_no = 1 AND ",
+            "SELECT * FROM orders WHERE id IN (SELECT id FROM users WHERE ",
+            "SELECT * FROM orders GROUP BY ",
+            "SELECT * FROM orders ORDER BY ",
+            "SELECT * FROM orders GROUP BY status HAVING ",
+            "SELECT * FROM orders o JOIN users u ON ",
+            "SELECT * FROM orders o LEFT OUTER JOIN users u ON ",
+            "UPDATE orders SET ",
+            "UPDATE orders SET order_no = 1, ",
+            "DELETE FROM orders WHERE ",
+            "INSERT INTO orders (status) VALUES (1) RETURNING ",
+        ];
+        for sql in allowed_end {
+            assert!(
+                whitespace_completion_allowed(sql, sql.len(), mysql),
+                "expected whitespace completion for {sql:?}"
+            );
+        }
+        // A space at the end of a line before the next clause still opens (DBX's
+        // `WHERE \nLIMIT` case).
+        let where_before_limit = "SELECT * FROM orders WHERE \nLIMIT 10";
+        assert!(whitespace_completion_allowed(
+            where_before_limit,
+            "SELECT * FROM orders WHERE ".len(),
+            mysql
+        ));
+        // A trailing space after an existing word is not a field-list position.
+        let mut blocked = vec![
+            ("SELECT id, name FROM users", "SELECT id, ".len()),
+            (
+                "SELECT * FROM orders WHERE id = 1",
+                "SELECT * FROM orders WHERE ".len(),
+            ),
+            (
+                "SELECT * FROM orders ORDER BY id",
+                "SELECT * FROM orders ORDER BY ".len(),
+            ),
+            ("UPDATE orders SET status = 'x'", "UPDATE orders SET ".len()),
+            ("SELECT a,  FROM orders", "SELECT a,  ".len()),
+            (
+                "SELECT EXTRACT(YEAR FROM x)",
+                "SELECT EXTRACT(YEAR FROM ".len(),
+            ),
+            (
+                "SELECT a IS DISTINCT FROM b",
+                "SELECT a IS DISTINCT FROM ".len(),
+            ),
+            (
+                "SELECT * FROM t -- WHERE x",
+                "SELECT * FROM t -- WHERE ".len(),
+            ),
+            ("SELECT 'FROM x'", "SELECT 'FROM ".len()),
+            ("SELECT * FROM orders", "SELECT * FROM ".len()),
+            (
+                "SELECT * FROM orders CROSS JOIN users ON ",
+                "SELECT * FROM orders CROSS JOIN users ON ".len(),
+            ),
+            (
+                "SELECT * FROM orders JOIN users ON id = 1",
+                "SELECT * FROM orders JOIN users ON ".len(),
+            ),
+            ("", 0),
+            ("   ", 3),
+        ];
+        blocked.extend([
+            (
+                "SELECT * FROM orders JOIN users ON ",
+                "SELECT * FROM orders JOIN users ".len(),
+            ),
+            (
+                "SELECT * FROM orders GROUP BY id",
+                "SELECT * FROM orders GROUP BY ".len(),
+            ),
+            ("UPDATE orders SET id = 1", "UPDATE orders ".len()),
+            (
+                "SELECT * FROM orders LIMIT 10 ",
+                "SELECT * FROM orders LIMIT 10 ".len(),
+            ),
+        ]);
+        for (sql, caret) in blocked {
+            assert!(
+                !whitespace_completion_allowed(sql, caret, mysql),
+                "did not expect whitespace completion for {sql:?} at {caret}"
+            );
+        }
     }
 
     #[test]

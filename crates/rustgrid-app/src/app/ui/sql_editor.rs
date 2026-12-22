@@ -921,6 +921,111 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn typing_space_after_a_clause_keyword_opens_field_completion(cx: &mut TestAppContext) {
+        use crate::app::sql_completion::{
+            CompletionCatalog, CompletionSource, SqlCompletionProvider,
+        };
+
+        cx.update(gpui_kit::init);
+        let mut catalog = CompletionCatalog::default();
+        catalog
+            .tables
+            .insert((0, "appdb".to_string()), vec!["orders".to_string()]);
+        catalog.columns.insert(
+            (0, "appdb".to_string(), "orders".to_string()),
+            vec![
+                ("order_no".to_string(), "int".to_string(), String::new()),
+                ("status".to_string(), "varchar".to_string(), String::new()),
+            ],
+        );
+        let source = CompletionSource::new(Arc::new(RwLock::new(catalog))).with_scope(
+            Some(0),
+            Some("appdb".to_string()),
+            None,
+            false,
+            DriverDialect::Mysql,
+            false,
+        );
+        let provider: Rc<dyn gpui_kit::component::input::CompletionProvider> =
+            Rc::new(SqlCompletionProvider::new(source));
+        let harness = cx.update(|cx| {
+            cx.new(|cx| QueryPageHarness {
+                editor: cx.new(|cx| {
+                    SqlEditor::new(cx)
+                        .options(SqlEditorOptions {
+                            language: "sql".into(),
+                            line_number: false,
+                            ..Default::default()
+                        })
+                        .provider(provider)
+                }),
+                result_panel: false,
+            })
+        });
+        let (handle, harness) =
+            crate::app::open_test_window(cx, size(px(800.0), px(600.0)), harness);
+        let mut cx = VisualTestContext::from_window(handle, cx);
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let editor = harness.read(cx).editor.clone();
+            editor.update(cx, |editor, cx| {
+                editor.set_text("SELECT * FROM orders WHERE", cx);
+                assert!(editor.focus(window, cx));
+            });
+            let _ = window.draw(cx);
+            let inner = editor.read(cx).state.clone().expect("editor state");
+            inner.update(cx, |state, cx| {
+                let end = state.value().len();
+                state.set_selected_range(end..end, cx);
+            });
+        });
+        cx.simulate_keystrokes("space");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let editor = harness.read(cx).editor.clone();
+            let editor = editor.read(cx);
+            assert_eq!(editor.live_text(cx), "SELECT * FROM orders WHERE ");
+            let state = editor.state.as_ref().expect("editor state").read(cx);
+            let menu = state.completion_menu_state();
+            assert!(menu.open, "space after WHERE should open completion");
+            assert_eq!(
+                menu.items.first().map(|item| item.label.as_str()),
+                Some("order_no"),
+                "{:?}",
+                menu.items
+                    .iter()
+                    .map(|item| &item.label)
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                menu.items.get(1).map(|item| item.label.as_str()),
+                Some("status")
+            );
+            let column = menu
+                .items
+                .iter()
+                .position(|item| item.label == "order_no")
+                .unwrap();
+            let keyword = menu
+                .items
+                .iter()
+                .position(|item| item.label == "SELECT")
+                .unwrap();
+            assert!(column < keyword, "fields must lead keywords");
+        });
+        cx.update_window(handle, |_, window, cx| window.press("enter", cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let editor = harness.read(cx).editor.clone();
+            let editor = editor.read(cx);
+            assert_eq!(editor.live_text(cx), "SELECT * FROM orders WHERE order_no");
+        });
+    }
+
+    #[gpui_kit::test]
     fn editor_fills_its_slot_and_shrinks_when_the_result_panel_opens(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let harness = cx.update(|cx| {
