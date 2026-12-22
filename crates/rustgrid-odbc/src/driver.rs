@@ -202,9 +202,20 @@ fn connection_string(config: &ConnectionConfig) -> Result<String> {
     // The engine hint the user set is free text ("sqlserver"), so every match below is loose.
     let mysql = is_mysql(driver, &engine);
     let dameng = is_dameng(driver, &engine);
+    let db2 = is_db2(driver, &engine);
     let mut parts = vec![format!("Driver={{{}}}", driver.replace('}', "}}"))];
     let host = config.host.trim();
-    if !host.is_empty() {
+    if db2 {
+        // IBM's Db2 CLI/ODBC driver does not understand the generic `Server`/`Port` attributes;
+        // its DSN-less connection string uses `Hostname`/`Port`/`Protocol`.
+        if !host.is_empty() {
+            parts.push(format!("Hostname={host}"));
+            if config.port > 0 {
+                parts.push(format!("Port={}", config.port));
+            }
+            parts.push("Protocol=TCPIP".to_string());
+        }
+    } else if !host.is_empty() {
         // Where the port goes depends on the driver. SQL Server's ODBC drivers want it inside the
         // server attribute (`Server=host,port`); for every other driver a comma there means a
         // *list* — MySQL Connector/ODBC ≥ 8.0.28 reads `Server=host,port` as two hosts and refuses
@@ -362,6 +373,15 @@ fn is_mysql(driver: &str, engine: &str) -> bool {
         .any(|name| name.contains("mysql") || name.contains("mariadb"))
 }
 
+/// Whether the engine/driver is IBM Db2, whose CLI driver takes `Hostname`/`Port`/`Protocol`
+/// instead of the generic `Server`/`Port` attributes.
+fn is_db2(driver: &str, engine: &str) -> bool {
+    let driver = driver.to_ascii_lowercase();
+    [engine, driver.as_str()]
+        .iter()
+        .any(|name| name.contains("db2"))
+}
+
 /// Whether the driver is Dameng's (DM8), whose ODBC driver reads the port from `TCP_PORT` and
 /// silently ignores `Port` (falling back to 5236).
 fn is_dameng(driver: &str, engine: &str) -> bool {
@@ -445,6 +465,31 @@ mod tests {
         let string = connection_string(&config("Some Renamed Driver", "db.local", 3307, "MariaDB"))
             .expect("build the connection string");
         assert!(string.contains("Server=db.local;Port=3307;"), "{string}");
+    }
+
+    #[test]
+    fn db2_uses_hostname_port_and_protocol_attributes() {
+        let mut config = config("IBM DB2 ODBC DRIVER", "db2.local", 50000, "db2");
+        config.username = "db2inst1".to_string();
+        config.password = Some("secret".to_string());
+        config.database = Some("TESTDB".to_string());
+        let string = connection_string(&config).expect("build the connection string");
+        eprintln!("db2 string: {string}");
+        assert!(string.contains("Hostname=db2.local;"), "{string}");
+        assert!(string.contains("Port=50000;"), "{string}");
+        assert!(string.contains("Protocol=TCPIP;"), "{string}");
+        assert!(string.contains("Database=TESTDB;"), "{string}");
+        assert!(string.contains("UID=db2inst1;"), "{string}");
+        assert!(string.contains("PWD=secret;"), "{string}");
+        assert!(!string.contains("Server="), "{string}");
+        // The catalog's auto-filled engine hint is enough even for a renamed driver.
+        let renamed = config_with_engine("Some Renamed Driver", "db2");
+        let string = connection_string(&renamed).expect("build with engine hint");
+        assert!(string.contains("Hostname=db.local;"), "{string}");
+    }
+
+    fn config_with_engine(driver: &str, engine: &str) -> ConnectionConfig {
+        config(driver, "db.local", 50000, engine)
     }
 
     #[test]

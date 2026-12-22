@@ -233,7 +233,7 @@ fn map_column(column: &ColumnDef, source: DriverDialect, target: DriverDialect) 
             }
             // ClickHouse has no identity columns (its defaults/mutations are not auto-increment).
             DriverDialect::ClickHouse => {}
-            DriverDialect::Generic => {}
+            DriverDialect::Generic | DriverDialect::Db2 => {}
         }
     }
 
@@ -317,7 +317,7 @@ fn map_default(column: &ColumnDef, target: DriverDialect) -> String {
                     "now()".to_string()
                 }
             }
-            DriverDialect::Generic => value.to_string(),
+            DriverDialect::Generic | DriverDialect::Db2 => value.to_string(),
         };
     }
     // Literal numbers, quoted strings, NULL and booleans are portable as written.
@@ -341,7 +341,7 @@ fn render(logical: &LogicalType, target: DriverDialect, column: &mut ColumnDef) 
         DriverDialect::Oracle => render_oracle(logical, column),
         DriverDialect::ClickHouse => render_clickhouse(logical, column),
         DriverDialect::Sqlite => render_sqlite(logical, column),
-        DriverDialect::Generic => render_postgres(logical, column),
+        DriverDialect::Generic | DriverDialect::Db2 => render_postgres(logical, column),
     }
 }
 

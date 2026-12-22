@@ -29,8 +29,14 @@ RustGrid 提供多个原生驱动和一个通用 ODBC 驱动，全部共用同�
 - **MongoDB** 3.6 是第一个支持 `OP_MSG` 和 sessions 的版本，驱动依赖这两项能力。
 - **MySQL** 5.1 / **MariaDB** 10.0 是驱动处理的最老协议版本；更新的 MySQL 8.x/9.x 和 MariaDB 11.x
   都受支持。
+- **ODBC（Db2）**：已使用 Db2 11.5.8.0 与 IBM Data Server Driver for ODBC and CLI（Linux x64 +
+  unixODBC）测试。分页使用 SQL:2008 的 `OFFSET … FETCH NEXT`（Db2 11.1+ 语法）；11.5.8.0 之前的
+  服务端版本未测试。
+- **ODBC（DuckDB）**：已使用 DuckDB ODBC 2.0.1.0 驱动测试：可读取存储版本 64–69 的数据库文件，
+  实测最低支持 DuckDB v0.9.2，最高验证到 v1.5.6；v0.8.1 及更早版本（存储版本 51）创建的文件
+  会被 DuckDB 自身拒绝读取。
 
-通用 ODBC 驱动是没有原生 Rust 驱动时的兜底方案，例如 DB2、达梦等。它从连接的 `odbc.engine` 读取引擎类型，再套用该引擎的标识符引号、分页和字面量规则。
+通用 ODBC 驱动是没有原生 Rust 驱动时的兜底方案，例如 DB2、达梦、DuckDB 等。它从连接的 `odbc.engine` 读取引擎类型，再套用该引擎的标识符引号、分页和字面量规则。
 
 ## 空间字段
 

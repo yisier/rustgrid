@@ -29,8 +29,14 @@ Version notes:
 - **MongoDB** 3.6 is the first release with `OP_MSG` and sessions, which the driver uses.
 - **MySQL** 5.1 / **MariaDB** 10.0 are the oldest protocol versions the driver handles; newer
   MySQL 8.x/9.x and MariaDB 11.x are supported.
+- **ODBC (Db2)** — tested against Db2 11.5.8.0 with IBM's Data Server Driver for ODBC and CLI
+  (Linux x64, unixODBC). Paging uses the SQL:2008 `OFFSET … FETCH NEXT` form (Db2 11.1+ syntax);
+  server versions older than 11.5.8.0 were not tested.
+- **ODBC (DuckDB)** — tested with the DuckDB ODBC 2.0.1.0 driver: it reads database files with
+  storage versions 64–69, covering DuckDB v0.9.2 (verified minimum) through v1.5.6. Files created
+  by v0.8.1 and older (storage version 51) are rejected by DuckDB itself.
 
-The generic ODBC driver is a fallback for engines without a native Rust driver — DB2, Dameng (达梦) and others. It reads the engine from the connection's `odbc.engine` setting and then uses that engine's quoting, paging and literal rules.
+The generic ODBC driver is a fallback for engines without a native Rust driver — DB2, Dameng (达梦), DuckDB and others. It reads the engine from the connection's `odbc.engine` setting and then uses that engine's quoting, paging and literal rules.
 
 ## Spatial fields
 

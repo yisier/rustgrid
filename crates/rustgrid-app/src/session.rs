@@ -1367,6 +1367,7 @@ pub(crate) fn display_table_path(dialect: DriverDialect, database: &str, table: 
         DriverDialect::Mysql
         | DriverDialect::ClickHouse
         | DriverDialect::SqlServer
+        | DriverDialect::Db2
         | DriverDialect::Generic => {
             if database.is_empty() {
                 table.to_string()
@@ -1401,7 +1402,7 @@ pub(crate) fn display_table_reference(
             }
         }
         DriverDialect::Sqlite => dialect.quote_identifier(table),
-        DriverDialect::SqlServer => {
+        DriverDialect::SqlServer | DriverDialect::Db2 => {
             if database.is_empty() {
                 dialect.quote_table_name(table)
             } else {

@@ -167,7 +167,7 @@ impl OdbcConnection {
     fn prefixes_catalog(&self) -> bool {
         !matches!(
             self.engine.to_ascii_lowercase().as_str(),
-            "postgresql" | "postgres" | "oracle" | "dameng" | "sqlite"
+            "postgresql" | "postgres" | "oracle" | "dameng" | "sqlite" | "duckdb"
         )
     }
 
@@ -592,6 +592,32 @@ impl OdbcConnection {
             "sqlite" => self.sqlite_column_flags(database, table),
             _ => Ok(Vec::new()),
         }
+    }
+
+    /// The primary-key columns of a DuckDB table from `PRAGMA table_info` (the driver's
+    /// `SQLPrimaryKeys` is a stub that reports nothing).
+    fn duckdb_primary_keys(&self, table: &str) -> Result<Vec<String>> {
+        if !self.engine.eq_ignore_ascii_case("duckdb") {
+            return Ok(Vec::new());
+        }
+        let literal = quote_string(table, "duckdb");
+        let (columns, rows, _) = self.run(&format!("PRAGMA table_info({literal})"))?;
+        let name_index = column_index(&columns, "name");
+        let pk_index = column_index(&columns, "pk");
+        let (Some(name_index), Some(pk_index)) = (name_index, pk_index) else {
+            return Ok(Vec::new());
+        };
+        let mut keys = Vec::new();
+        for row in rows {
+            let Some(name) = row.get(name_index).and_then(cell_text) else {
+                continue;
+            };
+            // Current DuckDB reports `pk` as a boolean (`true`/`false`); older releases used 0/1.
+            if row.get(pk_index).is_some_and(flag_true) {
+                keys.push(name.to_string());
+            }
+        }
+        Ok(keys)
     }
 
     /// The MySQL/MariaDB per-column flags from `information_schema.COLUMNS`:
@@ -1065,6 +1091,17 @@ impl Connection for OdbcConnection {
                 api.best_rowid(dbc, &catalog, &schema, &bare)
                     .map_err(Error::Query)
             }) {
+                for column in &mut columns {
+                    column.primary_key = keys
+                        .iter()
+                        .any(|key| self.same_identifier(key, &column.name));
+                }
+            }
+        }
+        if !has_key && self.engine.eq_ignore_ascii_case("duckdb") {
+            // DuckDB's ODBC driver ships `SQLPrimaryKeys` and `SQLSpecialColumns` as unimplemented
+            // stubs, so ask DuckDB's own `PRAGMA table_info` catalog for the primary-key flags.
+            if let Ok(keys) = self.duckdb_primary_keys(table) {
                 for column in &mut columns {
                     column.primary_key = keys
                         .iter()
@@ -2145,6 +2182,12 @@ pub(crate) fn detect_engine(dbms_name: &str) -> String {
         || name.contains("dm database")
     {
         "dameng"
+    // DuckDB reports `DuckDB` as its DBMS name and ships its own ODBC driver.
+    } else if name.contains("duckdb") {
+        "duckdb"
+    // Db2 LUW reports names like `DB2/LINUXX8664`, `DB2/NT64` or `DB2`.
+    } else if name.contains("db2") {
+        "db2"
     } else if name.contains("postgres") {
         "postgresql"
     } else if name.contains("oracle") {
@@ -2166,6 +2209,8 @@ pub(crate) fn dialect_for_engine(engine: &str) -> DriverDialect {
         "postgresql" | "postgres" => DriverDialect::Postgres,
         // Dameng speaks Oracle-compatible SQL, including `OFFSET … FETCH NEXT`.
         "oracle" | "dameng" => DriverDialect::Oracle,
+        // Db2 uses SQL:2008 `OFFSET … FETCH NEXT` paging and double-quoted identifiers.
+        "db2" => DriverDialect::Db2,
         _ => DriverDialect::Generic,
     }
 }
@@ -2202,9 +2247,12 @@ fn quote_style(handle: Hdbc, engine: &str) -> ((char, char), char, u16) {
 
 /// `(catalog, schema, bare_table)` for the driver's metadata functions.
 pub(crate) fn catalog_parts(engine: &str, database: &str, table: &str) -> (String, String, String) {
+    // DuckDB's ODBC driver reports the database file's full path as the catalog and requires
+    // DSN-less objects to be referenced as `schema.table` (its catalog filter does not match the
+    // reported path), so it is treated like the schema-first engines below.
     let prefix_catalog = !matches!(
         engine.to_ascii_lowercase().as_str(),
-        "postgresql" | "postgres" | "oracle" | "dameng" | "sqlite"
+        "postgresql" | "postgres" | "oracle" | "dameng" | "sqlite" | "duckdb"
     );
     let (schema, bare) = match table.rsplit_once('.') {
         Some((schema, bare)) => (schema.to_string(), bare.to_string()),
@@ -2716,5 +2764,46 @@ mod tests {
         let mixed = connection(4);
         assert!(mixed.same_identifier("Name", "name"));
         assert_eq!(mixed.quote("we`ird"), "`we``ird`");
+    }
+
+    #[test]
+    fn duckdb_and_db2_are_recognized_from_their_dbms_names() {
+        assert_eq!(detect_engine("DuckDB"), "duckdb");
+        assert_eq!(detect_engine("duckdb"), "duckdb");
+        assert_eq!(detect_engine("DB2/LINUXX8664"), "db2");
+        assert_eq!(detect_engine("DB2/NT64"), "db2");
+        assert_eq!(detect_engine("DB2"), "db2");
+        assert_eq!(dialect_for_engine("duckdb"), DriverDialect::Generic);
+        assert_eq!(dialect_for_engine("db2"), DriverDialect::Db2);
+        assert_eq!(
+            dialect_for_engine("db2").paging_clause(10, 25),
+            "OFFSET 10 ROWS FETCH NEXT 25 ROWS ONLY"
+        );
+    }
+
+    #[test]
+    fn duckdb_object_names_are_schema_qualified_without_the_file_catalog() {
+        let connection = OdbcConnection {
+            handle: Mutex::new(ConnHandle(std::ptr::null_mut())),
+            engine: "duckdb".to_string(),
+            quote: ('"', '"'),
+            catalog_separator: '.',
+            identifier_case: 4,
+        };
+        assert!(!connection.prefixes_catalog());
+        assert_eq!(
+            connection.qualify(r"C:\data\live.duckdb", "main.probe"),
+            "\"main\".\"probe\""
+        );
+        let (catalog, schema, bare) = catalog_parts("duckdb", r"C:\data\live.duckdb", "main.probe");
+        assert_eq!(
+            (catalog.as_str(), schema.as_str(), bare.as_str()),
+            ("", "main", "probe")
+        );
+        let (catalog, schema, bare) = catalog_parts("duckdb", "live", "probe");
+        assert_eq!(
+            (catalog.as_str(), schema.as_str(), bare.as_str()),
+            ("", "", "probe")
+        );
     }
 }

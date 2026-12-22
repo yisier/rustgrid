@@ -17,6 +17,7 @@ pub fn sqlparser_dialect(dialect: DriverDialect) -> Box<dyn Dialect> {
         DriverDialect::SqlServer
         | DriverDialect::Sqlite
         | DriverDialect::ClickHouse
+        | DriverDialect::Db2
         | DriverDialect::Generic => Box::new(GenericDialect {}),
     }
 }

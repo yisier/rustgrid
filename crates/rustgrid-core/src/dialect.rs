@@ -21,6 +21,8 @@ pub enum DriverDialect {
     Oracle,
     /// ClickHouse (the SQL dialect of its HTTP interface).
     ClickHouse,
+    /// IBM Db2 (SQL:2008 `OFFSET … FETCH NEXT` paging, double-quoted identifiers).
+    Db2,
     /// A dialect we have no specific data for yet.
     #[default]
     Generic,
@@ -33,7 +35,10 @@ impl DriverDialect {
         match self {
             DriverDialect::Mysql | DriverDialect::Sqlite | DriverDialect::ClickHouse => ('`', '`'),
             DriverDialect::SqlServer => ('[', ']'),
-            DriverDialect::Postgres | DriverDialect::Oracle | DriverDialect::Generic => ('"', '"'),
+            DriverDialect::Postgres
+            | DriverDialect::Oracle
+            | DriverDialect::Db2
+            | DriverDialect::Generic => ('"', '"'),
         }
     }
 
@@ -115,7 +120,7 @@ impl DriverDialect {
     pub fn paging_clause(self, offset: u64, limit: u64) -> String {
         match self {
             DriverDialect::Mysql => format!("LIMIT {offset},{limit}"),
-            DriverDialect::SqlServer | DriverDialect::Oracle => {
+            DriverDialect::SqlServer | DriverDialect::Oracle | DriverDialect::Db2 => {
                 format!("OFFSET {offset} ROWS FETCH NEXT {limit} ROWS ONLY")
             }
             DriverDialect::Sqlite
@@ -138,7 +143,7 @@ impl DriverDialect {
             DriverDialect::Postgres => POSTGRES_FUNCTIONS,
             DriverDialect::Oracle => ORACLE_FUNCTIONS,
             DriverDialect::ClickHouse => CLICKHOUSE_FUNCTIONS,
-            DriverDialect::Generic => &[],
+            DriverDialect::Generic | DriverDialect::Db2 => &[],
         }
     }
 }
