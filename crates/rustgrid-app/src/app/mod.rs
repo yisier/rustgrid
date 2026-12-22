@@ -484,6 +484,17 @@ struct CreateTableDialog {
     error: Option<String>,
 }
 
+/// State of the "copy table" name prompt: the source table, whether rows are copied, and the
+/// editable destination name.
+struct CopyTableDialog {
+    connection_index: usize,
+    database_index: usize,
+    source: String,
+    include_data: bool,
+    name: String,
+    error: Option<String>,
+}
+
 /// The 新建/设计集合 dialog (document-store engines).
 struct CollectionDialog {
     connection_index: usize,
@@ -804,8 +815,8 @@ struct DumpSqlDialog {
     database_index: usize,
     /// The schema a schema menu's dump writes. `None` dumps the whole database.
     schema: Option<String>,
-    /// The single object a table menu's dump writes. `None` dumps the whole database.
-    object: Option<(BackupObjectKind, String)>,
+    /// The objects a table/view menu's dump is scoped to. `None` dumps the whole database.
+    preset_objects: Option<Vec<(BackupObjectKind, String)>>,
     mode: DumpMode,
     /// The objects listed on the dialog's 对象选择 page, all selected when it opens.
     objects: Vec<BackupObjectEntry>,
@@ -1497,6 +1508,38 @@ fn make_create_table_input(
                         app.create_table_input = None;
                         cx.notify();
                     });
+                }
+            }))
+    })
+}
+
+/// Build the destination-name field of the "copy table" prompt, pre-filled with `initial`.
+fn make_copy_table_input(
+    theme: Theme,
+    initial: String,
+    app: &WeakEntity<AppView>,
+    cx: &mut Context<'_, AppView>,
+) -> Entity<TextInput> {
+    let change = app.clone();
+    let submit = app.clone();
+    cx.new(move |cx| {
+        TextInput::new(theme, initial, TextInputOptions::default(), cx)
+            .on_change(Rc::new(move |text, _window, cx| {
+                let _ = change.update(cx, |app, cx| {
+                    if let Some(dialog) = app.copy_table_dialog.as_mut() {
+                        dialog.name = text.to_string();
+                        dialog.error = None;
+                    }
+                    cx.notify();
+                });
+            }))
+            .on_submit(Rc::new(move |_window, cx| {
+                let _ = submit.update(cx, |app, cx| app.submit_copy_table(cx));
+            }))
+            .on_cancel(Rc::new({
+                let cancel = app.clone();
+                move |_window, cx| {
+                    let _ = cancel.update(cx, |app, cx| app.cancel_copy_table(cx));
                 }
             }))
     })
@@ -2361,6 +2404,8 @@ enum DialogKind {
     DatabaseRemark,
     Schema,
     CreateTable,
+    /// The "copy table" name prompt.
+    CopyTable,
     /// The 新建/设计集合 dialog (document-store engines).
     Collection,
     Password,
@@ -2688,6 +2733,8 @@ pub struct AppView {
     export_connections_window: Option<WindowHandle<gpui_kit::component::Root>>,
     /// The open "new table" name prompt, if any, and its shared name input.
     create_table_dialog: Option<CreateTableDialog>,
+    copy_table_dialog: Option<CopyTableDialog>,
+    copy_table_input: Option<Entity<TextInput>>,
     create_table_input: Option<Entity<TextInput>>,
     /// The 新建/设计集合 dialog and its fields (document-store engines).
     collection_dialog: Option<CollectionDialog>,
@@ -3828,6 +3875,8 @@ impl AppView {
             export_connections_window: None,
             create_table_dialog: None,
             create_table_input: None,
+            copy_table_dialog: None,
+            copy_table_input: None,
             collection_dialog: None,
             collection_name_input: None,
             collection_validator_input: None,

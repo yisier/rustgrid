@@ -433,8 +433,7 @@ fn respond(stream: &mut TcpStream, sql: &str, deprecate_eof: bool) {
         || sql.starts_with("INSERT ")
         || sql.starts_with("DELETE ")
     {
-        // Session setup, the best-effort exact row count (an empty result is fine), or one of the
-        // text-protocol writes.
+        // Session setup or one of the text-protocol writes.
         write_packet(stream, 1, OK);
     } else {
         panic!("unexpected command: {sql}");
@@ -1131,4 +1130,10 @@ async fn table_statuses_fall_back_on_their_own() {
             .any(|sql| sql.starts_with("PREPARE SELECT table_name, engine"))
     );
     assert!(queries.iter().any(|sql| sql == "SHOW TABLE STATUS"));
+    assert!(
+        !queries
+            .iter()
+            .any(|sql| sql.to_uppercase().contains("COUNT(*)")),
+        "table_statuses must not run per-table COUNT(*) statements that hold metadata locks"
+    );
 }

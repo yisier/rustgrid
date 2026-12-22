@@ -45,6 +45,8 @@ impl AppView {
             Some(DialogKind::Schema)
         } else if self.create_table_dialog.is_some() {
             Some(DialogKind::CreateTable)
+        } else if self.copy_table_dialog.is_some() {
+            Some(DialogKind::CopyTable)
         } else if self.collection_dialog.is_some() {
             Some(DialogKind::Collection)
         } else if self.password_prompt.is_some() {
@@ -82,6 +84,7 @@ impl AppView {
             Some(DialogKind::DatabaseRemark) => self.open_db_remark_dialog(window, cx),
             Some(DialogKind::Schema) => self.open_schema_dialog(window, cx),
             Some(DialogKind::CreateTable) => self.open_create_table_modal(window, cx),
+            Some(DialogKind::CopyTable) => self.open_copy_table_modal(window, cx),
             Some(DialogKind::Collection) => self.open_collection_modal(window, cx),
             Some(DialogKind::Password) => self.open_password_prompt(window, cx),
             Some(DialogKind::SaveQuery) => self.open_save_query_dialog(window, cx),
@@ -1833,6 +1836,157 @@ impl AppView {
     pub(super) fn cancel_create_table(&mut self, cx: &mut Context<'_, Self>) {
         self.create_table_dialog = None;
         self.create_table_input = None;
+        cx.notify();
+    }
+
+    fn open_copy_table_modal(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let app = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let (title, footer) = app.update(cx, |app, cx| {
+                (
+                    t!("object.copy_table_title").to_string(),
+                    app.copy_table_dialog_footer(cx).into_any_element(),
+                )
+            });
+            let on_close = app.downgrade();
+            let ok_app = app.downgrade();
+            let cancel_app = app.downgrade();
+            let content_app = app.clone();
+            dialog
+                .entrance(DIALOG_ENTRANCE)
+                .title(title)
+                .w(px(420.0))
+                .centered()
+                .content(move |content, window, cx| {
+                    let body = content_app.update(cx, |app, cx| {
+                        app.copy_table_dialog_body(cx).into_any_element()
+                    });
+                    if content_app
+                        .update(cx, |app, _cx| take_dialog_focus(&mut app.dialog_focus_done))
+                        && let Some(input) = content_app.read(cx).copy_table_input.clone()
+                    {
+                        input.update(cx, |input, cx| input.focus_state(window, cx));
+                    }
+                    content.child(body)
+                })
+                .footer(footer)
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(t!("form.ok").to_string())
+                        .cancel_text(t!("form.cancel").to_string())
+                        .show_cancel(true)
+                        .on_ok(move |_, _, cx| {
+                            let _ = ok_app.update(cx, |app, cx| app.submit_copy_table(cx));
+                            false
+                        })
+                        .on_cancel(move |_, _, cx| {
+                            let _ = cancel_app.update(cx, |app, cx| app.cancel_copy_table(cx));
+                            true
+                        }),
+                )
+                .on_close(move |_, _, cx| {
+                    let _ = on_close.update(cx, |app, cx| app.cancel_copy_table(cx));
+                })
+        });
+    }
+
+    fn copy_table_dialog_body(&self, _cx: &mut Context<'_, Self>) -> AnyElement {
+        let theme = self.theme;
+        let Some(dialog) = self.copy_table_dialog.as_ref() else {
+            return div().into_any_element();
+        };
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme.text_muted))
+                    .child(
+                        t!(
+                            "object.copy_table_source",
+                            name = object_display(&dialog.source)
+                        )
+                        .to_string(),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .child(t!("object.copy_table_name_prompt").to_string()),
+            );
+        if let Some(input) = self.copy_table_input.as_ref() {
+            body = body.child(div().w_full().h(px(26.0)).child(input.clone()));
+        }
+        if let Some(error) = dialog.error.as_ref() {
+            body = body.child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme.danger))
+                    .child(error.clone()),
+            );
+        }
+        body.into_any_element()
+    }
+
+    fn copy_table_dialog_footer(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .w_full()
+            .gap_2()
+            .h(px(46.0))
+            .child(self.dialog_button(
+                "copy-table-cancel",
+                t!("form.cancel").to_string(),
+                false,
+                cx.listener(|this, _event, _window, cx| this.cancel_copy_table(cx)),
+            ))
+            .child(self.dialog_button(
+                "copy-table-ok",
+                t!("form.ok").to_string(),
+                true,
+                cx.listener(|this, _event, _window, cx| this.submit_copy_table(cx)),
+            ))
+    }
+
+    pub(super) fn cancel_copy_table(&mut self, cx: &mut Context<'_, Self>) {
+        self.copy_table_dialog = None;
+        self.copy_table_input = None;
+        cx.notify();
+    }
+
+    /// Validate the entered destination name and start the copy.
+    pub(super) fn submit_copy_table(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(dialog) = self.copy_table_dialog.take() else {
+            return;
+        };
+        let new_name = object_display(dialog.name.trim());
+        if new_name.is_empty() {
+            self.copy_table_dialog = Some(CopyTableDialog {
+                connection_index: dialog.connection_index,
+                database_index: dialog.database_index,
+                source: dialog.source,
+                include_data: dialog.include_data,
+                name: dialog.name,
+                error: Some(t!("object.copy_table_name_required").to_string()),
+            });
+            cx.notify();
+            return;
+        }
+        self.copy_table_input = None;
+        self.copy_table(
+            dialog.connection_index,
+            dialog.database_index,
+            dialog.source,
+            new_name,
+            dialog.include_data,
+            cx,
+        );
         cx.notify();
     }
 

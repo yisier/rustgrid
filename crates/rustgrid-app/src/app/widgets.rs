@@ -765,18 +765,22 @@ impl AppView {
                 let di = *database_index;
                 let is_view = *is_view;
                 let pane = *pane;
-                let open_name = name.clone();
-                let design_name = name.clone();
-                let drop_name = name.clone();
-                let empty_name = name.clone();
-                let truncate_name = name.clone();
-                let rename_name = name.clone();
-                let export_name = name.clone();
-                let import_target = name.clone();
-                let info_name = name.clone();
                 let key_value = self.driver_supports(ci, DriverCapability::KeyValue);
                 let documents = self.driver_supports(ci, DriverCapability::Documents);
-
+                // A right-click inside the object list's multi-selection makes the selection-
+                // aware actions (delete / empty / truncate / export / dump) apply to every selected
+                // row, and greys out the actions that only make sense for one table. The tree's
+                // table rows are single-select only.
+                let selected_names = if pane == RowPane::Objects
+                    && self.objects_selection.contains(name)
+                    && self.objects_selection.items().len() > 1
+                {
+                    self.objects_selection.items()
+                } else {
+                    vec![name.clone()]
+                };
+                let multi_selected = selected_names.len() > 1;
+                let open_name = name.clone();
                 let open_shortcut = self.command_shortcut_label(
                     if pane == RowPane::Objects {
                         "objects.open"
@@ -801,19 +805,22 @@ impl AppView {
                     },
                     os,
                 );
-                items = items.child(
+                let open_label = t!(if is_view {
+                    "view.open"
+                } else if key_value {
+                    "redis.key.open"
+                } else if documents {
+                    "object.open_collection"
+                } else {
+                    "object.open_table"
+                })
+                .to_string();
+                items = items.child(if multi_selected {
+                    self.context_item_shortcut_disabled("table-open", open_label, open_shortcut)
+                } else {
                     self.context_item_shortcut(
                         "table-open",
-                        t!(if is_view {
-                            "view.open"
-                        } else if key_value {
-                            "redis.key.open"
-                        } else if documents {
-                            "object.open_collection"
-                        } else {
-                            "object.open_table"
-                        })
-                        .to_string(),
+                        open_label,
                         open_shortcut,
                         cx.listener(move |this, _event, _window, cx| {
                             this.context_menu = None;
@@ -822,90 +829,128 @@ impl AppView {
                             };
                             this.select_table(ci, database, open_name.clone(), is_view, cx);
                         }),
-                    ),
-                );
+                    )
+                });
 
                 // A view is designed with the view designer, exported from its data and dropped
                 // with `DROP VIEW`; it has no rows of its own, so the table-only operations
                 // (Empty/Truncate/Rename/Import) are not offered.
                 if is_view {
-                    let view_design_name = design_name.clone();
-                    let view_export_name = export_name.clone();
-                    let view_drop_name = drop_name.clone();
+                    let view_design_name = name.clone();
+                    let view_export_names = selected_names.clone();
+                    let view_drop_name = name.clone();
                     items = items
-                        .child(self.context_item(
-                            "view-design",
-                            t!("view.design").to_string(),
-                            cx.listener(move |this, _event, _window, cx| {
-                                this.context_menu = None;
-                                let Some(database) = this.database_name(ci, di) else {
-                                    return;
-                                };
-                                this.open_view(ci, database, view_design_name.clone(), cx);
-                            }),
-                        ))
+                        .child(if multi_selected {
+                            self.context_item_disabled("view-design", t!("view.design").to_string())
+                        } else {
+                            self.context_item(
+                                "view-design",
+                                t!("view.design").to_string(),
+                                cx.listener(move |this, _event, _window, cx| {
+                                    this.context_menu = None;
+                                    let Some(database) = this.database_name(ci, di) else {
+                                        return;
+                                    };
+                                    this.open_view(ci, database, view_design_name.clone(), cx);
+                                }),
+                            )
+                        })
                         .child(PopupMenuItem::separator())
                         .child(self.context_item(
                             "view-export",
                             t!("object.export_wizard").to_string(),
                             cx.listener(move |this, _event, _window, cx| {
                                 this.context_menu = None;
-                                this.open_export_wizard(
-                                    ci,
-                                    di,
-                                    std::slice::from_ref(&view_export_name),
-                                    cx,
-                                );
+                                this.open_export_wizard(ci, di, &view_export_names, cx);
                             }),
                         ))
                         .child(PopupMenuItem::separator())
-                        .child(self.context_item_shortcut(
-                            "view-drop",
-                            t!("view.delete").to_string(),
-                            delete_shortcut.clone(),
-                            cx.listener(move |this, _event, _window, cx| {
-                                this.context_menu = None;
-                                this.confirm_delete_view(ci, di, view_drop_name.clone(), cx);
-                            }),
-                        ));
+                        .child(if multi_selected {
+                            self.context_item_shortcut_disabled(
+                                "view-drop",
+                                t!("view.delete").to_string(),
+                                delete_shortcut.clone(),
+                            )
+                        } else {
+                            self.context_item_shortcut(
+                                "view-drop",
+                                t!("view.delete").to_string(),
+                                delete_shortcut.clone(),
+                                cx.listener(move |this, _event, _window, cx| {
+                                    this.context_menu = None;
+                                    this.confirm_delete_view(ci, di, view_drop_name.clone(), cx);
+                                }),
+                            )
+                        });
                 } else if documents {
                     // A document store designs a collection (name + validator), not a SQL table.
-                    items = items.child(self.context_item(
-                        "table-design",
-                        t!("object.design_collection").to_string(),
-                        cx.listener(move |this, _event, _window, cx| {
-                            this.context_menu = None;
-                            this.open_design_collection(ci, di, design_name.clone(), cx);
-                        }),
-                    ));
+                    let design_name = name.clone();
+                    items = items.child(if multi_selected {
+                        self.context_item_disabled(
+                            "table-design",
+                            t!("object.design_collection").to_string(),
+                        )
+                    } else {
+                        self.context_item(
+                            "table-design",
+                            t!("object.design_collection").to_string(),
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.context_menu = None;
+                                this.open_design_collection(ci, di, design_name.clone(), cx);
+                            }),
+                        )
+                    });
                 } else if self.driver_supports_table_designer(ci) {
-                    items = items.child(self.context_item(
-                        "table-design",
-                        t!("object.design_table").to_string(),
-                        cx.listener(move |this, _event, _window, cx| {
-                            this.context_menu = None;
-                            let Some(database) = this.database_name(ci, di) else {
-                                return;
-                            };
-                            this.open_design_table(ci, database, design_name.clone(), is_view, cx);
-                        }),
-                    ));
+                    let design_name = name.clone();
+                    items = items.child(if multi_selected {
+                        self.context_item_disabled(
+                            "table-design",
+                            t!("object.design_table").to_string(),
+                        )
+                    } else {
+                        self.context_item(
+                            "table-design",
+                            t!("object.design_table").to_string(),
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.context_menu = None;
+                                let Some(database) = this.database_name(ci, di) else {
+                                    return;
+                                };
+                                this.open_design_table(
+                                    ci,
+                                    database,
+                                    design_name.clone(),
+                                    is_view,
+                                    cx,
+                                );
+                            }),
+                        )
+                    });
                 }
 
                 if !is_view && key_value {
                     // A Redis key has no rows to empty/truncate and no SQL import/export: offer
                     // TTL, delete and rename, matching the key list's own toolbar.
                     let ttl_name = name.clone();
+                    let key_delete_names = selected_names.clone();
+                    let key_rename_name = name.clone();
                     items = items
                         .child(PopupMenuItem::separator())
-                        .child(self.context_item(
-                            "key-ttl",
-                            t!("redis.tools.key_apply_ttl").to_string(),
-                            cx.listener(move |this, _event, _window, cx| {
-                                this.context_menu = None;
-                                this.start_key_ttl_dialog(ci, di, ttl_name.clone(), cx);
-                            }),
-                        ))
+                        .child(if multi_selected {
+                            self.context_item_disabled(
+                                "key-ttl",
+                                t!("redis.tools.key_apply_ttl").to_string(),
+                            )
+                        } else {
+                            self.context_item(
+                                "key-ttl",
+                                t!("redis.tools.key_apply_ttl").to_string(),
+                                cx.listener(move |this, _event, _window, cx| {
+                                    this.context_menu = None;
+                                    this.start_key_ttl_dialog(ci, di, ttl_name.clone(), cx);
+                                }),
+                            )
+                        })
                         .child(PopupMenuItem::separator())
                         .child(self.context_item_shortcut(
                             "table-drop",
@@ -913,43 +958,72 @@ impl AppView {
                             delete_shortcut.clone(),
                             cx.listener(move |this, _event, _window, cx| {
                                 this.context_menu = None;
-                                let selected = this.objects_selection.contains(&drop_name);
-                                let mut names = if selected {
-                                    this.objects_selection.items()
-                                } else {
-                                    Vec::new()
-                                };
-                                if names.is_empty() {
-                                    names.push(drop_name.clone());
-                                }
                                 this.delete_confirm = Some(DeleteConfirm::Tables {
                                     connection_index: ci,
                                     database_index: di,
-                                    names,
+                                    names: key_delete_names.clone(),
                                 });
                                 cx.notify();
                             }),
                         ))
-                        .child(self.context_item_shortcut(
-                            "table-rename",
-                            t!("redis.key.rename").to_string(),
-                            rename_shortcut.clone(),
-                            cx.listener(move |this, _event, window, cx| {
-                                this.context_menu = None;
-                                this.begin_rename_table(
-                                    pane,
-                                    ci,
-                                    di,
-                                    rename_name.clone(),
-                                    is_view,
-                                    window,
-                                    cx,
-                                );
-                                this.notify_rename_pane(pane, cx);
-                                cx.notify();
-                            }),
-                        ));
+                        .child(if multi_selected {
+                            self.context_item_shortcut_disabled(
+                                "table-rename",
+                                t!("redis.key.rename").to_string(),
+                                rename_shortcut.clone(),
+                            )
+                        } else {
+                            self.context_item_shortcut(
+                                "table-rename",
+                                t!("redis.key.rename").to_string(),
+                                rename_shortcut.clone(),
+                                cx.listener(move |this, _event, window, cx| {
+                                    this.context_menu = None;
+                                    this.begin_rename_table(
+                                        pane,
+                                        ci,
+                                        di,
+                                        key_rename_name.clone(),
+                                        is_view,
+                                        window,
+                                        cx,
+                                    );
+                                    this.notify_rename_pane(pane, cx);
+                                    cx.notify();
+                                }),
+                            )
+                        });
                 } else if !is_view {
+                    let export_names = selected_names.clone();
+                    let import_target = name.clone();
+                    let drop_names = selected_names.clone();
+                    let empty_names = selected_names.clone();
+                    let truncate_names = selected_names.clone();
+                    let rename_name = name.clone();
+                    let table_delete_label = t!(if documents {
+                        "object.delete_collection"
+                    } else {
+                        "object.delete_table"
+                    })
+                    .to_string();
+                    let empty_label = t!(if documents {
+                        "object.empty_collection"
+                    } else {
+                        "object.empty_table"
+                    })
+                    .to_string();
+                    let truncate_label = t!(if documents {
+                        "object.truncate_collection"
+                    } else {
+                        "object.truncate_table"
+                    })
+                    .to_string();
+                    let rename_label = t!(if documents {
+                        "object.rename_collection"
+                    } else {
+                        "object.rename_table"
+                    })
+                    .to_string();
                     items = items
                         .child(PopupMenuItem::separator())
                         .child(self.context_item(
@@ -957,157 +1031,116 @@ impl AppView {
                             t!("object.export_wizard").to_string(),
                             cx.listener(move |this, _event, _window, cx| {
                                 this.context_menu = None;
-                                this.open_export_wizard(
-                                    ci,
-                                    di,
-                                    std::slice::from_ref(&export_name),
-                                    cx,
-                                );
+                                this.open_export_wizard(ci, di, &export_names, cx);
                             }),
                         ))
-                        .child(self.context_item(
-                            "table-import",
-                            t!("object.import_wizard").to_string(),
-                            cx.listener(move |this, _event, _window, cx| {
-                                this.context_menu = None;
-                                this.open_import_wizard(ci, di, Some(import_target.clone()), cx);
-                            }),
-                        ));
+                        .child(if multi_selected {
+                            self.context_item_disabled(
+                                "table-import",
+                                t!("object.import_wizard").to_string(),
+                            )
+                        } else {
+                            self.context_item(
+                                "table-import",
+                                t!("object.import_wizard").to_string(),
+                                cx.listener(move |this, _event, _window, cx| {
+                                    this.context_menu = None;
+                                    this.open_import_wizard(
+                                        ci,
+                                        di,
+                                        Some(import_target.clone()),
+                                        cx,
+                                    );
+                                }),
+                            )
+                        });
                     if !documents {
                         items = items.child(self.copy_table_submenu_item(
                             ci,
                             di,
-                            pane,
                             name.clone(),
+                            multi_selected,
+                            selected_names.clone(),
                             window,
                             cx,
                         ));
                     }
                     items = items
                         .child(PopupMenuItem::separator())
-                        .child(
-                            self.context_item_shortcut(
-                                "table-drop",
-                                t!(if documents {
-                                    "object.delete_collection"
-                                } else {
-                                    "object.delete_table"
-                                })
-                                .to_string(),
-                                delete_shortcut.clone(),
-                                cx.listener(move |this, _event, _window, cx| {
-                                    this.context_menu = None;
-                                    // Drop every selected table, not just the right-clicked one (when
-                                    // the clicked row is part of the multi-selection).
-                                    let selected = this.objects_selection.contains(&drop_name);
-                                    let mut names = if selected {
-                                        this.objects_selection.items()
-                                    } else {
-                                        Vec::new()
-                                    };
-                                    if names.is_empty() {
-                                        names.push(drop_name.clone());
+                        .child(self.context_item_shortcut(
+                            "table-drop",
+                            table_delete_label,
+                            delete_shortcut.clone(),
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.context_menu = None;
+                                this.delete_confirm = Some(DeleteConfirm::Tables {
+                                    connection_index: ci,
+                                    database_index: di,
+                                    names: drop_names.clone(),
+                                });
+                                cx.notify();
+                            }),
+                        ))
+                        .child(self.context_item(
+                            "table-empty",
+                            empty_label,
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.context_menu = None;
+                                let mut names = empty_names.clone();
+                                this.delete_confirm = Some(if names.len() == 1 {
+                                    DeleteConfirm::Table {
+                                        connection_index: ci,
+                                        database_index: di,
+                                        name: names.remove(0),
+                                        operation: TableOperation::Empty,
                                     }
-                                    this.delete_confirm = Some(DeleteConfirm::Tables {
+                                } else {
+                                    DeleteConfirm::TablesOperation {
                                         connection_index: ci,
                                         database_index: di,
                                         names,
-                                    });
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                        .child(
-                            self.context_item(
-                                "table-empty",
-                                t!(if documents {
-                                    "object.empty_collection"
-                                } else {
-                                    "object.empty_table"
-                                })
-                                .to_string(),
-                                cx.listener(move |this, _event, _window, cx| {
-                                    this.context_menu = None;
-                                    let selected = pane == RowPane::Objects
-                                        && this.objects_selection.contains(&empty_name);
-                                    let mut names = if selected {
-                                        this.objects_selection.items()
-                                    } else {
-                                        Vec::new()
-                                    };
-                                    if names.is_empty() {
-                                        names.push(empty_name.clone());
+                                        operation: TableOperation::Empty,
                                     }
-                                    this.delete_confirm = Some(if names.len() == 1 {
-                                        DeleteConfirm::Table {
-                                            connection_index: ci,
-                                            database_index: di,
-                                            name: names.remove(0),
-                                            operation: TableOperation::Empty,
-                                        }
-                                    } else {
-                                        DeleteConfirm::TablesOperation {
-                                            connection_index: ci,
-                                            database_index: di,
-                                            names,
-                                            operation: TableOperation::Empty,
-                                        }
-                                    });
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                        .child(
-                            self.context_item(
-                                "table-truncate",
-                                t!(if documents {
-                                    "object.truncate_collection"
-                                } else {
-                                    "object.truncate_table"
-                                })
-                                .to_string(),
-                                cx.listener(move |this, _event, _window, cx| {
-                                    this.context_menu = None;
-                                    let selected = pane == RowPane::Objects
-                                        && this.objects_selection.contains(&truncate_name);
-                                    let mut names = if selected {
-                                        this.objects_selection.items()
-                                    } else {
-                                        Vec::new()
-                                    };
-                                    if names.is_empty() {
-                                        names.push(truncate_name.clone());
+                                });
+                                cx.notify();
+                            }),
+                        ))
+                        .child(self.context_item(
+                            "table-truncate",
+                            truncate_label,
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.context_menu = None;
+                                let mut names = truncate_names.clone();
+                                this.delete_confirm = Some(if names.len() == 1 {
+                                    DeleteConfirm::Table {
+                                        connection_index: ci,
+                                        database_index: di,
+                                        name: names.remove(0),
+                                        operation: TableOperation::Truncate,
                                     }
-                                    this.delete_confirm = Some(if names.len() == 1 {
-                                        DeleteConfirm::Table {
-                                            connection_index: ci,
-                                            database_index: di,
-                                            name: names.remove(0),
-                                            operation: TableOperation::Truncate,
-                                        }
-                                    } else {
-                                        DeleteConfirm::TablesOperation {
-                                            connection_index: ci,
-                                            database_index: di,
-                                            names,
-                                            operation: TableOperation::Truncate,
-                                        }
-                                    });
-                                    cx.notify();
-                                }),
-                            ),
-                        )
+                                } else {
+                                    DeleteConfirm::TablesOperation {
+                                        connection_index: ci,
+                                        database_index: di,
+                                        names,
+                                        operation: TableOperation::Truncate,
+                                    }
+                                });
+                                cx.notify();
+                            }),
+                        ))
                         .child(PopupMenuItem::separator())
-                        .child(
+                        .child(if multi_selected {
+                            self.context_item_shortcut_disabled(
+                                "table-rename",
+                                rename_label,
+                                rename_shortcut.clone(),
+                            )
+                        } else {
                             self.context_item_shortcut(
                                 "table-rename",
-                                t!(if documents {
-                                    "object.rename_collection"
-                                } else {
-                                    "object.rename_table"
-                                })
-                                .to_string(),
-                                rename_shortcut,
+                                rename_label,
+                                rename_shortcut.clone(),
                                 cx.listener(move |this, _event, window, cx| {
                                     this.context_menu = None;
                                     this.begin_rename_table(
@@ -1122,26 +1155,23 @@ impl AppView {
                                     this.notify_rename_pane(pane, cx);
                                     cx.notify();
                                 }),
-                            ),
-                        );
+                            )
+                        });
                 }
-                // A SQL table/view dumps its own script: the database menu's 转储 SQL 文件 narrowed
-                // to the right-clicked object. A document store speaks no SQL and a Redis key has
-                // neither a DDL nor a data script, so neither offers it.
+                // A SQL table/view dumps its script: the database menu's 转储 SQL 文件 narrowed to
+                // the right-clicked object (or every selected table/view). A document store speaks
+                // no SQL and a Redis key has neither a DDL nor a data script, so neither offers it.
                 if !key_value && !documents {
+                    let dump_names = selected_names.clone();
                     items = items
-                        .child(self.script_as_submenu_item(
-                            ci,
-                            di,
-                            name.clone(),
-                            is_view,
-                            window,
-                            cx,
-                        ))
+                        .child(
+                            self.script_as_submenu_item(ci, di, name.clone(), is_view, window, cx)
+                                .disabled(multi_selected),
+                        )
                         .child(self.dump_sql_submenu_item(
                             ci,
                             di,
-                            Some(name.clone()),
+                            Some(dump_names),
                             None,
                             is_view,
                             window,
@@ -1167,14 +1197,22 @@ impl AppView {
                 // Redis key has no catalog entry to describe (no status and no DDL), so it is not
                 // offered there.
                 if !key_value {
-                    items = items.child(self.context_item(
-                        "table-info",
-                        t!("object.object_info").to_string(),
-                        cx.listener(move |this, _event, _window, cx| {
-                            this.context_menu = None;
-                            this.open_table_info(ci, di, info_name.clone(), cx);
-                        }),
-                    ));
+                    let info_name = name.clone();
+                    items = items.child(if multi_selected {
+                        self.context_item_disabled(
+                            "table-info",
+                            t!("object.object_info").to_string(),
+                        )
+                    } else {
+                        self.context_item(
+                            "table-info",
+                            t!("object.object_info").to_string(),
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.context_menu = None;
+                                this.open_table_info(ci, di, info_name.clone(), cx);
+                            }),
+                        )
+                    });
                 }
             }
             ContextTarget::TableCategory {
@@ -2358,13 +2396,17 @@ impl AppView {
     }
 
     /// The table context menu's 复制 submenu: duplicate the table with its structure and data,
-    /// copy its structure only, or copy its name. A duplicate gets the next free `-copy[N]` name.
+    /// copy its structure only, or copy its name. A duplicate asks for the destination name in a
+    /// dialog; the duplicate options are disabled when several tables are selected because only
+    /// one table can be duplicated at a time.
+    #[allow(clippy::too_many_arguments)]
     fn copy_table_submenu_item(
         &self,
         connection_index: usize,
         database_index: usize,
-        pane: RowPane,
         name: String,
+        multi_selected: bool,
+        selected_names: Vec<String>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> PopupMenuItem {
@@ -2375,33 +2417,26 @@ impl AppView {
         let mut items = Vec::new();
         for (label, include_data) in choices {
             let target = name.clone();
-            items.push(PopupMenuItem::new(label).on_click(cx.listener(
-                move |this, _event, _window, cx| {
-                    this.context_menu = None;
-                    this.copy_table(
-                        connection_index,
-                        database_index,
-                        target.clone(),
-                        include_data,
-                        cx,
-                    );
-                },
-            )));
+            items.push(
+                PopupMenuItem::new(label)
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.context_menu = None;
+                        this.begin_copy_table(
+                            connection_index,
+                            database_index,
+                            target.clone(),
+                            include_data,
+                            cx,
+                        );
+                    }))
+                    .disabled(multi_selected),
+            );
         }
-        let copy_name = name.clone();
         items.push(
             PopupMenuItem::new(t!("object.copy_table_name").to_string()).on_click(cx.listener(
                 move |this, _event, _window, cx| {
                     this.context_menu = None;
-                    let names = if pane == RowPane::Objects
-                        && this.objects_selection.contains(&copy_name)
-                        && this.objects_selection.items().len() > 1
-                    {
-                        this.objects_selection.items()
-                    } else {
-                        vec![copy_name.clone()]
-                    };
-                    cx.write_to_clipboard(ClipboardItem::new_string(names.join("\n")));
+                    cx.write_to_clipboard(ClipboardItem::new_string(selected_names.join("\n")));
                     cx.notify();
                 },
             )),
@@ -2467,19 +2502,19 @@ impl AppView {
     }
 
     /// The 转储 SQL 文件 submenu: the dump modes, each starting a `.sql` dump of the database,
-    /// the schema, or the table/view the menu was opened on.
+    /// the schema, or the table(s)/view(s) the menu was opened on.
     #[allow(clippy::too_many_arguments)]
     fn dump_sql_submenu_item(
         &self,
         connection_index: usize,
         database_index: usize,
-        table: Option<String>,
+        tables: Option<Vec<String>>,
         schema: Option<String>,
         is_view: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> PopupMenuItem {
-        let labels = if table.is_none() || !is_view {
+        let labels = if tables.is_none() || !is_view {
             vec![
                 t!("database.dump_structure_and_data").to_string(),
                 t!("database.dump_structure").to_string(),
@@ -2489,7 +2524,7 @@ impl AppView {
             // A view has no rows of its own, so only its script can be dumped.
             vec![t!("database.dump_structure").to_string()]
         };
-        let modes = if table.is_none() || !is_view {
+        let modes = if tables.is_none() || !is_view {
             vec![
                 DumpMode::StructureAndData,
                 DumpMode::Structure,
@@ -2500,14 +2535,14 @@ impl AppView {
         };
         let mut items = Vec::new();
         for (label, mode) in labels.into_iter().zip(modes) {
-            let target = table.clone();
+            let target = tables.clone();
             let target_schema = schema.clone();
             items.push(PopupMenuItem::new(label).on_click(cx.listener(
                 move |this, _event, _window, cx| match &target {
-                    Some(name) => this.request_dump_table(
+                    Some(names) => this.request_dump_tables(
                         connection_index,
                         database_index,
-                        name.clone(),
+                        names.clone(),
                         is_view,
                         mode,
                         cx,

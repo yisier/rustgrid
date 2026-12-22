@@ -52,12 +52,13 @@ impl AppView {
         );
     }
 
-    /// The table/view context menu's 转储 SQL 文件 entry: open the dialog with that object.
-    pub(super) fn request_dump_table(
+    /// The table/view context menu's 转储 SQL 文件 entry: open the dialog scoped to the selected
+    /// objects.
+    pub(super) fn request_dump_tables(
         &mut self,
         connection_index: usize,
         database_index: usize,
-        name: String,
+        names: Vec<String>,
         is_view: bool,
         mode: DumpMode,
         cx: &mut Context<'_, Self>,
@@ -67,25 +68,29 @@ impl AppView {
         } else {
             BackupObjectKind::Table
         };
+        let objects = names
+            .into_iter()
+            .map(|name| (kind, name))
+            .collect::<Vec<_>>();
         self.open_dump_dialog(
             connection_index,
             database_index,
             None,
-            Some((kind, name)),
+            Some(objects),
             mode,
             cx,
         );
     }
 
     /// Open the dump window on its 对象选择 page, mirroring the backup's Extract SQL dialog: the
-    /// objects are listed from the live server (or the one table/view the menu named), the user
+    /// objects are listed from the live server (or the tables/views the menu named), the user
     /// ticks what to write, and the output file is chosen when the dump starts.
     fn open_dump_dialog(
         &mut self,
         connection_index: usize,
         database_index: usize,
         schema: Option<String>,
-        object: Option<(BackupObjectKind, String)>,
+        preset_objects: Option<Vec<(BackupObjectKind, String)>>,
         mode: DumpMode,
         cx: &mut Context<'_, Self>,
     ) {
@@ -108,7 +113,7 @@ impl AppView {
             connection_index,
             database_index,
             schema: schema.clone(),
-            object: object.clone(),
+            preset_objects: preset_objects.clone(),
             mode,
             objects: Vec::new(),
             object_search: String::new(),
@@ -140,8 +145,8 @@ impl AppView {
 
         let runtime = self.runtime.clone();
         cx.spawn(async move |this, cx| {
-            let objects = match object {
-                Some(target) => Ok(vec![target]),
+            let objects = match preset_objects {
+                Some(targets) => Ok(targets),
                 None => {
                     let schema = schema.clone();
                     match runtime
@@ -220,10 +225,10 @@ impl AppView {
         else {
             return;
         };
-        let default_name = match (&dialog.object, &dialog.schema) {
-            (Some((_, name)), _) => format!("{name}.sql"),
+        let default_name = match (&dialog.preset_objects, &dialog.schema) {
+            (Some(objects), _) if objects.len() == 1 => format!("{}.sql", objects[0].1),
             (None, Some(schema)) => format!("{schema}.sql"),
-            (None, None) => format!("{database}.sql"),
+            _ => format!("{database}.sql"),
         };
         let title = t!("sqlfile.dump_title").to_string();
         let default_dir = super::export::default_export_dir();
@@ -279,7 +284,7 @@ impl AppView {
         let connection_index = dialog.connection_index;
         let database_index = dialog.database_index;
         let schema = dialog.schema.clone();
-        let object = dialog.object.clone();
+        let preset_objects = dialog.preset_objects.clone();
         let mode = dialog.mode;
         let Some(path) = dialog.output_path.clone() else {
             return;
@@ -341,8 +346,10 @@ impl AppView {
         if let Some(schema) = &schema {
             header.push_str(&format!("-- Schema: {schema}\n"));
         }
-        if let Some((_, name)) = &object {
-            header.push_str(&format!("-- Object: {name}\n"));
+        if let Some(objects) = &preset_objects {
+            for (_, name) in objects {
+                header.push_str(&format!("-- Object: {name}\n"));
+            }
         }
         header.push_str(&format!("-- Date: {}\n\n", now_timestamp()));
         // The script can load table data in any order and replace existing objects, so

@@ -661,10 +661,10 @@ impl MysqlConnection {
                 name,
                 TableStatus {
                     engine,
-                    // `information_schema.tables.table_rows` is an InnoDB estimate and MySQL 8
-                    // caches it for `information_schema_stats_expiry` seconds. It is routinely 0
-                    // for a table with thousands of rows (and a refresh returns the same cached
-                    // value), so the exact count is filled in by the caller.
+                    // `information_schema.tables.table_rows` is a catalog estimate. It is never
+                    // turned into a real `COUNT(*)`: an all-tables count is one long statement
+                    // that holds shared metadata locks and makes concurrent DDL (rename/drop)
+                    // wait for the scan to finish.
                     rows: optional_u64(row, 2),
                     auto_increment: optional_u64(row, 3),
                     updated,
@@ -1696,68 +1696,31 @@ impl Connection for MysqlConnection {
 
     async fn table_statuses(&self, database: &str) -> Result<Vec<(String, TableStatus)>> {
         let mut connection = self.database_connection(database).await?;
-        let mut statuses = if self.text_protocol() || self.catalog_via_show() {
-            self.table_statuses_via_show(&mut connection, database)
-                .await?
-        } else {
-            match self
-                .table_statuses_from_catalog(&mut connection, database)
-                .await
-            {
-                Ok(statuses) => statuses,
-                Err(error) if self.note_information_schema_error(&error) => {
-                    self.table_statuses_via_show(&mut connection, database)
-                        .await?
-                }
-                Err(error) if is_prepare_fallback_error(&error) => {
-                    self.mark_text_protocol_for(&error);
-                    connection
-                        .select_database(database)
-                        .await
-                        .map_err(map_query_error)?;
-                    self.table_statuses_via_show(&mut connection, database)
-                        .await?
-                }
-                Err(error) => return Err(map_query_error(error)),
-            }
-        };
-
-        // One `COUNT(*)` per table, batched into a single UNION ALL statement. The object list
-        // shows the real row count instead of the optimizer's estimate; a database with many
-        // tables pays one round trip and one scan per table.
-        if !statuses.is_empty() {
-            let mut sql = String::new();
-            for (index, (name, _)) in statuses.iter().enumerate() {
-                if index > 0 {
-                    sql.push_str(" UNION ALL ");
-                }
-                sql.push_str(&format!(
-                    "SELECT {} AS table_name, COUNT(*) AS exact_rows FROM {}.{}",
-                    quote_literal(name),
-                    quote_identifier(database),
-                    quote_identifier(name)
-                ));
-            }
-            // Best-effort: if a table disappears between the catalog read and the count (or the
-            // user's database forbids reading one), keep the catalog estimate instead of failing
-            // the whole object list. The statement has no parameters, so the text protocol (which
-            // a MySQL-protocol proxy also understands) is enough.
-            let count_rows = self
-                .text_rows(&mut connection, database, sql)
-                .await
-                .unwrap_or_default();
-            for row in &count_rows {
-                let name: String = row.try_get(0).map_err(map_query_error)?;
-                let count = optional_u64(row, 1).unwrap_or(0);
-                if let Some((_, status)) = statuses
-                    .iter_mut()
-                    .find(|(candidate, _)| candidate == &name)
-                {
-                    status.rows = Some(count);
-                }
-            }
+        if self.text_protocol() || self.catalog_via_show() {
+            return self
+                .table_statuses_via_show(&mut connection, database)
+                .await;
         }
-        Ok(statuses)
+        match self
+            .table_statuses_from_catalog(&mut connection, database)
+            .await
+        {
+            Ok(statuses) => Ok(statuses),
+            Err(error) if self.note_information_schema_error(&error) => {
+                self.table_statuses_via_show(&mut connection, database)
+                    .await
+            }
+            Err(error) if is_prepare_fallback_error(&error) => {
+                self.mark_text_protocol_for(&error);
+                connection
+                    .select_database(database)
+                    .await
+                    .map_err(map_query_error)?;
+                self.table_statuses_via_show(&mut connection, database)
+                    .await
+            }
+            Err(error) => Err(map_query_error(error)),
+        }
     }
 
     async fn object_ddl(

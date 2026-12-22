@@ -1,6 +1,6 @@
 use rustgrid_core::DatabaseInfo;
 
-use super::objects::ObjectLeafKind;
+use super::objects::{ObjectLeafKind, object_display};
 use super::*;
 
 /// Where the active tab sits in the connection tree, resolved by
@@ -2024,9 +2024,8 @@ impl AppView {
             });
 
             // The table list is published first: the default 平铺网格 does not show any of the
-            // overview columns, and the per-table `COUNT(*)` pass behind `table_statuses` can take
-            // seconds on a large database. Waiting for both made the list appear only after the
-            // counts had finished.
+            // overview columns, and the overview query behind `table_statuses` can take a moment
+            // on a large database. Waiting for both made the list appear only after it finished.
             let list_connection = connection.clone();
             let list_database = database_name.clone();
             let list_pattern = pattern.clone();
@@ -2928,6 +2927,11 @@ impl AppView {
             return;
         };
 
+        self.begin_busy(
+            t!("object.renaming_table", name = object_display(&new_name)).to_string(),
+            cx,
+        );
+
         let runtime = self.runtime.clone();
         let close_connection = connection.clone();
         let close_database = database.clone();
@@ -2946,6 +2950,7 @@ impl AppView {
             };
 
             let _ = this.update(cx, |view, cx| {
+                view.end_busy(cx);
                 match result {
                     Ok(()) => {
                         // The old table no longer exists under its former name.
@@ -2979,12 +2984,13 @@ impl AppView {
         });
     }
 
-    /// Duplicate the copied table (structure and data) in the database it came from.
+    /// Duplicate the copied table (structure and data) in the database it came from, asking for
+    /// the new table name first.
     pub(super) fn paste_table_clipboard(&mut self, cx: &mut Context<'_, Self>) {
         let Some(clipboard) = self.table_clipboard.clone() else {
             return;
         };
-        self.copy_table(
+        self.begin_copy_table(
             clipboard.connection_index,
             clipboard.database_index,
             clipboard.name,
@@ -2993,13 +2999,54 @@ impl AppView {
         );
     }
 
-    /// Copy a table's structure (and rows when `include_data` is true) into the next free
-    /// `<name>-copy[N]` table, replacing the list afterwards.
+    /// Ask for the new table name before copying `name` (structure and, when `include_data`, its
+    /// rows). The field is pre-filled with the next free `<name>-copy[N]` name.
+    pub(super) fn begin_copy_table(
+        &mut self,
+        connection_index: usize,
+        database_index: usize,
+        name: String,
+        include_data: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.copy_table_dialog.is_some()
+            || self.connection_arc(connection_index).is_none()
+            || self
+                .database_name(connection_index, database_index)
+                .is_none()
+        {
+            return;
+        }
+        if self.driver_supports(connection_index, DriverCapability::KeyValue)
+            || self.driver_supports(connection_index, DriverCapability::Documents)
+        {
+            return;
+        }
+        let existing = self.loaded_table_names(connection_index, database_index);
+        let suggested = object_display(&copy_table_name(&name, &existing));
+        let weak = cx.weak_entity();
+        let input = make_copy_table_input(self.theme, suggested.clone(), &weak, cx);
+        self.copy_table_input = Some(input);
+        self.copy_table_dialog = Some(CopyTableDialog {
+            connection_index,
+            database_index,
+            source: name,
+            include_data,
+            name: suggested,
+            error: None,
+        });
+        cx.notify();
+    }
+
+    /// Copy a table's structure (and rows when `include_data` is true) into `new_name`, replacing
+    /// the list afterwards.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn copy_table(
         &mut self,
         connection_index: usize,
         database_index: usize,
         name: String,
+        new_name: String,
         include_data: bool,
         cx: &mut Context<'_, Self>,
     ) {
@@ -3014,10 +3061,9 @@ impl AppView {
         let Some(database) = self.database_name(connection_index, database_index) else {
             return;
         };
-        let existing = self.loaded_table_names(connection_index, database_index);
-        let new_name = copy_table_name(&name, &existing);
+        let display_name = object_display(&new_name);
         self.begin_busy(
-            t!("object.copying_table", name = new_name.clone()).to_string(),
+            t!("object.copying_table", name = display_name).to_string(),
             cx,
         );
 
