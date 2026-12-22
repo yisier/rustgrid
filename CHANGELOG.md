@@ -10,6 +10,34 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [0.1.27] - 2026-12-22
+
+### Added
+
+- SQL editor: typing a space after a clause keyword opens the field list, and completion
+  suggests multi-word clauses (`ORDER BY`, `LEFT JOIN`, ...) and engine-specific keywords
+  ([#120](https://github.com/yisier/rustgrid/issues/120)).
+- Table Designer: drag header edges to resize columns in field lists and sub-tab grids
+  ([#117](https://github.com/yisier/rustgrid/issues/117)).
+- Grid and objects: field filter rows add Jump to column, column headers add Copy Column Name,
+  and object context menus and Ctrl+C copy selected names
+  ([#112](https://github.com/yisier/rustgrid/issues/112)).
+- Object Info: refresh and close buttons, a textual DDL tab, and Object Info in connection and
+  database context menus.
+- ODBC: IBM Db2 and DuckDB support, including connection settings, paging, schema-qualified
+  names and primary keys.
+
+### Fixed
+
+- Object Info: details and DDL refresh after queries, schema changes and table refreshes
+  ([#115](https://github.com/yisier/rustgrid/issues/115)).
+- Tables: rename shows progress, copying asks for the new name (confirming multi-table
+  pastes), and multi-selection opens, copies, exports, dumps and deletes every selected table;
+  MySQL table lists use catalog row estimates instead of counting every table, so rename and
+  drop no longer stall ([#116](https://github.com/yisier/rustgrid/issues/116)).
+- Options: font dropdowns list installed fonts and mark saved fonts that are not installed
+  ([#118](https://github.com/yisier/rustgrid/issues/118)).
+
 ## [0.1.26] - 2026-12-19
 
 ### Added

@@ -6,6 +6,29 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.27] - 2026-12-22
+
+### 新增
+
+- SQL 编辑器：在子句关键字后输入空格会弹出字段列表，补全支持多词子句（`ORDER BY`、`LEFT JOIN`
+  等）和各引擎关键字（[#120](https://github.com/yisier/rustgrid/issues/120)）。
+- 表设计器：拖动表头边缘可调整字段列表和各子页签表格的列宽
+  （[#117](https://github.com/yisier/rustgrid/issues/117)）。
+- 表格与对象：字段筛选增加「跳转到列」，列头增加「复制列名」，对象右键菜单和 Ctrl+C
+  可复制所选名称（[#112](https://github.com/yisier/rustgrid/issues/112)）。
+- 对象信息：新增刷新和关闭按钮，DDL 页签改为文字标签，连接和数据库右键菜单新增「对象信息」。
+- ODBC：支持 IBM Db2 和 DuckDB，包括连接参数、分页、带模式的表名和主键。
+
+### 修复
+
+- 对象信息：执行查询、修改结构及刷新表后自动更新详情和 DDL
+  （[#115](https://github.com/yisier/rustgrid/issues/115)）。
+- 表：重命名显示进度，复制时提示新表名（多选粘贴先确认），多选可批量打开、复制、导出、转储和删除；
+  MySQL 表列表改用目录行数估算，不再因逐表统计导致重命名和删除卡住
+  （[#116](https://github.com/yisier/rustgrid/issues/116)）。
+- 选项：字体下拉框列出已安装字体，已保存但未安装的字体会标注（未安装）
+  （[#118](https://github.com/yisier/rustgrid/issues/118)）。
+
 ## [0.1.26] - 2026-12-19
 
 ### 新增
