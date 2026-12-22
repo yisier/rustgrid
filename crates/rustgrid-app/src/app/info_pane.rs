@@ -1739,6 +1739,45 @@ impl AppView {
         cx.notify();
     }
 
+    /// Open the right-hand info pane describing a connection. Also puts the tree cursor on the
+    /// connection row and drops any table/routine selection that would otherwise take precedence.
+    pub(super) fn open_connection_info(
+        &mut self,
+        connection_index: usize,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.clear_info_selection();
+        let id = format!("conn-{connection_index}");
+        self.tree_selection.select_one(id.clone());
+        self.tree_pane.update(cx, |tree, cx| {
+            tree.selected = Some(id);
+            tree.selected_table = None;
+            cx.notify();
+        });
+        self.set_info_open(true, cx);
+        cx.notify();
+    }
+
+    /// Open the right-hand info pane describing a database. Mirrors [`Self::open_connection_info`]
+    /// for a database row of the connection tree.
+    pub(super) fn open_database_info(
+        &mut self,
+        connection_index: usize,
+        database_index: usize,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.clear_info_selection();
+        let id = format!("db-{connection_index}-{database_index}");
+        self.tree_selection.clear();
+        self.tree_pane.update(cx, |tree, cx| {
+            tree.selected = Some(id);
+            tree.selected_table = None;
+            cx.notify();
+        });
+        self.set_info_open(true, cx);
+        cx.notify();
+    }
+
     /// Record the stored routine the info pane should describe. Called by the object list and the
     /// connection tree.
     pub(super) fn set_info_routine(
@@ -2391,54 +2430,62 @@ impl AppView {
             })
     }
 
-    /// The table info pane's two view buttons (详细信息 / DDL), Navicat's icon pair above the
-    /// object title. The active one is filled.
+    /// The table info pane's two view buttons (详细信息 icon / DDL text) above the object title.
+    /// The active one is filled.
     fn table_info_view_bar(&self, app: &WeakEntity<AppView>, theme: Theme, documents: bool) -> Div {
         let details = !self.info_table_ddl_view;
         let ddl = self.info_table_ddl_view;
         let weak_details = app.clone();
         let weak_ddl = app.clone();
-        let button = |id: &'static str, icon: &'static str, active: bool| {
+        let button = |id: &'static str, active: bool| {
             div()
                 .id(id)
                 .flex()
                 .items_center()
                 .justify_center()
-                .w(px(28.0))
                 .h(px(22.0))
                 .rounded_sm()
                 .cursor_pointer()
                 .when(active, |style| style.bg(rgb(theme.button_bg)))
                 .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
-                .child(
-                    svg()
-                        .path(icon)
-                        .w(px(15.0))
-                        .h(px(15.0))
-                        .text_color(rgb(if active { theme.text } else { theme.text_muted })),
-                )
         };
         let mut tabs = div().flex().flex_row().items_center().gap_1().child(
-            button("info-view-details", "icons/database.svg", details).on_click(
-                move |_event, _window, cx| {
+            button("info-view-details", details)
+                .w(px(28.0))
+                .child(
+                    svg()
+                        .path("icons/database.svg")
+                        .w(px(15.0))
+                        .h(px(15.0))
+                        .text_color(rgb(if details {
+                            theme.text
+                        } else {
+                            theme.text_muted
+                        })),
+                )
+                .on_click(move |_event, _window, cx| {
                     let _ = weak_details.update(cx, |app, cx| {
                         app.info_table_ddl_view = false;
                         app.info_table_ddl_copied = false;
                         cx.notify();
                     });
-                },
-            ),
+                }),
         );
         if !documents {
-            tabs = tabs.child(button("info-view-ddl", "icons/queries.svg", ddl).on_click(
-                move |_event, _window, cx| {
-                    let _ = weak_ddl.update(cx, |app, cx| {
-                        app.info_table_ddl_view = true;
-                        app.info_table_ddl_copied = false;
-                        cx.notify();
-                    });
-                },
-            ));
+            tabs = tabs.child(
+                button("info-view-ddl", ddl)
+                    .px_1p5()
+                    .text_size(px(11.0))
+                    .text_color(rgb(if ddl { theme.text } else { theme.text_muted }))
+                    .child("DDL")
+                    .on_click(move |_event, _window, cx| {
+                        let _ = weak_ddl.update(cx, |app, cx| {
+                            app.info_table_ddl_view = true;
+                            app.info_table_ddl_copied = false;
+                            cx.notify();
+                        });
+                    }),
+            );
         }
         // A copy button for the script, only while the DDL view is showing. It confirms the copy
         // by turning into a green check + 已复制 for a moment, then goes back to 复制.
