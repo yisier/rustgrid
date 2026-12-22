@@ -2328,6 +2328,24 @@ impl AppView {
         self.reload_sequences(connection, database, cx);
     }
 
+    /// Open every selected object as a tab. An object that is already open is activated in place,
+    /// so opening a multi-selection never duplicates tabs.
+    pub(super) fn open_selected_objects(
+        &mut self,
+        connection_index: usize,
+        database_index: usize,
+        names: Vec<String>,
+        is_view: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(database) = self.database_name(connection_index, database_index) else {
+            return;
+        };
+        for name in names {
+            self.select_table(connection_index, database.clone(), name, is_view, cx);
+        }
+    }
+
     pub(super) fn select_table(
         &mut self,
         connection_index: usize,
@@ -3095,6 +3113,75 @@ impl AppView {
         .detach();
     }
 
+    /// Copy several tables at once (structure and, when `include_data`, rows). Each copy gets the
+    /// next free `<name>-copy[N]` name; one failure does not stop the remaining tables.
+    pub(super) fn copy_tables(
+        &mut self,
+        connection_index: usize,
+        database_index: usize,
+        names: Vec<String>,
+        include_data: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.driver_supports(connection_index, DriverCapability::KeyValue)
+            || self.driver_supports(connection_index, DriverCapability::Documents)
+        {
+            return;
+        }
+        let Some(connection) = self.connection_arc(connection_index) else {
+            return;
+        };
+        let Some(database) = self.database_name(connection_index, database_index) else {
+            return;
+        };
+        let existing = self.loaded_table_names(connection_index, database_index);
+        let plan = plan_table_copies(&names, &existing);
+        if plan.is_empty() {
+            return;
+        }
+        self.begin_busy(
+            t!("object.copying_tables", count = plan.len()).to_string(),
+            cx,
+        );
+
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let result = match runtime
+                .spawn(async move {
+                    let mut failures = Vec::new();
+                    for (name, new_name) in plan {
+                        if let Err(error) = connection
+                            .copy_table(&database, &name, &new_name, include_data)
+                            .await
+                        {
+                            failures.push(format!("{}: {error}", object_display(&new_name)));
+                        }
+                    }
+                    Ok::<Vec<String>, Error>(failures)
+                })
+                .await
+            {
+                Ok(inner) => inner,
+                Err(error) => Err(Error::other(error)),
+            };
+
+            let _ = this.update(cx, |view, cx| {
+                view.end_busy(cx);
+                match result {
+                    Ok(failures) => {
+                        if !failures.is_empty() {
+                            view.error_dialog = Some(failures.join("\n"));
+                        }
+                        view.reload_tables(connection_index, database_index, cx);
+                    }
+                    Err(error) => view.error_dialog = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// The object names currently loaded for one database, used to choose a free copy name.
     fn loaded_table_names(&self, connection_index: usize, database_index: usize) -> Vec<String> {
         self.connections
@@ -3237,6 +3324,20 @@ fn copy_table_name(source: &str, existing: &[String]) -> String {
     }
 }
 
+/// Pair each table of a multi-table copy with the next free `<name>-copy[N]` destination name,
+/// treating names planned earlier in the batch as taken so the copies never collide with each
+/// other.
+fn plan_table_copies(names: &[String], existing: &[String]) -> Vec<(String, String)> {
+    let mut taken = existing.to_vec();
+    let mut plan = Vec::with_capacity(names.len());
+    for name in names {
+        let new_name = copy_table_name(name, &taken);
+        taken.push(new_name.clone());
+        plan.push((name.clone(), new_name));
+    }
+    plan
+}
+
 /// Apply a connection's `visible_databases` filter to the server's `list_databases()` result.
 ///
 /// An empty `visible` list means every server database is shown. When `visible` is non-empty,
@@ -3315,6 +3416,31 @@ mod tests {
                 &["dbo.users".to_string(), "dbo.users-copy".to_string()]
             ),
             "dbo.users-copy1"
+        );
+    }
+
+    #[test]
+    fn multi_table_copies_get_distinct_automatic_names() {
+        let existing = vec![
+            "users".to_string(),
+            "orders".to_string(),
+            "users-copy".to_string(),
+        ];
+        let names = vec!["users".to_string(), "orders".to_string()];
+        assert_eq!(
+            plan_table_copies(&names, &existing),
+            vec![
+                ("users".to_string(), "users-copy1".to_string()),
+                ("orders".to_string(), "orders-copy".to_string()),
+            ]
+        );
+        let duplicate_sources = vec!["users".to_string(), "users".to_string()];
+        assert_eq!(
+            plan_table_copies(&duplicate_sources, &existing),
+            vec![
+                ("users".to_string(), "users-copy1".to_string()),
+                ("users".to_string(), "users-copy2".to_string()),
+            ]
         );
     }
 

@@ -781,6 +781,7 @@ impl AppView {
                 };
                 let multi_selected = selected_names.len() > 1;
                 let open_name = name.clone();
+                let open_names = selected_names.clone();
                 let open_shortcut = self.command_shortcut_label(
                     if pane == RowPane::Objects {
                         "objects.open"
@@ -815,22 +816,20 @@ impl AppView {
                     "object.open_table"
                 })
                 .to_string();
-                items = items.child(if multi_selected {
-                    self.context_item_shortcut_disabled("table-open", open_label, open_shortcut)
-                } else {
-                    self.context_item_shortcut(
-                        "table-open",
-                        open_label,
-                        open_shortcut,
-                        cx.listener(move |this, _event, _window, cx| {
-                            this.context_menu = None;
-                            let Some(database) = this.database_name(ci, di) else {
-                                return;
-                            };
-                            this.select_table(ci, database, open_name.clone(), is_view, cx);
-                        }),
-                    )
-                });
+                items = items.child(self.context_item_shortcut(
+                    "table-open",
+                    open_label,
+                    open_shortcut,
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.context_menu = None;
+                        let names = if multi_selected {
+                            open_names.clone()
+                        } else {
+                            vec![open_name.clone()]
+                        };
+                        this.open_selected_objects(ci, di, names, is_view, cx);
+                    }),
+                ));
 
                 // A view is designed with the view designer, exported from its data and dropped
                 // with `DROP VIEW`; it has no rows of its own, so the table-only operations
@@ -1163,20 +1162,23 @@ impl AppView {
                 // no SQL and a Redis key has neither a DDL nor a data script, so neither offers it.
                 if !key_value && !documents {
                     let dump_names = selected_names.clone();
-                    items = items
-                        .child(
-                            self.script_as_submenu_item(ci, di, name.clone(), is_view, window, cx)
-                                .disabled(multi_selected),
+                    let script_item = if multi_selected {
+                        self.context_item_disabled(
+                            "table-script-as",
+                            t!("object.script_as").to_string(),
                         )
-                        .child(self.dump_sql_submenu_item(
-                            ci,
-                            di,
-                            Some(dump_names),
-                            None,
-                            is_view,
-                            window,
-                            cx,
-                        ));
+                    } else {
+                        self.script_as_submenu_item(ci, di, name.clone(), is_view, window, cx)
+                    };
+                    items = items.child(script_item).child(self.dump_sql_submenu_item(
+                        ci,
+                        di,
+                        Some(dump_names),
+                        None,
+                        is_view,
+                        window,
+                        cx,
+                    ));
                 }
                 items = items
                     .child(PopupMenuItem::separator())
@@ -2396,9 +2398,9 @@ impl AppView {
     }
 
     /// The table context menu's 复制 submenu: duplicate the table with its structure and data,
-    /// copy its structure only, or copy its name. A duplicate asks for the destination name in a
-    /// dialog; the duplicate options are disabled when several tables are selected because only
-    /// one table can be duplicated at a time.
+    /// copy its structure only, or copy its name. A single table's duplicate asks for the new name
+    /// in a dialog; a multi-selection copies every selected table under its next free
+    /// `<name>-copy[N]` name, like the pre-dialog Ctrl+V behaviour.
     #[allow(clippy::too_many_arguments)]
     fn copy_table_submenu_item(
         &self,
@@ -2417,10 +2419,19 @@ impl AppView {
         let mut items = Vec::new();
         for (label, include_data) in choices {
             let target = name.clone();
-            items.push(
-                PopupMenuItem::new(label)
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                        this.context_menu = None;
+            let copy_names = selected_names.clone();
+            items.push(PopupMenuItem::new(label).on_click(cx.listener(
+                move |this, _event, _window, cx| {
+                    this.context_menu = None;
+                    if multi_selected {
+                        this.copy_tables(
+                            connection_index,
+                            database_index,
+                            copy_names.clone(),
+                            include_data,
+                            cx,
+                        );
+                    } else {
                         this.begin_copy_table(
                             connection_index,
                             database_index,
@@ -2428,16 +2439,21 @@ impl AppView {
                             include_data,
                             cx,
                         );
-                    }))
-                    .disabled(multi_selected),
-            );
+                    }
+                },
+            )));
         }
         items.push(
             PopupMenuItem::new(t!("object.copy_table_name").to_string()).on_click(cx.listener(
                 move |this, _event, _window, cx| {
                     this.context_menu = None;
+                    let count = selected_names.len();
                     cx.write_to_clipboard(ClipboardItem::new_string(selected_names.join("\n")));
-                    cx.notify();
+                    this.toast(
+                        ToastKind::Success,
+                        t!("object.copy_name_copied", count = count).to_string(),
+                        cx,
+                    );
                 },
             )),
         );

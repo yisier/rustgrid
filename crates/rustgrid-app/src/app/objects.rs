@@ -23,6 +23,22 @@ fn object_scope(pane: &Entity<ObjectPane>, cx: &App) -> (usize, usize, bool) {
     )
 }
 
+/// The objects a toolbar 打开 click should open: the whole multi-selection when there is one,
+/// otherwise the pane's single cursor.
+fn object_list_open_names(
+    pane: &Entity<ObjectPane>,
+    app: &AppView,
+    cx: &App,
+) -> (usize, usize, Vec<String>, bool) {
+    let (connection_index, database_index, is_view) = object_scope(pane, cx);
+    let names = if app.objects_selection.is_empty() {
+        pane.read(cx).selected.clone().into_iter().collect()
+    } else {
+        app.objects_selection.items()
+    };
+    (connection_index, database_index, names, is_view)
+}
+
 /// The Functions pane's selection plus its database coordinates and routine kind.
 fn routine_selection(
     pane: &Entity<ObjectPane>,
@@ -540,7 +556,7 @@ impl AppView {
         cx: &mut Context<'_, Self>,
     ) -> Div {
         let theme = self.theme;
-        let (category, open_enabled, connection_index, database_index) = {
+        let (category, single_selected, connection_index, database_index) = {
             let pane = pane.read(cx);
             (
                 pane.category,
@@ -581,20 +597,15 @@ impl AppView {
         } else {
             t!("object.delete_table").to_string()
         };
-        // A document store creates/designs collections instead of opening the SQL table designer.
+        let has_selection = single_selected || !self.objects_selection.is_empty();
+        // Opening, deleting and exporting work off the multi-selection; designing a table only
+        // makes sense for the single selected object.
+        let open_enabled = category == Category::Tables && has_selection;
         let design_enabled =
-            category == Category::Tables && open_enabled && (designer_enabled || documents);
+            category == Category::Tables && single_selected && (designer_enabled || documents);
         let new_enabled = category == Category::Tables && (designer_enabled || documents);
-        // Deleting works off the multi-selection: enabled when at least one row is selected, even
-        // if more than one (`pane.selected` is the single-selection mirror and is `None` for a
-        // multi-row selection).
-        let delete_enabled =
-            category == Category::Tables && (open_enabled || !self.objects_selection.is_empty());
-        // Export works off the multi-selection: enabled when at least one row is selected, even if
-        // more than one (`pane.selected` is the single-selection mirror and is `None` for a
-        // multi-row selection).
-        let export_enabled =
-            category == Category::Tables && (open_enabled || !self.objects_selection.is_empty());
+        let delete_enabled = category == Category::Tables && has_selection;
+        let export_enabled = category == Category::Tables && has_selection;
         let import_enabled = category == Category::Tables
             && self
                 .database_name(connection_index, database_index)
@@ -630,17 +641,18 @@ impl AppView {
                         &ObjectOpen,
                         Some(OBJECT_LIST_CONTEXT),
                         cx.listener(move |this, _event, _window, cx| {
-                            let Some((connection_index, database_index, name, is_view)) =
-                                object_selection(&pane_for_open, cx)
-                            else {
+                            let (connection_index, database_index, names, is_view) =
+                                object_list_open_names(&pane_for_open, this, cx);
+                            if names.is_empty() {
                                 return;
-                            };
-                            let Some(database) =
-                                this.database_name(connection_index, database_index)
-                            else {
-                                return;
-                            };
-                            this.select_table(connection_index, database, name, is_view, cx);
+                            }
+                            this.open_selected_objects(
+                                connection_index,
+                                database_index,
+                                names,
+                                is_view,
+                                cx,
+                            );
                         }),
                     ))
                     .when(!key_value, |bar| {
@@ -1105,12 +1117,14 @@ impl AppView {
         cx: &mut Context<'_, Self>,
     ) -> Div {
         let theme = self.theme;
-        let has_selection = {
+        let single_selected = {
             let pane = pane.read(cx);
             pane.selected.is_some()
         };
-        // Export works off the multi-selection, so it stays enabled for more than one selected row.
-        let export_enabled = has_selection || !self.objects_selection.is_empty();
+        // Opening and exporting work off the multi-selection; designing and deleting a view only
+        // make sense for the single selected object.
+        let has_selection = single_selected || !self.objects_selection.is_empty();
+        let export_enabled = has_selection;
         let has_database = {
             let pane = pane.read(cx);
             self.database_name(pane.connection_index, pane.database_index)
@@ -1147,17 +1161,18 @@ impl AppView {
                         &ObjectOpen,
                         Some(OBJECT_LIST_CONTEXT),
                         cx.listener(move |this, _event, _window, cx| {
-                            let Some((connection_index, database_index, name, _)) =
-                                object_selection(&pane_for_open, cx)
-                            else {
+                            let (connection_index, database_index, names, is_view) =
+                                object_list_open_names(&pane_for_open, this, cx);
+                            if names.is_empty() {
                                 return;
-                            };
-                            let Some(database) =
-                                this.database_name(connection_index, database_index)
-                            else {
-                                return;
-                            };
-                            this.select_table(connection_index, database, name, true, cx);
+                            }
+                            this.open_selected_objects(
+                                connection_index,
+                                database_index,
+                                names,
+                                is_view,
+                                cx,
+                            );
                         }),
                     ))
                     .child(toolbar_separator(theme))
@@ -1165,7 +1180,7 @@ impl AppView {
                         "view-design",
                         "icons/design_table.svg",
                         t!("view.design").to_string(),
-                        has_selection,
+                        single_selected,
                         cx.listener(move |this, _event, _window, cx| {
                             let Some((connection_index, database_index, name, _)) =
                                 object_selection(&pane_for_design, cx)
@@ -1204,7 +1219,7 @@ impl AppView {
                         "view-delete",
                         "icons/delete_table.svg",
                         t!("view.delete").to_string(),
-                        has_selection,
+                        single_selected,
                         &ObjectDelete,
                         Some(OBJECT_LIST_CONTEXT),
                         cx.listener(move |this, _event, _window, cx| {
@@ -3253,8 +3268,32 @@ impl ObjectPane {
         }
     }
 
-    /// Enter opens the selected object as a double-click does.
+    /// Enter opens the selected object(s) as a double-click does.
     fn object_open(&mut self, cx: &mut Context<'_, Self>) {
+        if matches!(self.category, Category::Tables | Category::Views) {
+            let names = self
+                .app
+                .upgrade()
+                .map(|app| app.read(cx).objects_selection.items())
+                .unwrap_or_default();
+            if names.len() > 1 {
+                if let Some(app) = self.app.upgrade() {
+                    let connection_index = self.connection_index;
+                    let database_index = self.database_index;
+                    let is_view = self.category == Category::Views;
+                    app.update(cx, |app, cx| {
+                        app.open_selected_objects(
+                            connection_index,
+                            database_index,
+                            names,
+                            is_view,
+                            cx,
+                        );
+                    });
+                }
+                return;
+            }
+        }
         let Some(name) = self.selected.clone() else {
             return;
         };
