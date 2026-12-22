@@ -618,6 +618,12 @@ impl GridView {
                 // Consume the explicit-refresh marker now, so a fetch that replaces this one does
                 // not leave a stale "refreshed" confirmation behind.
                 let refreshed = std::mem::take(&mut grid.refresh_feedback);
+                // F5 / 刷新 on a table also refreshes its object-info status and DDL: the table
+                // may have been altered (e.g. from a query tab or another client) since it was
+                // selected.
+                if refreshed && let Some(app) = grid.app.upgrade() {
+                    let _ = app.update(cx, |app, cx| app.invalidate_info(cx));
+                }
                 let mut count_request = None;
                 match result {
                     Ok(page) => {

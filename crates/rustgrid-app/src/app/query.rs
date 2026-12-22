@@ -1529,6 +1529,7 @@ impl AppView {
                     tab.run_cancel = None;
                     tab.last_elapsed = Some(started.elapsed());
                 }
+                view.invalidate_info(cx);
                 cx.notify();
             });
         })
@@ -2154,6 +2155,9 @@ impl AppView {
             }
         }
 
+        // A statement may have changed a table's structure (ALTER, DROP, ...): refresh the object
+        // info pane so its status and DDL describe the table as it is now.
+        self.invalidate_info(cx);
         cx.notify();
     }
 

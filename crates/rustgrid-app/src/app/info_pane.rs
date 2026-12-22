@@ -45,6 +45,13 @@ impl InfoTarget {
     }
 }
 
+/// Whether `sync_info` has to fetch `key`, and whether it is still the target already loaded.
+/// `refresh` (from [`AppView::invalidate_info`]) forces a reload even for the same target.
+fn info_reload_plan(loaded_for: Option<&str>, key: &str, refresh: bool) -> Option<bool> {
+    let same_target = loaded_for == Some(key);
+    (refresh || !same_target).then_some(same_target)
+}
+
 /// The active table grid the info pane's row form reads its fields from.
 struct FormGrid {
     /// The grid's own id, used to notice a switch to another tab's grid.
@@ -1778,21 +1785,35 @@ impl AppView {
         self.info_routine_selected = None;
     }
 
+    /// Ask the info pane to re-fetch the selected object's data on the next render. Used after an
+    /// explicit refresh or a write that may have changed the object's structure; the open table
+    /// DDL view stays selected when the selection itself did not change.
+    pub(super) fn invalidate_info(&mut self, cx: &mut Context<'_, Self>) {
+        self.info_refresh = true;
+        cx.notify();
+    }
+
     /// Kick off the async introspection the newly-selected object needs. Called every render but
-    /// only does work when the selection changed.
+    /// only does work when the selection changed or [`Self::invalidate_info`] requested a reload.
     pub(super) fn sync_info(&mut self, cx: &mut Context<'_, Self>) {
         let target = self.info_target(cx);
         let key = target.key();
-        if self.info_loaded_for.as_deref() == Some(key.as_str()) {
+        let refresh = std::mem::take(&mut self.info_refresh);
+        let Some(same_target) = info_reload_plan(self.info_loaded_for.as_deref(), &key, refresh)
+        else {
             return;
-        }
+        };
         self.info_loaded_for = Some(key);
+        self.info_request_id = self.info_request_id.wrapping_add(1);
+        let request_id = self.info_request_id;
+        if !same_target {
+            self.info_table_ddl_view = false;
+        }
+        self.info_table_ddl_copied = false;
         self.info_server = Loadable::Idle;
         self.info_database = Loadable::Idle;
         self.info_table_status = Loadable::Idle;
         self.info_table_ddl = Loadable::Idle;
-        self.info_table_ddl_view = false;
-        self.info_table_ddl_copied = false;
         self.info_routine = Loadable::Idle;
         self.info_user = Loadable::Idle;
 
@@ -1817,6 +1838,9 @@ impl AppView {
                             .await
                     };
                     let _ = this.update(cx, |app, cx| {
+                        if app.info_request_id != request_id {
+                            return;
+                        }
                         app.info_server = combine_server_info(
                             version.map_err(Error::other),
                             sessions.map_err(Error::other),
@@ -1840,6 +1864,9 @@ impl AppView {
                         .spawn(async move { connection.database_options(&database).await })
                         .await;
                     let _ = this.update(cx, |app, cx| {
+                        if app.info_request_id != request_id {
+                            return;
+                        }
                         app.info_database = match result {
                             Ok(inner) => loadable(inner),
                             Err(error) => Loadable::Failed(error.to_string()),
@@ -1882,6 +1909,9 @@ impl AppView {
                         })
                         .await;
                     let _ = this.update(cx, |app, cx| {
+                        if app.info_request_id != request_id {
+                            return;
+                        }
                         app.info_table_status = match status {
                             Ok(inner) => loadable(inner),
                             Err(error) => Loadable::Failed(error.to_string()),
@@ -1911,6 +1941,9 @@ impl AppView {
                         )
                         .await;
                     let _ = this.update(cx, |app, cx| {
+                        if app.info_request_id != request_id {
+                            return;
+                        }
                         app.info_routine = match result {
                             Ok(inner) => loadable(inner),
                             Err(error) => Loadable::Failed(error.to_string()),
@@ -1940,6 +1973,9 @@ impl AppView {
                         })
                         .await;
                     let _ = this.update(cx, |app, cx| {
+                        if app.info_request_id != request_id {
+                            return;
+                        }
                         app.info_user = match result {
                             Ok(inner) => loadable(inner),
                             Err(error) => Loadable::Failed(error.to_string()),
@@ -2367,7 +2403,7 @@ impl AppView {
                             .path(if copied {
                                 "icons/check.svg"
                             } else {
-                                "icons/queries.svg"
+                                "icons/copy.svg"
                             })
                             .w(px(13.0))
                             .h(px(13.0))
@@ -3661,5 +3697,80 @@ mod tests {
         assert!(field("varchar", "a\nb").multiline);
         assert!(field("longtext", "").multiline);
         assert!(!field("varchar", "short").multiline);
+    }
+
+    #[test]
+    fn info_reloads_on_target_change_or_explicit_invalidation() {
+        // A repeated render for the same selection does not re-fetch it.
+        assert_eq!(
+            info_reload_plan(Some("tbl:0:0:t"), "tbl:0:0:t", false),
+            None
+        );
+        // An explicit refresh re-fetches the same target and keeps the DDL view selected.
+        assert_eq!(
+            info_reload_plan(Some("tbl:0:0:t"), "tbl:0:0:t", true),
+            Some(true)
+        );
+        // Selecting another object always loads it as a new target.
+        assert_eq!(
+            info_reload_plan(Some("tbl:0:0:t"), "tbl:0:0:u", false),
+            Some(false)
+        );
+        assert_eq!(
+            info_reload_plan(Some("tbl:0:0:t"), "tbl:0:0:u", true),
+            Some(false)
+        );
+        assert_eq!(info_reload_plan(None, "tbl:0:0:t", false), Some(false));
+    }
+
+    #[gpui_kit::test]
+    fn invalidating_table_info_reloads_and_keeps_the_ddl_view(cx: &mut gpui::TestAppContext) {
+        use super::{AppView, ConfigStore, MainTab, Runtime};
+        use gpui::AppContext;
+        use rustgrid_core::DriverRegistry;
+        use std::sync::Arc;
+
+        let path = std::env::temp_dir().join(format!(
+            "rustgrid-info-refresh-{}-{}",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let config = Arc::new(ConfigStore::with_root(&path));
+        let app = cx.update(|cx| {
+            gpui_kit::init(cx);
+            let registry = Arc::new(DriverRegistry::new());
+            cx.new(|cx| AppView::new(registry, config, Arc::new(Runtime::new()), cx))
+        });
+        app.update(cx, |app, cx| {
+            app.main_tab = MainTab::Tables;
+            app.info_table_selected = Some((0, 0, "t".to_string()));
+            app.info_loaded_for = Some("tbl:0:0:t".to_string());
+            app.info_table_status = Loadable::Loaded(TableStatus::default());
+            app.info_table_ddl = Loadable::Loaded(Some("CREATE TABLE t".to_string()));
+            app.info_table_ddl_view = true;
+            let requests = app.info_request_id;
+
+            // Rendering again with the same selection and no invalidation changes nothing.
+            app.sync_info(cx);
+            assert_eq!(app.info_request_id, requests);
+            assert!(matches!(app.info_table_ddl, Loadable::Loaded(Some(_))));
+
+            // An explicit refresh reloads the same target, keeping the DDL tab selected.
+            app.invalidate_info(cx);
+            app.sync_info(cx);
+            assert_eq!(app.info_request_id, requests + 1);
+            assert!(app.info_table_ddl_view);
+            assert!(matches!(app.info_table_status, Loadable::Failed(_)));
+            assert!(matches!(app.info_table_ddl, Loadable::Idle));
+
+            // Selecting another table starts a fresh load and resets the view toggle.
+            app.info_loaded_for = Some("tbl:0:0:u".to_string());
+            app.info_table_ddl_view = true;
+            app.info_table_selected = Some((0, 0, "t".to_string()));
+            app.sync_info(cx);
+            assert_eq!(app.info_request_id, requests + 2);
+            assert!(!app.info_table_ddl_view);
+        });
+        let _ = std::fs::remove_dir_all(path);
     }
 }

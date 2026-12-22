@@ -2061,6 +2061,7 @@ impl AppView {
                 view.refresh_completion_catalog();
                 view.notify_object_pane(cx);
                 view.finish_object_refresh(connection_index, database_index, !failed, cx);
+                view.invalidate_info(cx);
                 cx.notify();
                 // The object list's scroll extents are only known after the
                 // frame's paint, so schedule one more frame to reveal the
@@ -2161,6 +2162,7 @@ impl AppView {
                 }
                 view.notify_object_pane(cx);
                 view.finish_object_refresh(connection_index, database_index, routines_ok, cx);
+                view.invalidate_info(cx);
                 cx.notify();
             });
         })

@@ -3233,6 +3233,12 @@ pub struct AppView {
     remembered_db_expansion: BTreeMap<String, Vec<String>>,
     /// The selection the info pane is currently loaded for, so async loads fire once per change.
     info_loaded_for: Option<String>,
+    /// Whether the info pane must re-fetch its current selection on the next render even though
+    /// the selected target did not change (an explicit refresh or a schema-changing write).
+    info_refresh: bool,
+    /// Monotonic token for the info pane's in-flight fetches; a response whose token no longer
+    /// matches is dropped, so a refresh cannot be overwritten by an older load.
+    info_request_id: u64,
     /// The connected server's `(version, sessions)` for the connection info pane.
     info_server: Loadable<(String, u64)>,
     /// The selected database's `(charset, collation)` for the database info pane.
@@ -4218,6 +4224,8 @@ impl AppView {
             view_modes: settings.view_modes.clone(),
             remembered_db_expansion,
             info_loaded_for: None,
+            info_refresh: false,
+            info_request_id: 0,
             info_server: Loadable::Idle,
             info_database: Loadable::Idle,
             info_table_selected: None,
