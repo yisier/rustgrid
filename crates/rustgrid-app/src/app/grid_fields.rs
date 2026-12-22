@@ -222,6 +222,40 @@ impl GridView {
         cx.notify();
     }
 
+    /// The display index of a field the applied layout currently shows, or `None` when it is
+    /// hidden (or unknown).
+    fn visible_column_index(&self, name: &str) -> Option<usize> {
+        self.state
+            .columns
+            .iter()
+            .take(self.state.visible_columns)
+            .position(|column| column.name == name)
+    }
+
+    /// Jump the grid to a field it currently shows: close the popup (discarding the draft like
+    /// 取消/click-away), select the whole column and scroll it into view, then hand the keyboard
+    /// back to the grid. Fields hidden by the applied layout have nothing to jump to.
+    pub(super) fn field_filter_jump_to(
+        &mut self,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(col) = self.visible_column_index(&name) else {
+            return;
+        };
+        self.close_field_filter(cx);
+        let rows = self.display_row_count();
+        if rows > 0 {
+            self.state.selection = Some(CellSelection::single((rows - 1, col), (0, col)));
+            self.selection_user_set = true;
+        }
+        self.selecting_cells = false;
+        self.reveal_column(col);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
     /// The frozen fields the draft still shows, in the order they are pinned at the top.
     fn field_filter_frozen_count(&self) -> usize {
         self.field_filter_draft
@@ -412,8 +446,12 @@ impl GridView {
             let row_name = name.clone();
             let toggle_name = name.clone();
             let toggle_weak = weak.clone();
-            let row = div()
+            let jump_name = name.clone();
+            let hover_group = SharedString::from(format!("field-filter-hover-{name}"));
+            let can_jump = self.visible_column_index(name).is_some();
+            let mut row = div()
                 .id(SharedString::from(format!("field-filter-row-{name}")))
+                .group(hover_group.clone())
                 .flex()
                 .flex_row()
                 .items_center()
@@ -497,6 +535,34 @@ impl GridView {
                                 .child(comment.clone()),
                         ),
                 );
+            if can_jump {
+                // The jump button sits at the row's right edge and is revealed only while the row
+                // is hovered, so it never competes with the field names for width at rest.
+                row = row.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_none()
+                        .opacity(0.0)
+                        .group_hover(hover_group, |style| style.opacity(1.0))
+                        .child(
+                            ui::icon_button(
+                                SharedString::from(format!("field-filter-jump-{name}")),
+                                "icons/locate.svg",
+                                theme.text_muted,
+                                20.0,
+                                20.0,
+                                false,
+                                theme,
+                                cx.listener(move |this, _event, window, cx| {
+                                    this.field_filter_jump_to(jump_name.clone(), window, cx);
+                                }),
+                            )
+                            .tooltip(ui::text_tooltip(t!("grid.field_filter_jump").to_string())),
+                        ),
+                );
+            }
             list = list.child(row);
         }
         if rows == 0 {

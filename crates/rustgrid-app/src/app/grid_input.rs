@@ -1501,7 +1501,7 @@ impl GridView {
     }
 
     /// Scroll horizontally so column `col` is fully visible.
-    fn reveal_column(&mut self, col: usize) {
+    pub(super) fn reveal_column(&mut self, col: usize) {
         let split = self.frozen_split();
         if col < split {
             // The frozen block never pans away.
