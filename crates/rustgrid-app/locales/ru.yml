@@ -30,6 +30,7 @@ options.general.nav_panel_hint: "Шрифт дерева соединений и
 options.general.main_panel: "Основная панель"
 options.general.main_panel_hint: "Шрифт по умолчанию для панелей вкладок, строк состояния и диалогов."
 options.font.default: "По умолчанию (системный)"
+options.font.not_installed: "%{family} (не установлен)"
 options.tab: "Вкладки"
 options.query: "Запросы"
 options.editor: "Редактор"

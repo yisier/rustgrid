@@ -30,6 +30,7 @@ options.general.nav_panel_hint: "左側連線樹與資料庫物件列表的字�
 options.general.main_panel: "主面板"
 options.general.main_panel_hint: "標籤欄、狀態列與對話方塊介面的預設字型。"
 options.font.default: "預設（系統）"
+options.font.not_installed: "%{family}（未安裝）"
 options.tab: "索引標籤"
 options.query: "查詢"
 options.editor: "編輯器"

@@ -30,6 +30,7 @@ options.general.nav_panel_hint: "左侧连接树与数据库对象列表的字�
 options.general.main_panel: "主面板"
 options.general.main_panel_hint: "标签栏、状态栏与对话框界面的默认字体。"
 options.font.default: "默认（系统）"
+options.font.not_installed: "%{family}（未安装）"
 options.tab: "选项卡"
 options.query: "查询"
 options.editor: "编辑器"

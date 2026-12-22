@@ -30,6 +30,7 @@ options.general.nav_panel_hint: "연결 트리 및 데이터베이스 객체 목
 options.general.main_panel: "메인 패널"
 options.general.main_panel_hint: "탭 바, 상태 바 및 대화 상자의 기본 글꼴."
 options.font.default: "기본값(시스템)"
+options.font.not_installed: "%{family}(설치되지 않음)"
 options.tab: "탭"
 options.query: "쿼리"
 options.editor: "편집기"

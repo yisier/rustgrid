@@ -30,6 +30,7 @@ options.general.nav_panel_hint: "Font of the connection tree and database object
 options.general.main_panel: "Main panel"
 options.general.main_panel_hint: "Default font for tab bars, status bars and dialogs."
 options.font.default: "Default (System)"
+options.font.not_installed: "%{family} (not installed)"
 options.tab: "Tab"
 options.query: "Query"
 options.editor: "Editor"

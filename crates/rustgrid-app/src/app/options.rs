@@ -20,23 +20,33 @@ use rustgrid_config::{ConfigError, PendingDataDir};
 /// The sentinel combo value for "use the built-in default font".
 const DEFAULT_FONT_VALUE: &str = "__default_font__";
 
-/// The monospace families offered by the editor font dropdown. A family that is not installed
-/// falls back to gpui's default, so the list can stay static across platforms.
-const EDITOR_FONTS: &[&str] = &[
-    "Consolas",
-    "Cascadia Code",
-    "Cascadia Mono",
-    "JetBrains Mono",
-    "Fira Code",
-    "Source Code Pro",
-    "IBM Plex Mono",
-    "Victor Mono",
-    "Menlo",
-    "Monaco",
-    "DejaVu Sans Mono",
-    "Ubuntu Mono",
-    "Courier New",
-];
+/// The font-family rows for a dropdown: the default sentinel first, then every family installed
+/// on this machine (as the platform reports it, sorted and deduplicated by GPUI). A saved family
+/// that is no longer installed is kept as an extra row so the field still shows the configured
+/// value instead of appearing blank; the label says it is missing.
+fn font_family_options(
+    installed: &[String],
+    default_label: &str,
+    selected: &str,
+) -> Vec<ComboOption> {
+    let mut options = Vec::with_capacity(installed.len() + 2);
+    options.push(ComboOption::new(
+        DEFAULT_FONT_VALUE,
+        default_label.to_string(),
+    ));
+    options.extend(
+        installed
+            .iter()
+            .map(|family| ComboOption::new(family.clone(), family.clone())),
+    );
+    if !selected.is_empty() && !installed.iter().any(|family| family == selected) {
+        options.push(ComboOption::new(
+            selected.to_string(),
+            t!("options.font.not_installed", family = selected).to_string(),
+        ));
+    }
+    options
+}
 
 /// The font sizes offered by the editor size dropdown, in px. Also the ladder the query editor's
 /// Ctrl + wheel zoom steps along (see `AppView::zoom_editor_font`).
@@ -115,20 +125,6 @@ fn update_source_options() -> Vec<ComboOption> {
     ]
 }
 
-/// The editor font families, the built-in default first.
-fn editor_font_options() -> Vec<ComboOption> {
-    let mut options = vec![ComboOption::new(
-        DEFAULT_FONT_VALUE,
-        t!("options.editor.font_default").to_string(),
-    )];
-    options.extend(
-        EDITOR_FONTS
-            .iter()
-            .map(|family| ComboOption::new(*family, *family)),
-    );
-    options
-}
-
 fn font_option_value(family: &str) -> String {
     if family.is_empty() {
         DEFAULT_FONT_VALUE.to_string()
@@ -152,36 +148,6 @@ fn editor_size_options() -> Vec<ComboOption> {
         .collect()
 }
 
-/// The UI font families offered by the 常规 / 数据 pages, the built-in system default first.
-const PANEL_FONTS: &[&str] = &[
-    "Segoe UI",
-    "Microsoft YaHei UI",
-    "Microsoft YaHei",
-    "PingFang SC",
-    "Noto Sans CJK SC",
-    "Arial",
-    "Helvetica Neue",
-    "Verdana",
-    "Consolas",
-    "Cascadia Code",
-    "JetBrains Mono",
-    "DejaVu Sans Mono",
-    "Ubuntu Mono",
-];
-
-fn panel_font_options() -> Vec<ComboOption> {
-    let mut options = vec![ComboOption::new(
-        DEFAULT_FONT_VALUE,
-        t!("options.font.default").to_string(),
-    )];
-    options.extend(
-        PANEL_FONTS
-            .iter()
-            .map(|family| ComboOption::new(*family, *family)),
-    );
-    options
-}
-
 /// The combo value for a panel font size: the shortest exact spelling (`12`, not `12.0`).
 fn panel_size_value(size: f32) -> String {
     if size.fract() == 0.0 {
@@ -202,13 +168,15 @@ fn panel_size_options() -> Vec<ComboOption> {
 fn panel_font_combo(
     cx: &mut Context<'_, AppView>,
     theme: Theme,
+    installed: &[String],
     selected: &str,
     set: impl Fn(&mut AppView, String) + 'static,
 ) -> Entity<ComboBox> {
     let weak = cx.weak_entity();
+    let options = font_family_options(installed, t!("options.font.default").as_ref(), selected);
     let selected = font_option_value(selected);
     cx.new(|cx| {
-        ComboBox::new(theme, panel_font_options(), selected, 200.0, cx)
+        ComboBox::new(theme, options, selected, 200.0, cx)
             .full_width()
             .on_select(Rc::new(move |value, _window, cx| {
                 let family = font_from_value(value);
@@ -472,7 +440,12 @@ impl AppView {
         self.ensure_shortcut_search(cx);
         self.ensure_language_combo(cx);
         self.ensure_theme_combo(cx);
+        // Re-enumerate on every open: fonts may have been installed since the last time, and a
+        // saved family may have disappeared. The synced dropdowns then show the applied values
+        // (including after a cancelled edit) and the current set of installed families.
+        self.options_font_families = cx.text_system().all_font_names();
         self.ensure_editor_combos(cx);
+        self.sync_editor_combos(cx);
         self.ensure_update_source_combo(cx);
         self.sync_update_source_combo(cx);
         self.ensure_data_dir_input(cx);
@@ -673,8 +646,13 @@ impl AppView {
         if self.editor_font_combo.is_none() {
             let weak = cx.weak_entity();
             let selected = font_option_value(&self.options_editor_font_family);
+            let options = font_family_options(
+                &self.options_font_families,
+                t!("options.editor.font_default").as_ref(),
+                &self.options_editor_font_family,
+            );
             let combo = cx.new(|cx| {
-                ComboBox::new(theme, editor_font_options(), selected, 200.0, cx)
+                ComboBox::new(theme, options, selected, 200.0, cx)
                     .full_width()
                     .on_select(Rc::new(move |value, _window, cx| {
                         let _ = weak.update(cx, |app, cx| {
@@ -702,12 +680,14 @@ impl AppView {
             self.editor_size_combo = Some(combo);
         }
         if self.nav_font_combo.is_none() {
-            self.nav_font_combo = Some(panel_font_combo(
+            let combo = panel_font_combo(
                 cx,
                 theme,
+                &self.options_font_families,
                 &self.options_nav_font_family,
                 |app, family| app.options_nav_font_family = family,
-            ));
+            );
+            self.nav_font_combo = Some(combo);
         }
         if self.nav_size_combo.is_none() {
             self.nav_size_combo = Some(panel_size_combo(
@@ -718,12 +698,14 @@ impl AppView {
             ));
         }
         if self.main_font_combo.is_none() {
-            self.main_font_combo = Some(panel_font_combo(
+            let combo = panel_font_combo(
                 cx,
                 theme,
+                &self.options_font_families,
                 &self.options_main_font_family,
                 |app, family| app.options_main_font_family = family,
-            ));
+            );
+            self.main_font_combo = Some(combo);
         }
         if self.main_size_combo.is_none() {
             self.main_size_combo = Some(panel_size_combo(
@@ -734,12 +716,14 @@ impl AppView {
             ));
         }
         if self.grid_font_combo.is_none() {
-            self.grid_font_combo = Some(panel_font_combo(
+            let combo = panel_font_combo(
                 cx,
                 theme,
+                &self.options_font_families,
                 &self.options_grid_font_family,
                 |app, family| app.options_grid_font_family = family,
-            ));
+            );
+            self.grid_font_combo = Some(combo);
         }
         if self.grid_size_combo.is_none() {
             self.grid_size_combo = Some(panel_size_combo(
@@ -779,8 +763,13 @@ impl AppView {
     pub(super) fn sync_editor_combos(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(combo) = self.editor_font_combo.clone() {
             let selected = font_option_value(&self.options_editor_font_family);
+            let options = font_family_options(
+                &self.options_font_families,
+                t!("options.editor.font_default").as_ref(),
+                &self.options_editor_font_family,
+            );
             combo.update(cx, |combo, cx| {
-                combo.set_options(editor_font_options(), cx);
+                combo.set_options(options, cx);
                 combo.set_selected(selected, cx);
             });
         }
@@ -793,8 +782,13 @@ impl AppView {
         }
         if let Some(combo) = self.nav_font_combo.clone() {
             let selected = font_option_value(&self.options_nav_font_family);
+            let options = font_family_options(
+                &self.options_font_families,
+                t!("options.font.default").as_ref(),
+                &self.options_nav_font_family,
+            );
             combo.update(cx, |combo, cx| {
-                combo.set_options(panel_font_options(), cx);
+                combo.set_options(options, cx);
                 combo.set_selected(selected, cx);
             });
         }
@@ -807,8 +801,13 @@ impl AppView {
         }
         if let Some(combo) = self.main_font_combo.clone() {
             let selected = font_option_value(&self.options_main_font_family);
+            let options = font_family_options(
+                &self.options_font_families,
+                t!("options.font.default").as_ref(),
+                &self.options_main_font_family,
+            );
             combo.update(cx, |combo, cx| {
-                combo.set_options(panel_font_options(), cx);
+                combo.set_options(options, cx);
                 combo.set_selected(selected, cx);
             });
         }
@@ -821,8 +820,13 @@ impl AppView {
         }
         if let Some(combo) = self.grid_font_combo.clone() {
             let selected = font_option_value(&self.options_grid_font_family);
+            let options = font_family_options(
+                &self.options_font_families,
+                t!("options.font.default").as_ref(),
+                &self.options_grid_font_family,
+            );
             combo.update(cx, |combo, cx| {
-                combo.set_options(panel_font_options(), cx);
+                combo.set_options(options, cx);
                 combo.set_selected(selected, cx);
             });
         }
@@ -2583,6 +2587,39 @@ fn options_section_label(section: OptionsSection) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn font_family_options_lists_installed_fonts_after_default() {
+        let installed = vec!["Arial".to_string(), "Menlo".to_string()];
+        let options = font_family_options(&installed, "Default", "");
+        let values: Vec<&str> = options.iter().map(|option| option.value.as_str()).collect();
+        assert_eq!(values, [DEFAULT_FONT_VALUE, "Arial", "Menlo"]);
+        assert_eq!(options[0].label, "Default");
+        assert_eq!(options[1].label, "Arial");
+    }
+
+    #[test]
+    fn font_family_options_keeps_a_missing_saved_family_visible() {
+        let installed = vec!["Arial".to_string()];
+        let options = font_family_options(&installed, "Default", "Consolas");
+        let missing = options.last().expect("missing font row");
+        assert_eq!(missing.value, "Consolas");
+        assert!(
+            missing.label.contains("Consolas"),
+            "the row names the family"
+        );
+        assert_ne!(
+            missing.label, "Consolas",
+            "the row marks the family as not installed"
+        );
+    }
+
+    #[test]
+    fn font_family_options_does_not_repeat_an_installed_selection() {
+        let installed = vec!["Arial".to_string()];
+        let options = font_family_options(&installed, "Default", "Arial");
+        assert_eq!(options.len(), 2);
+    }
 
     fn record(keystroke: &str) -> Option<String> {
         shortcut_from_keystroke(

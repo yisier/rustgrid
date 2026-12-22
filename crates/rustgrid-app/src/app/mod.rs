@@ -3137,6 +3137,9 @@ pub struct AppView {
     grid_size_combo: Option<Entity<ComboBox>>,
     /// The OS window hosting the Options dialog, if open.
     options_window: Option<WindowHandle<gpui_kit::component::Root>>,
+    /// Installed font families captured when the Options window opens, feeding the font-family
+    /// dropdowns (`TextSystem::all_font_names`).
+    options_font_families: Vec<String>,
     /// Focus target for the Options window, so ESC works before any control is focused.
     options_focus: FocusHandle,
     /// Update-check state, driving the titlebar update button and the 关于 page.
@@ -4178,6 +4181,7 @@ impl AppView {
             grid_font_combo: None,
             grid_size_combo: None,
             options_window: None,
+            options_font_families: Vec::new(),
             options_focus: cx.focus_handle(),
             update_status: update::UpdateStatus::Idle,
             update_version: None,

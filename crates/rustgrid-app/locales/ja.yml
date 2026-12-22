@@ -30,6 +30,7 @@ options.general.nav_panel_hint: "接続ツリーおよびデータベースオ�
 options.general.main_panel: "メインパネル"
 options.general.main_panel_hint: "タブバー、ステータスバー、およびダイアログのデフォルトフォント。"
 options.font.default: "デフォルト（システム）"
+options.font.not_installed: "%{family}（未インストール）"
 options.tab: "タブ"
 options.query: "クエリ"
 options.editor: "エディター"
