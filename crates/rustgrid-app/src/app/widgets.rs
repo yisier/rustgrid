@@ -278,6 +278,14 @@ impl AppView {
                             t!("connection.refresh").to_string(),
                         ))
                     };
+                items = items.child(self.context_item(
+                    "ctx-info",
+                    t!("object.object_info").to_string(),
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.context_menu = None;
+                        this.open_connection_info(index, cx);
+                    }),
+                ));
             }
             ContextTarget::Group { id } => {
                 let id = *id;
@@ -627,6 +635,14 @@ impl AppView {
                         }),
                     ));
                 }
+                items = items.child(self.context_item(
+                    "db-info",
+                    t!("object.object_info").to_string(),
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.context_menu = None;
+                        this.open_database_info(ci, di, cx);
+                    }),
+                ));
                 if self.driver_supports(ci, DriverCapability::Schemas) {
                     items = items
                         .child(PopupMenuItem::separator())
