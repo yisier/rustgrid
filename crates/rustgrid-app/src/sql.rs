@@ -99,40 +99,63 @@ pub fn keywords() -> &'static [&'static str] {
     sqlparser::keywords::ALL_KEYWORDS
 }
 
-/// The keywords SQL is actually written with, **in the order completion offers them**: the list is
-/// the priority, most-typed first, so `se` leads with `SELECT` (not `SET`) and `fr` with `FROM`
-/// (not `FRAME_ROW`/`FREE`/`FREEZE`). Keywords outside this list follow, closest match first.
+/// The keywords and multi-word clauses SQL is actually written with, **in the order completion
+/// offers them**: the list is the priority, most-typed first, so `se` leads with `SELECT` (not
+/// `SET`) and `fr` with `FROM` (not `FRAME_ROW`/`FREE`/`FREEZE`). Multi-word entries are offered
+/// as one completion (`ORDER BY`, `LEFT OUTER JOIN`, ...). Modelled on DBX's
+/// `COMMON_SQL_KEYWORDS` and `JOIN_MODIFIER_KEYWORD_PHRASES` (functions and data types stay in
+/// their own completion groups). Keywords outside this list follow, closest match first.
 pub const COMMON_KEYWORDS: &[&str] = &[
     "SELECT",
     "FROM",
     "WHERE",
+    "JOIN",
+    "LEFT",
+    "LEFT JOIN",
+    "LEFT OUTER JOIN",
+    "RIGHT",
+    "RIGHT JOIN",
+    "RIGHT OUTER JOIN",
+    "INNER",
+    "INNER JOIN",
+    "OUTER",
+    "FULL",
+    "FULL JOIN",
+    "FULL OUTER JOIN",
+    "CROSS",
+    "CROSS JOIN",
+    "NATURAL",
+    "NATURAL JOIN",
+    "ON",
+    "USING",
+    "AS",
     "AND",
     "OR",
-    "AS",
-    "ON",
-    "JOIN",
+    "NOT",
     "IN",
     "IS",
-    "NOT",
     "NULL",
     "LIKE",
     "BETWEEN",
-    "ORDER",
-    "BY",
+    "EXISTS",
     "GROUP",
+    "GROUP BY",
+    "ORDER",
+    "ORDER BY",
+    "PARTITION",
+    "PARTITION BY",
+    "BY",
+    "ASC",
+    "DESC",
     "HAVING",
     "LIMIT",
     "OFFSET",
     "DISTINCT",
     "UNION",
+    "UNION ALL",
     "ALL",
-    "EXISTS",
-    "CASE",
-    "WHEN",
-    "THEN",
-    "ELSE",
-    "END",
     "INSERT",
+    "INSERT INTO",
     "INTO",
     "VALUES",
     "UPDATE",
@@ -140,29 +163,87 @@ pub const COMMON_KEYWORDS: &[&str] = &[
     "DELETE",
     "CREATE",
     "TABLE",
+    "VIEW",
+    "CASE",
+    "WHEN",
+    "THEN",
+    "ELSE",
+    "END",
     "ALTER",
     "DROP",
-    "LEFT",
-    "RIGHT",
-    "INNER",
-    "OUTER",
-    "FULL",
-    "CROSS",
-    "USING",
+    "ADD",
+    "COLUMN",
+    "INDEX",
     "PRIMARY",
+    "PRIMARY KEY",
     "KEY",
     "FOREIGN",
+    "FOREIGN KEY",
     "REFERENCES",
-    "UNIQUE",
+    "CONSTRAINT",
     "DEFAULT",
-    "ASC",
-    "DESC",
-    "WITH",
-    "CAST",
-    "INDEX",
-    "VIEW",
+    "CHECK",
+    "UNIQUE",
+    "COLLATE",
+    "BEGIN",
+    "COMMIT",
+    "ROLLBACK",
+    "TRANSACTION",
+    "START",
+    "TEMPORARY",
+    "SCHEMA",
     "DATABASE",
     "USE",
+    "RENAME",
+    "CASCADE",
+    "RESTRICT",
+    "RETURNS",
+    "LANGUAGE",
+    "GRANT",
+    "REVOKE",
+    "ROLE",
+    "FIRST",
+    "LAST",
+    "ROWS",
+    "LEVEL",
+    "DO",
+    "VARYING",
+    "NULLS",
+    "FETCH",
+    "ONLY",
+    "ROLLUP",
+    "CUBE",
+    "UNBOUNDED",
+    "PRECEDING",
+    "FOLLOWING",
+    "SAVEPOINT",
+    "RELEASE",
+    "PREPARE",
+    "EXECUTE",
+    "DEALLOCATE",
+    "ISOLATION",
+    "SERIALIZABLE",
+    "REPEATABLE",
+    "READ",
+    "COMMITTED",
+    "UNCOMMITTED",
+    "CALL",
+    "PROCEDURE",
+    "FUNCTION",
+    "TRIGGER",
+    "TYPE",
+    "ENUM",
+    "ALWAYS",
+    "PARTIAL",
+    "MAXVALUE",
+    "GROUPING",
+    "TRUNCATE",
+    "EXPLAIN",
+    "ANALYZE",
+    "WITH",
+    "RECURSIVE",
+    "OVER",
+    "CAST",
 ];
 
 /// Whether `keyword` is one of [`COMMON_KEYWORDS`]. The comparison ignores case: `sqlparser`'s
@@ -172,6 +253,297 @@ pub fn is_common_keyword(keyword: &str) -> bool {
         .iter()
         .any(|common| common.eq_ignore_ascii_case(keyword))
 }
+
+/// Dialect-specific keywords and multi-word clauses beyond [`COMMON_KEYWORDS`], adapted from
+/// DBX's `DATABASE_SQL_KEYWORDS`. Entries already offered as a keyword or built-in function are
+/// skipped by the completion provider.
+pub fn dialect_keywords(dialect: DriverDialect) -> &'static [&'static str] {
+    match dialect {
+        DriverDialect::Mysql => MYSQL_KEYWORDS,
+        DriverDialect::Postgres => POSTGRES_KEYWORDS,
+        DriverDialect::Sqlite => SQLITE_KEYWORDS,
+        DriverDialect::SqlServer => SQLSERVER_KEYWORDS,
+        DriverDialect::Oracle => ORACLE_KEYWORDS,
+        DriverDialect::ClickHouse => CLICKHOUSE_KEYWORDS,
+        DriverDialect::Db2 => DB2_KEYWORDS,
+        DriverDialect::Generic => &[],
+    }
+}
+
+const MYSQL_KEYWORDS: &[&str] = &[
+    "AUTO_INCREMENT",
+    "COMMENT",
+    "UNSIGNED",
+    "ZEROFILL",
+    "ENGINE",
+    "CHARSET",
+    "COLLATE",
+    "ENUM",
+    "JSON",
+    "BOOL",
+    "BOOLEAN",
+    "MEDIUMINT",
+    "TINYTEXT",
+    "MEDIUMTEXT",
+    "LONGTEXT",
+    "TINYBLOB",
+    "MEDIUMBLOB",
+    "LONGBLOB",
+    "SHOW",
+    "DESCRIBE",
+    "REPLACE",
+    "REPEAT",
+    "DATABASE",
+    "SCHEMA",
+    "USER",
+    "CURRENT_USER",
+    "DUPLICATE KEY",
+    "ON DUPLICATE KEY UPDATE",
+    "FORCE INDEX",
+    "IGNORE INDEX",
+    "USE INDEX",
+    "BINARY LOGS",
+    "BINLOG EVENTS",
+    "PROCESSLIST",
+    "REGEXP",
+    "RLIKE",
+    "WINDOW",
+    "FOR UPDATE",
+];
+
+const POSTGRES_KEYWORDS: &[&str] = &[
+    "SHOW",
+    "TEMP",
+    "SEQUENCE",
+    "INCREMENT",
+    "MINVALUE",
+    "CYCLE",
+    "OVERLAPS",
+    "INCLUDE",
+    "PUBLIC",
+    "WITHIN",
+    "WITHIN GROUP",
+    "COMMENT",
+    "BIGSERIAL",
+    "JSON",
+    "JSONB",
+    "SMALLSERIAL",
+    "SERIAL",
+    "UUID",
+    "INET",
+    "CIDR",
+    "MACADDR",
+    "MACADDR8",
+    "TSVECTOR",
+    "TSQUERY",
+    "BYTEA",
+    "BOOLEAN",
+    "TIMESTAMPTZ",
+    "TIMETZ",
+    "INTERVAL",
+    "INT2",
+    "INT4",
+    "INT8",
+    "FLOAT4",
+    "FLOAT8",
+    "MONEY",
+    "VARBIT",
+    "DOUBLE PRECISION",
+    "RETURNING",
+    "ILIKE",
+    "SIMILAR TO",
+    "ON CONFLICT",
+    "DO NOTHING",
+    "DO UPDATE",
+    "GENERATED",
+    "IDENTITY",
+    "MATERIALIZED",
+    "MATERIALIZED VIEW",
+    "VACUUM",
+    "FOR UPDATE",
+];
+
+const SQLITE_KEYWORDS: &[&str] = &[
+    "AUTOINCREMENT",
+    "INTEGER",
+    "BLOB",
+    "BOOLEAN",
+    "WITHOUT ROWID",
+    "VACUUM",
+    "PRAGMA",
+    "JSON_EXTRACT",
+    "JSON_SET",
+    "STRFTIME",
+];
+
+const SQLSERVER_KEYWORDS: &[&str] = &[
+    "TOP",
+    "IDENTITY",
+    "IDENTITY_INSERT",
+    "UNIQUEIDENTIFIER",
+    "INTEGER",
+    "ROWVERSION",
+    "HIERARCHYID",
+    "SQL_VARIANT",
+    "GEOMETRY",
+    "GEOGRAPHY",
+    "NVARCHAR",
+    "DATETIME2",
+    "DATETIMEOFFSET",
+    "BIT",
+    "GO",
+    "MERGE",
+    "OUTPUT",
+    "TRY_CAST",
+    "TRY_CONVERT",
+    "OPENJSON",
+    "JSON_VALUE",
+    "JSON_QUERY",
+    "NOCOUNT",
+    "XACT_ABORT",
+    "ANSI_NULLS",
+    "ANSI_PADDING",
+    "ANSI_WARNINGS",
+    "ANSI_DEFAULTS",
+    "ARITHABORT",
+    "ARITHIGNORE",
+    "QUOTED_IDENTIFIER",
+    "IMPLICIT_TRANSACTIONS",
+    "TRANSACTION ISOLATION LEVEL",
+    "DATEFIRST",
+    "DATEFORMAT",
+    "DEADLOCK_PRIORITY",
+    "LOCK_TIMEOUT",
+    "ROWCOUNT",
+    "TEXTSIZE",
+    "STATISTICS IO",
+    "STATISTICS TIME",
+    "STATISTICS XML",
+    "SHOWPLAN_ALL",
+    "SHOWPLAN_TEXT",
+    "SHOWPLAN_XML",
+    "DECLARE",
+    "EXEC",
+    "EXECUTE",
+    "PRINT",
+    "RETURN",
+    "IF",
+    "WHILE",
+    "BREAK",
+    "CONTINUE",
+    "GOTO",
+    "WAITFOR",
+    "RAISERROR",
+    "THROW",
+    "TRY",
+    "CATCH",
+    "BEGIN TRY",
+    "BEGIN CATCH",
+    "BEGIN TRANSACTION",
+    "COMMIT TRANSACTION",
+    "ROLLBACK TRANSACTION",
+    "SAVE TRANSACTION",
+    "TRIGGER",
+    "PROCEDURE",
+    "FUNCTION",
+    "RETURNS",
+    "PIVOT",
+    "UNPIVOT",
+    "CROSS APPLY",
+    "OUTER APPLY",
+    "OPTION",
+    "RECOMPILE",
+    "MAXRECURSION",
+    "IIF",
+    "CHOOSE",
+    "STRING_AGG",
+    "OBJECT_ID",
+    "SCOPE_IDENTITY",
+    "IDENT_CURRENT",
+    "SP_EXECUTESQL",
+    "SYSTEM_USER",
+    "SESSION_USER",
+    "CURRENT_USER",
+    "USER_NAME",
+    "SCHEMA_NAME",
+    "DATABASEPROPERTYEX",
+    "XACT_STATE",
+    "ERROR_MESSAGE",
+    "ERROR_NUMBER",
+    "ERROR_SEVERITY",
+    "ERROR_STATE",
+    "ERROR_LINE",
+    "ERROR_PROCEDURE",
+];
+
+const ORACLE_KEYWORDS: &[&str] = &[
+    "BULK COLLECT",
+    "CONNECT BY",
+    "DATABASE LINK",
+    "EXECUTE IMMEDIATE",
+    "FLASHBACK",
+    "FOR UPDATE",
+    "MATERIALIZED VIEW",
+    "MERGE",
+    "MINUS",
+    "ORDER SIBLINGS BY",
+    "OR REPLACE",
+    "PACKAGE BODY",
+    "PURGE",
+    "RETURNING INTO",
+    "SEQUENCE",
+    "START WITH",
+    "TYPE BODY",
+    "BFILE",
+    "BINARY_DOUBLE",
+    "BINARY_FLOAT",
+    "BLOB",
+    "CLOB",
+    "DOUBLE PRECISION",
+    "INTERVAL DAY TO SECOND",
+    "INTERVAL YEAR TO MONTH",
+    "LONG",
+    "LONG RAW",
+    "NCLOB",
+    "NUMBER",
+    "NVARCHAR2",
+    "RAW",
+    "ROWID",
+    "TIMESTAMP WITH LOCAL TIME ZONE",
+    "TIMESTAMP WITH TIME ZONE",
+    "UROWID",
+    "VARCHAR2",
+    "XMLTYPE",
+];
+
+const CLICKHOUSE_KEYWORDS: &[&str] = &[
+    "COMMENT",
+    "FINAL",
+    "PREWHERE",
+    "SAMPLE",
+    "TOTALS",
+    "ROLLUP",
+    "CUBE",
+    "GLOBAL",
+    "ARRAY",
+    "ENGINE",
+    "PARTITION",
+    "TTL",
+    "CODEC",
+    "SETTINGS",
+    "FORMAT",
+    "OUTFILE",
+    "ATTACH",
+    "DETACH",
+    "OPTIMIZE",
+    "SYSTEM",
+    "KILL",
+    "MATERIALIZED",
+    "PROJECTION",
+    "GRANULARITY",
+];
+
+const DB2_KEYWORDS: &[&str] = &["FETCH FIRST", "OPTIMIZE FOR", "WITH UR"];
 
 /// Keywords that end a `SELECT`'s table list.
 const FROM_CLAUSE_END: &[&str] = &[
@@ -466,6 +838,10 @@ pub struct SqlCompletionContext {
     pub tables: Vec<SqlTableRef>,
     /// Whether the caret is inside a string literal or comment, where completion is suppressed.
     pub suppress: bool,
+    /// The first SQL word after the caret in the current statement, when only whitespace or
+    /// comments separate them. Completion uses it so a multi-word command does not duplicate a
+    /// word already present after the caret (`ORD| BY id` suggests `ORDER`, not `ORDER BY`).
+    pub following_word: Option<String>,
 }
 
 /// Analyze `sql` at `caret` (a byte offset) for context-aware completion. The whole statement
@@ -498,7 +874,47 @@ pub fn completion_context(sql: &str, caret: usize, dialect: DriverDialect) -> Sq
         kind,
         tables,
         suppress: in_string_or_comment(sql, end),
+        following_word: following_word_after(sql, end, dialect),
     }
+}
+
+/// The first unquoted word after `caret`, when only whitespace and comments separate them from
+/// the caret: returns `None` at punctuation (including `;`) or the end of input.
+fn following_word_after(sql: &str, caret: usize, dialect: DriverDialect) -> Option<String> {
+    let mut rest = sql.get(caret..)?;
+    loop {
+        rest = rest.trim_start();
+        if let Some(after) = rest.strip_prefix("--") {
+            rest = after.split_once('\n').map_or("", |(_, next)| next);
+            continue;
+        }
+        if dialect == DriverDialect::Mysql
+            && let Some(after) = rest.strip_prefix('#').or_else(|| rest.strip_prefix("//"))
+        {
+            rest = after.split_once('\n').map_or("", |(_, next)| next);
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("/*") {
+            rest = after.split_once("*/").map_or("", |(_, next)| next);
+            continue;
+        }
+        break;
+    }
+    let mut characters = rest.chars();
+    let first = characters.next()?;
+    if !first.is_ascii_alphabetic() && first != '_' {
+        return None;
+    }
+    let mut word = String::new();
+    word.push(first);
+    for character in characters {
+        if character.is_ascii_alphanumeric() || matches!(character, '_' | '$') {
+            word.push(character);
+        } else {
+            break;
+        }
+    }
+    Some(word.to_ascii_uppercase())
 }
 
 /// Clause keywords after whose following whitespace completion should open.
@@ -1482,6 +1898,87 @@ mod tests {
                 .suppress
         );
         assert!(!completion_context("SELECT a.", "SELECT a.".len(), DriverDialect::Mysql).suppress);
+    }
+
+    #[test]
+    fn detects_the_word_after_the_caret_for_phrase_completion() {
+        let dialect = DriverDialect::Mysql;
+        let sql = "SELECT * FROM users ORD BY id";
+        let caret = "SELECT * FROM users ORD".len();
+        assert_eq!(
+            completion_context(sql, caret, dialect)
+                .following_word
+                .as_deref(),
+            Some("BY")
+        );
+        let sql = "SELECT * FROM users CR /* comment */ JOIN orders";
+        let caret = "SELECT * FROM users CR".len();
+        assert_eq!(
+            completion_context(sql, caret, dialect)
+                .following_word
+                .as_deref(),
+            Some("JOIN")
+        );
+        let sql = "SELECT * FROM users CR; SELECT * FROM orders";
+        let caret = "SELECT * FROM users CR".len();
+        assert_eq!(completion_context(sql, caret, dialect).following_word, None);
+        let sql = "SELECT * FROM users CR";
+        assert_eq!(
+            completion_context(sql, sql.len(), dialect).following_word,
+            None
+        );
+    }
+
+    #[test]
+    fn common_keywords_cover_dbxs_everyday_clauses() {
+        for keyword in [
+            "ORDER BY",
+            "GROUP BY",
+            "PARTITION BY",
+            "LEFT JOIN",
+            "LEFT OUTER JOIN",
+            "RIGHT JOIN",
+            "INNER JOIN",
+            "FULL OUTER JOIN",
+            "CROSS JOIN",
+            "NATURAL JOIN",
+            "PRIMARY KEY",
+            "FOREIGN KEY",
+            "UNION ALL",
+            "INSERT INTO",
+            "WITH",
+            "RECURSIVE",
+            "OVER",
+            "ROLLUP",
+            "CUBE",
+            "FETCH",
+            "FIRST",
+            "ROWS",
+            "ONLY",
+            "SAVEPOINT",
+            "PROCEDURE",
+            "FUNCTION",
+            "TRIGGER",
+            "EXPLAIN",
+            "ANALYZE",
+            "TRUNCATE",
+        ] {
+            assert!(
+                is_common_keyword(keyword),
+                "missing common keyword {keyword}"
+            );
+        }
+    }
+
+    #[test]
+    fn dialect_keywords_include_dbxs_engine_specific_phrases() {
+        assert!(dialect_keywords(DriverDialect::Mysql).contains(&"ON DUPLICATE KEY UPDATE"));
+        assert!(dialect_keywords(DriverDialect::Postgres).contains(&"ON CONFLICT"));
+        assert!(dialect_keywords(DriverDialect::Sqlite).contains(&"WITHOUT ROWID"));
+        assert!(dialect_keywords(DriverDialect::SqlServer).contains(&"CROSS APPLY"));
+        assert!(dialect_keywords(DriverDialect::SqlServer).contains(&"BEGIN TRY"));
+        assert!(dialect_keywords(DriverDialect::Oracle).contains(&"ORDER SIBLINGS BY"));
+        assert!(dialect_keywords(DriverDialect::ClickHouse).contains(&"PREWHERE"));
     }
 
     #[test]

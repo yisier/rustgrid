@@ -517,18 +517,37 @@ fn build_items(
     }
 
     // 3. Keywords and 4. functions: built-ins plus the connection's stored functions. The everyday
-    // keywords are offered first, in their curated (most-typed first) order, so a shared prefix
-    // leads with the word in every statement; the rest of the language's keywords follow, and
-    // functions last.
+    // keywords (including dialect keywords and multi-word clauses such as `ORDER BY` / `LEFT JOIN`)
+    // are offered first, in their curated (most-typed first) order, so a shared prefix leads with
+    // the word in every statement; the rest of the language's keywords follow, and functions last.
     if qualifier.is_none() {
+        let following = context.following_word.as_deref();
+        let builtin_functions = sql::functions_for(scope.dialect);
         for keyword in sql::COMMON_KEYWORDS {
+            if !phrase_fits_following(keyword, following) {
+                continue;
+            }
+            items.push((
+                GROUP_COMMON_KEYWORDS,
+                completion_item(keyword, "keyword", CompletionItemKind::KEYWORD),
+            ));
+        }
+        for keyword in sql::dialect_keywords(scope.dialect) {
+            if sql::is_common_keyword(keyword)
+                || builtin_functions
+                    .iter()
+                    .any(|function| function.eq_ignore_ascii_case(keyword))
+                || !phrase_fits_following(keyword, following)
+            {
+                continue;
+            }
             items.push((
                 GROUP_COMMON_KEYWORDS,
                 completion_item(keyword, "keyword", CompletionItemKind::KEYWORD),
             ));
         }
         for keyword in sql::keywords() {
-            if sql::is_common_keyword(keyword) {
+            if sql::is_common_keyword(keyword) || !phrase_fits_following(keyword, following) {
                 continue;
             }
             items.push((
@@ -536,7 +555,7 @@ fn build_items(
                 completion_item(keyword, "keyword", CompletionItemKind::KEYWORD),
             ));
         }
-        for function in sql::functions_for(scope.dialect).iter().copied() {
+        for function in builtin_functions {
             items.push((
                 GROUP_FUNCTIONS,
                 completion_item(function, "function", CompletionItemKind::FUNCTION),
@@ -561,6 +580,19 @@ fn build_items(
     }
 
     rank_items(items, &context.prefix, column_position)
+}
+
+/// Whether a keyword candidate still applies when `following` is the word after the caret:
+/// completing a multi-word command in front of its last word would duplicate that word, so
+/// `ORD| BY id` offers `ORDER`, not `ORDER BY`.
+fn phrase_fits_following(label: &str, following: Option<&str>) -> bool {
+    let Some(following) = following else {
+        return true;
+    };
+    match label.rsplit_once(' ') {
+        Some((_, last)) => !last.eq_ignore_ascii_case(following),
+        None => true,
+    }
 }
 
 /// Filter `items` by the typed `prefix`, de-duplicate, rank them and keep the popup's 64 closest
@@ -1092,7 +1124,11 @@ mod tests {
     }
 
     fn labels_for(source: &CompletionSource, sql: &str) -> Vec<String> {
-        let context = crate::sql::completion_context(sql, sql.len(), DriverDialect::Mysql);
+        labels_for_at(source, sql, sql.len())
+    }
+
+    fn labels_for_at(source: &CompletionSource, sql: &str, caret: usize) -> Vec<String> {
+        let context = crate::sql::completion_context(sql, caret, DriverDialect::Mysql);
         build_items(source, &context)
             .into_iter()
             .map(|item| item.label)
@@ -1108,15 +1144,24 @@ mod tests {
             .and_then(|item| item.detail)
     }
 
-    /// The labels offered for `sql` against an empty catalog of `dialect`: only the built-in
-    /// keywords and functions.
-    fn labels_for_dialect(dialect: DriverDialect, sql: &str) -> Vec<String> {
-        let source = empty_catalog_source_for(dialect);
-        let context = crate::sql::completion_context(sql, sql.len(), dialect);
-        build_items(&source, &context)
+    /// The labels offered for `sql` at `caret` against `source` using `dialect`.
+    fn labels_for_dialect_text(
+        source: &CompletionSource,
+        sql: &str,
+        caret: usize,
+        dialect: DriverDialect,
+    ) -> Vec<String> {
+        let context = crate::sql::completion_context(sql, caret, dialect);
+        build_items(source, &context)
             .into_iter()
             .map(|item| item.label)
             .collect()
+    }
+
+    /// The labels offered for `sql` against an empty catalog of `dialect`: only the built-in
+    /// keywords and functions.
+    fn labels_for_dialect(dialect: DriverDialect, sql: &str) -> Vec<String> {
+        labels_for_dialect_text(&empty_catalog_source_for(dialect), sql, sql.len(), dialect)
     }
 
     #[test]
@@ -1246,6 +1291,67 @@ mod tests {
         assert!(
             matches!((column, keyword), (Some(column), Some(keyword)) if column < keyword),
             "the statement's own fields lead the keywords: {labels:?}"
+        );
+    }
+
+    #[test]
+    fn multi_word_common_commands_are_offered() {
+        let source = empty_catalog_source();
+        let labels = labels_for(&source, "SELECT * FROM users ORD");
+        assert!(labels.contains(&"ORDER".to_string()), "{labels:?}");
+        assert!(labels.contains(&"ORDER BY".to_string()), "{labels:?}");
+
+        let labels = labels_for(&source, "SELECT * FROM users GRO");
+        assert!(labels.contains(&"GROUP".to_string()), "{labels:?}");
+        assert!(labels.contains(&"GROUP BY".to_string()), "{labels:?}");
+
+        let labels = labels_for(&source, "SELECT * FROM users LEF");
+        assert!(labels.contains(&"LEFT JOIN".to_string()), "{labels:?}");
+        assert!(
+            labels.contains(&"LEFT OUTER JOIN".to_string()),
+            "{labels:?}"
+        );
+
+        let labels = labels_for(&source, "SELECT * FROM users UNIO");
+        assert!(labels.contains(&"UNION ALL".to_string()), "{labels:?}");
+    }
+
+    #[test]
+    fn a_multi_word_command_does_not_duplicate_a_word_already_after_the_caret() {
+        let source = empty_catalog_source();
+        let sql = "SELECT * FROM users u ORD BY id";
+        let labels = labels_for_at(&source, sql, "SELECT * FROM users u ORD".len());
+        assert_eq!(labels.first().map(String::as_str), Some("ORDER"));
+        assert!(!labels.contains(&"ORDER BY".to_string()), "{labels:?}");
+
+        let sql = "SELECT * FROM users u LEF JOIN orders o";
+        let labels = labels_for_at(&source, sql, "SELECT * FROM users u LEF".len());
+        assert_eq!(labels.first().map(String::as_str), Some("LEFT"));
+        assert!(!labels.contains(&"LEFT JOIN".to_string()), "{labels:?}");
+
+        let sql = "CREATE TABLE t (id INT PRIM KEY)";
+        let labels = labels_for_at(&source, sql, "CREATE TABLE t (id INT PRIM".len());
+        assert_eq!(labels.first().map(String::as_str), Some("PRIMARY"));
+        assert!(!labels.contains(&"PRIMARY KEY".to_string()), "{labels:?}");
+    }
+
+    #[test]
+    fn dialect_keywords_are_offered_for_their_engine() {
+        let labels = labels_for_dialect(DriverDialect::SqlServer, "SELECT * FROM users BEG");
+        assert!(labels.contains(&"BEGIN TRY".to_string()), "{labels:?}");
+        let labels = labels_for_dialect(DriverDialect::SqlServer, "SELECT * FROM users STA");
+        assert!(labels.contains(&"STATISTICS IO".to_string()), "{labels:?}");
+
+        let labels = labels_for_dialect(DriverDialect::Postgres, "SELECT * FROM users ON");
+        assert!(labels.contains(&"ON CONFLICT".to_string()), "{labels:?}");
+
+        let labels = labels_for_dialect(DriverDialect::Mysql, "SELECT * FROM users DUPLI");
+        assert!(labels.contains(&"DUPLICATE KEY".to_string()), "{labels:?}");
+
+        let labels = labels_for_dialect(DriverDialect::Oracle, "SELECT * FROM users ORD");
+        assert!(
+            labels.contains(&"ORDER SIBLINGS BY".to_string()),
+            "{labels:?}"
         );
     }
 
