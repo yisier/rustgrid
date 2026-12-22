@@ -2990,33 +2990,47 @@ impl AppView {
         .detach();
     }
 
-    /// Remember a table for Ctrl+C / Ctrl+V duplication.
+    /// Remember one or more tables for Ctrl+C / Ctrl+V duplication.
     pub(super) fn set_table_clipboard(
         &mut self,
         connection_index: usize,
         database_index: usize,
-        name: String,
+        names: Vec<String>,
     ) {
+        if names.is_empty() {
+            return;
+        }
         self.table_clipboard = Some(TableClipboard {
             connection_index,
             database_index,
-            name,
+            names,
         });
     }
 
-    /// Duplicate the copied table (structure and data) in the database it came from, asking for
-    /// the new table name first.
+    /// Duplicate the copied table(s) (structure and data) in the database they came from. A
+    /// single copied table asks for its new name in a dialog; a multi-selection copies every
+    /// table under its automatic `<name>-copy[N]` name.
     pub(super) fn paste_table_clipboard(&mut self, cx: &mut Context<'_, Self>) {
         let Some(clipboard) = self.table_clipboard.clone() else {
             return;
         };
-        self.begin_copy_table(
-            clipboard.connection_index,
-            clipboard.database_index,
-            clipboard.name,
-            true,
-            cx,
-        );
+        if clipboard.names.len() > 1 {
+            self.copy_tables(
+                clipboard.connection_index,
+                clipboard.database_index,
+                clipboard.names,
+                true,
+                cx,
+            );
+        } else if let Some(name) = clipboard.names.into_iter().next() {
+            self.begin_copy_table(
+                clipboard.connection_index,
+                clipboard.database_index,
+                name,
+                true,
+                cx,
+            );
+        }
     }
 
     /// Ask for the new table name before copying `name` (structure and, when `include_data`, its

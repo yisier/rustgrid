@@ -598,12 +598,12 @@ struct BackupClipboard {
     path: std::path::PathBuf,
 }
 
-/// An in-app copy of a table, so Ctrl+C / Ctrl+V duplicates its structure and data.
+/// An in-app copy of one or more tables, so Ctrl+C / Ctrl+V duplicates their structure and data.
 #[derive(Clone)]
 struct TableClipboard {
     connection_index: usize,
     database_index: usize,
-    name: String,
+    names: Vec<String>,
 }
 
 /// A saved-query `.sql` file discovered under the config dir's `queries/` tree.

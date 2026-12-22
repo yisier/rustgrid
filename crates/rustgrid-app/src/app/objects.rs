@@ -3174,7 +3174,7 @@ impl ObjectPane {
     }
 
     /// Ctrl/Cmd+C copies the selected object name(s) to the system clipboard (one per line for a
-    /// multi-selection) and, for SQL tables, remembers the first selected table for Ctrl/Cmd+V
+    /// multi-selection) and, for SQL tables, remembers all selected tables for Ctrl/Cmd+V
     /// duplication.
     fn object_copy(&mut self, cx: &mut Context<'_, Self>) {
         let mut names = self
@@ -3187,9 +3187,9 @@ impl ObjectPane {
         {
             names.push(name);
         }
-        let Some(first) = names.first().cloned() else {
+        if names.is_empty() {
             return;
-        };
+        }
         cx.write_to_clipboard(ClipboardItem::new_string(names.join("\n")));
         if self.category != Category::Tables {
             return;
@@ -3201,7 +3201,7 @@ impl ObjectPane {
                 if !app.driver_supports(connection_index, DriverCapability::KeyValue)
                     && !app.driver_supports(connection_index, DriverCapability::Documents)
                 {
-                    app.set_table_clipboard(connection_index, database_index, first);
+                    app.set_table_clipboard(connection_index, database_index, names);
                 }
             });
         }

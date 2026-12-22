@@ -1265,7 +1265,7 @@ impl TreePane {
             return;
         };
         app.update(cx, |app, _| {
-            app.set_table_clipboard(connection_index, database_index, name);
+            app.set_table_clipboard(connection_index, database_index, vec![name]);
         });
     }
 
