@@ -3008,20 +3008,28 @@ impl AppView {
     }
 
     /// Duplicate the copied table(s) (structure and data) in the database they came from. A
-    /// single copied table asks for its new name in a dialog; a multi-selection copies every
-    /// table under its automatic `<name>-copy[N]` name.
+    /// single copied table asks for its new name in a dialog; a multi-selection asks for
+    /// confirmation before copying every table under its automatic `<name>-copy[N]` name.
     pub(super) fn paste_table_clipboard(&mut self, cx: &mut Context<'_, Self>) {
         let Some(clipboard) = self.table_clipboard.clone() else {
             return;
         };
         if clipboard.names.len() > 1 {
-            self.copy_tables(
-                clipboard.connection_index,
-                clipboard.database_index,
-                clipboard.names,
-                true,
-                cx,
-            );
+            if self.connection_arc(clipboard.connection_index).is_none()
+                || self
+                    .database_name(clipboard.connection_index, clipboard.database_index)
+                    .is_none()
+                || self.driver_supports(clipboard.connection_index, DriverCapability::KeyValue)
+                || self.driver_supports(clipboard.connection_index, DriverCapability::Documents)
+            {
+                return;
+            }
+            self.copy_tables_confirm = Some(CopyTablesConfirm {
+                connection_index: clipboard.connection_index,
+                database_index: clipboard.database_index,
+                names: clipboard.names,
+            });
+            cx.notify();
         } else if let Some(name) = clipboard.names.into_iter().next() {
             self.begin_copy_table(
                 clipboard.connection_index,
@@ -3031,6 +3039,25 @@ impl AppView {
                 cx,
             );
         }
+    }
+
+    pub(super) fn confirm_copy_tables(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(confirm) = self.copy_tables_confirm.take() else {
+            return;
+        };
+        self.copy_tables(
+            confirm.connection_index,
+            confirm.database_index,
+            confirm.names,
+            true,
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub(super) fn cancel_copy_tables(&mut self, cx: &mut Context<'_, Self>) {
+        self.copy_tables_confirm = None;
+        cx.notify();
     }
 
     /// Ask for the new table name before copying `name` (structure and, when `include_data`, its

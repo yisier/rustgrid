@@ -47,6 +47,8 @@ impl AppView {
             Some(DialogKind::CreateTable)
         } else if self.copy_table_dialog.is_some() {
             Some(DialogKind::CopyTable)
+        } else if self.copy_tables_confirm.is_some() {
+            Some(DialogKind::CopyTablesConfirm)
         } else if self.collection_dialog.is_some() {
             Some(DialogKind::Collection)
         } else if self.password_prompt.is_some() {
@@ -85,6 +87,7 @@ impl AppView {
             Some(DialogKind::Schema) => self.open_schema_dialog(window, cx),
             Some(DialogKind::CreateTable) => self.open_create_table_modal(window, cx),
             Some(DialogKind::CopyTable) => self.open_copy_table_modal(window, cx),
+            Some(DialogKind::CopyTablesConfirm) => self.open_copy_tables_confirm_dialog(window, cx),
             Some(DialogKind::Collection) => self.open_collection_modal(window, cx),
             Some(DialogKind::Password) => self.open_password_prompt(window, cx),
             Some(DialogKind::SaveQuery) => self.open_save_query_dialog(window, cx),
@@ -254,6 +257,78 @@ impl AppView {
                 )
                 .on_close(move |_, _, cx| {
                     let _ = on_close.update(cx, |app, cx| app.cancel_delete(cx));
+                })
+        });
+    }
+
+    /// Confirm a multi-table Ctrl+V paste before copying every selected table.
+    fn open_copy_tables_confirm_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let app = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let count = app
+                .read(cx)
+                .copy_tables_confirm
+                .as_ref()
+                .map(|confirm| confirm.names.len())
+                .unwrap_or(0);
+            let theme = app.read(cx).theme;
+            let message = t!("object.copy_tables_confirm", count = count).to_string();
+            let confirm_label = t!("object.copy_tables_button", count = count).to_string();
+            let on_ok = app.downgrade();
+            let on_cancel = app.downgrade();
+            let on_close = app.downgrade();
+            let footer_ok = app.downgrade();
+            let footer_cancel = app.downgrade();
+            let footer_label = confirm_label.clone();
+
+            dialog
+                .entrance(DIALOG_ENTRANCE)
+                .title(t!("object.copy_table_title").to_string())
+                .centered()
+                .content(move |content, _window, _cx| content.child(message.clone()))
+                .footer(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap_2()
+                        .w_full()
+                        .child(ui::button(
+                            "copy-tables-cancel",
+                            t!("form.cancel").to_string(),
+                            ButtonKind::Normal,
+                            theme,
+                            move |_event, _window, cx| {
+                                let _ =
+                                    footer_cancel.update(cx, |app, cx| app.cancel_copy_tables(cx));
+                            },
+                        ))
+                        .child(ui::button(
+                            "copy-tables-ok",
+                            footer_label,
+                            ButtonKind::Default,
+                            theme,
+                            move |_event, _window, cx| {
+                                let _ = footer_ok.update(cx, |app, cx| app.confirm_copy_tables(cx));
+                            },
+                        )),
+                )
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(confirm_label)
+                        .cancel_text(t!("form.cancel").to_string())
+                        .show_cancel(true)
+                        .on_ok(move |_, _, cx| {
+                            let _ = on_ok.update(cx, |app, cx| app.confirm_copy_tables(cx));
+                            true
+                        })
+                        .on_cancel(move |_, _, cx| {
+                            let _ = on_cancel.update(cx, |app, cx| app.cancel_copy_tables(cx));
+                            true
+                        }),
+                )
+                .on_close(move |_, _, cx| {
+                    let _ = on_close.update(cx, |app, cx| app.cancel_copy_tables(cx));
                 })
         });
     }

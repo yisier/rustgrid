@@ -495,6 +495,13 @@ struct CopyTableDialog {
     error: Option<String>,
 }
 
+/// Pending confirmation for a multi-table Ctrl+V paste.
+struct CopyTablesConfirm {
+    connection_index: usize,
+    database_index: usize,
+    names: Vec<String>,
+}
+
 /// The 新建/设计集合 dialog (document-store engines).
 struct CollectionDialog {
     connection_index: usize,
@@ -2406,6 +2413,8 @@ enum DialogKind {
     CreateTable,
     /// The "copy table" name prompt.
     CopyTable,
+    /// The multi-table Ctrl+V paste confirmation.
+    CopyTablesConfirm,
     /// The 新建/设计集合 dialog (document-store engines).
     Collection,
     Password,
@@ -2735,6 +2744,7 @@ pub struct AppView {
     create_table_dialog: Option<CreateTableDialog>,
     copy_table_dialog: Option<CopyTableDialog>,
     copy_table_input: Option<Entity<TextInput>>,
+    copy_tables_confirm: Option<CopyTablesConfirm>,
     create_table_input: Option<Entity<TextInput>>,
     /// The 新建/设计集合 dialog and its fields (document-store engines).
     collection_dialog: Option<CollectionDialog>,
@@ -3886,6 +3896,7 @@ impl AppView {
             create_table_input: None,
             copy_table_dialog: None,
             copy_table_input: None,
+            copy_tables_confirm: None,
             collection_dialog: None,
             collection_name_input: None,
             collection_validator_input: None,
