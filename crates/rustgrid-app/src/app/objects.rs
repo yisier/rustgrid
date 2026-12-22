@@ -3158,18 +3158,27 @@ impl ObjectPane {
         }
     }
 
-    /// Ctrl/Cmd+C remembers the selected table for Ctrl/Cmd+V duplication.
+    /// Ctrl/Cmd+C copies the selected object name(s) to the system clipboard (one per line for a
+    /// multi-selection) and, for SQL tables, remembers the first selected table for Ctrl/Cmd+V
+    /// duplication.
     fn object_copy(&mut self, cx: &mut Context<'_, Self>) {
+        let mut names = self
+            .app
+            .upgrade()
+            .map(|app| app.read(cx).objects_selection.items())
+            .unwrap_or_default();
+        if names.is_empty()
+            && let Some(name) = self.selected.clone()
+        {
+            names.push(name);
+        }
+        let Some(first) = names.first().cloned() else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(names.join("\n")));
         if self.category != Category::Tables {
             return;
         }
-        let Some(name) = self.selected.clone().or_else(|| {
-            self.app
-                .upgrade()
-                .and_then(|app| app.read(cx).objects_selection.items().into_iter().next())
-        }) else {
-            return;
-        };
         let connection_index = self.connection_index;
         let database_index = self.database_index;
         if let Some(app) = self.app.upgrade() {
@@ -3177,7 +3186,7 @@ impl ObjectPane {
                 if !app.driver_supports(connection_index, DriverCapability::KeyValue)
                     && !app.driver_supports(connection_index, DriverCapability::Documents)
                 {
-                    app.set_table_clipboard(connection_index, database_index, name);
+                    app.set_table_clipboard(connection_index, database_index, first);
                 }
             });
         }

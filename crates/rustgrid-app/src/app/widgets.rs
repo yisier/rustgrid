@@ -777,6 +777,7 @@ impl AppView {
                 let key_value = self.driver_supports(ci, DriverCapability::KeyValue);
                 let documents = self.driver_supports(ci, DriverCapability::Documents);
 
+                let copy_name = name.clone();
                 let open_shortcut = self.command_shortcut_label(
                     if pane == RowPane::Objects {
                         "objects.open"
@@ -824,6 +825,23 @@ impl AppView {
                         }),
                     ),
                 );
+                items = items.child(self.context_item(
+                    "table-copy-name",
+                    t!("object.copy_name").to_string(),
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.context_menu = None;
+                        let names = if pane == RowPane::Objects
+                            && this.objects_selection.contains(&copy_name)
+                            && this.objects_selection.items().len() > 1
+                        {
+                            this.objects_selection.items()
+                        } else {
+                            vec![copy_name.clone()]
+                        };
+                        cx.write_to_clipboard(ClipboardItem::new_string(names.join("\n")));
+                        cx.notify();
+                    }),
+                ));
 
                 // A view is designed with the view designer, exported from its data and dropped
                 // with `DROP VIEW`; it has no rows of its own, so the table-only operations
@@ -1932,10 +1950,14 @@ impl AppView {
                     .find(|grid| grid.read(cx).state.id == grid_id)
                     .cloned();
                 if let Some(grid) = grid {
-                    let (valid, on_frozen_column, has_frozen, can_hide, can_filter) = {
+                    let (valid, column_name, on_frozen_column, has_frozen, can_hide, can_filter) = {
                         let g = grid.read(cx);
                         (
                             column < g.state.visible_columns,
+                            g.state
+                                .columns
+                                .get(column)
+                                .map(|column| column.name.clone()),
                             g.state
                                 .columns
                                 .get(column)
@@ -1952,6 +1974,22 @@ impl AppView {
                     let for_hide = grid.clone();
                     let for_refresh = grid.clone();
                     let refresh_shortcut = self.command_shortcut_label("grid.refresh", os);
+                    items = items.child(if let Some(name) = column_name {
+                        self.context_item(
+                            "grid-head-copy",
+                            t!("grid.copy_column_name").to_string(),
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.context_menu = None;
+                                cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
+                                cx.notify();
+                            }),
+                        )
+                    } else {
+                        self.context_item_disabled(
+                            "grid-head-copy",
+                            t!("grid.copy_column_name").to_string(),
+                        )
+                    });
                     // 筛选 opens the WHERE panel with this field already added, the way Navicat's
                     // header menu does, so a filter can be started from the column itself.
                     items = items.child(if valid && can_filter {

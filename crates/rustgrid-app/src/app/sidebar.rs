@@ -1250,12 +1250,14 @@ impl TreePane {
         cx.notify();
     }
 
-    /// Ctrl/Cmd+C remembers the selected tree table for Ctrl/Cmd+V duplication.
+    /// Ctrl/Cmd+C copies the selected table/view name to the system clipboard and, for SQL
+    /// tables, remembers it for Ctrl/Cmd+V duplication.
     fn tree_copy(&mut self, cx: &mut Context<'_, Self>) {
         let Some((connection_index, database_index, name, is_view)) = self.selected_table.clone()
         else {
             return;
         };
+        cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
         if is_view {
             return;
         }
