@@ -317,8 +317,24 @@ impl Connection for SqliteConnection {
             .ok()
         };
 
-        let sql = format!("SELECT * FROM {qualified}{where_clause}{order} LIMIT ? OFFSET ?");
-        let mut query = sqlx::query(AssertSqlSafe(sql));
+        // List the columns explicitly instead of `SELECT *`: after an `ALTER TABLE` the grid is
+        // reloaded with the new column list, and the new SQL text cannot reuse sqlx's cached
+        // prepared statement for the old `SELECT *` (whose stale column metadata panicked when
+        // SQLite re-prepared it with the new column count). `persistent(false)` also keeps the
+        // statement from being cached, so a schema change with the same column names (a changed
+        // declared type) cannot leave stale type metadata behind either.
+        let select_list = if columns.is_empty() {
+            "*".to_string()
+        } else {
+            columns
+                .iter()
+                .map(|column| quote_identifier(&column.name))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let sql =
+            format!("SELECT {select_list} FROM {qualified}{where_clause}{order} LIMIT ? OFFSET ?");
+        let mut query = sqlx::query(AssertSqlSafe(sql)).persistent(false);
         for bind in &binds {
             query = query.bind(bind.clone());
         }
@@ -1448,9 +1464,21 @@ fn decode_cell(row: &SqliteRow, index: usize) -> CellValue {
         "REAL" => row
             .try_get::<f64, _>(index)
             .map_or(CellValue::Null, CellValue::Float),
-        "TEXT" => row
-            .try_get::<String, _>(index)
-            .map_or(CellValue::Null, CellValue::Text),
+        "TEXT" => match row.try_get::<String, _>(index) {
+            Ok(text) => CellValue::Text(text),
+            // SQLite does not enforce UTF-8: databases written by older Chinese software often
+            // store GBK/GB18030 bytes in TEXT columns. sqlx rejects those bytes as invalid UTF-8,
+            // which used to turn the whole cell into NULL (blank in the grid and editor). Decode
+            // them as GB18030 (a superset of GBK/GB2312) when the bytes are plausible text; binary
+            // payloads still fall back to `CellValue::Bytes`.
+            Err(_) => match row.try_get::<Vec<u8>, _>(index) {
+                Ok(bytes) => match decode_legacy_text(&bytes) {
+                    Some(text) => CellValue::Text(text),
+                    None => CellValue::Bytes(bytes),
+                },
+                Err(_) => CellValue::Null,
+            },
+        },
         "BLOB" => match row.try_get::<Vec<u8>, _>(index) {
             Ok(bytes) => match String::from_utf8(bytes) {
                 Ok(text) => CellValue::Text(text),
@@ -1461,6 +1489,26 @@ fn decode_cell(row: &SqliteRow, index: usize) -> CellValue {
         // Declared-type extensions (`BOOLEAN`/`DATE`/…) and unexpected classes keep the old probe.
         _ => decode_cell_fallback(row, index),
     }
+}
+
+/// Decode legacy non-UTF-8 text bytes (GB18030, a superset of GBK/GB2312). Returns `None` when
+/// the bytes are malformed for GB18030 or look binary (NUL or control characters other than common
+/// whitespace), so genuine binary payloads stay `CellValue::Bytes`.
+fn decode_legacy_text(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return Some(String::new());
+    }
+    let (text, had_errors) = encoding_rs::GB18030.decode_without_bom_handling(bytes);
+    if had_errors {
+        return None;
+    }
+    if text
+        .chars()
+        .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+    {
+        return None;
+    }
+    Some(text.into_owned())
 }
 
 fn decode_cell_fallback(row: &SqliteRow, index: usize) -> CellValue {
@@ -1484,7 +1532,13 @@ fn decode_cell_fallback(row: &SqliteRow, index: usize) -> CellValue {
     if let Ok(bytes) = row.try_get::<Vec<u8>, _>(index) {
         return match String::from_utf8(bytes) {
             Ok(text) => CellValue::Text(text),
-            Err(error) => CellValue::Bytes(error.into_bytes()),
+            Err(error) => {
+                let bytes = error.into_bytes();
+                match decode_legacy_text(&bytes) {
+                    Some(text) => CellValue::Text(text),
+                    None => CellValue::Bytes(bytes),
+                }
+            }
         };
     }
     CellValue::Null
@@ -2155,6 +2209,77 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn decodes_legacy_gbk_text_but_keeps_binary_bytes() {
+        assert_eq!(
+            super::decode_legacy_text(&[0xD6, 0xD0, 0xCE, 0xC4, 0xB2, 0xE2, 0xCA, 0xD4]).as_deref(),
+            Some("中文测试")
+        );
+        // NUL bytes are binary, not legacy text.
+        assert_eq!(super::decode_legacy_text(&[0x00, 0x41]), None);
+    }
+
+    #[tokio::test]
+    async fn fetches_legacy_gbk_text_and_survives_adding_a_column() {
+        use crate::connection::SqliteConnection;
+        use rustgrid_core::{PageRequest, RowInsert};
+
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE \"t\" (\"id\" INTEGER PRIMARY KEY, \"content\" TEXT, \"extra\" TEXT); \
+             INSERT INTO \"t\" VALUES (1, '普通文本', 'a'); \
+             INSERT INTO \"t\" VALUES (2, CAST(X'D6D0CEC4B2E2CAD4' AS TEXT), 'b');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let connection = SqliteConnection::new(pool.clone());
+
+        let page = connection
+            .fetch_page("main", "t", PageRequest::new(0, 10))
+            .await
+            .unwrap();
+        assert_eq!(page.columns.len(), 3);
+        assert_eq!(
+            page.rows[1][1],
+            rustgrid_core::CellValue::Text("中文测试".to_string())
+        );
+
+        // The grid holds a cached SELECT with arguments; adding a column must not leave that
+        // cached statement's three-column metadata behind (sqlx-sqlite panicked on the fourth
+        // column after SQLite re-prepared it).
+        sqlx::raw_sql("ALTER TABLE \"t\" ADD COLUMN \"added\" INTEGER")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let page = connection
+            .fetch_page("main", "t", PageRequest::new(0, 10))
+            .await
+            .unwrap();
+        assert_eq!(page.columns.len(), 4);
+        assert_eq!(page.rows[0].len(), 4);
+
+        // A write with arguments followed by another fetch also works.
+        connection
+            .insert_rows(
+                "main",
+                "t",
+                &[RowInsert {
+                    values: vec![
+                        ("id".to_string(), Some("3".to_string())),
+                        ("content".to_string(), Some("新行".to_string())),
+                    ],
+                }],
+            )
+            .await
+            .unwrap();
+        let page = connection
+            .fetch_page("main", "t", PageRequest::new(0, 10))
+            .await
+            .unwrap();
+        assert_eq!(page.rows.len(), 3);
     }
 
     #[test]

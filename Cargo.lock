@@ -8280,6 +8280,7 @@ name = "rustgrid-sqlite"
 version = "0.1.27"
 dependencies = [
  "async-trait",
+ "encoding_rs",
  "rustgrid-core",
  "sqlx",
  "tokio",

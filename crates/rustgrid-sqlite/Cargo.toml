@@ -10,6 +10,7 @@ authors.workspace = true
 [dependencies]
 rustgrid-core.workspace = true
 async-trait.workspace = true
+encoding_rs.workspace = true
 sqlx = { workspace = true, features = ["sqlite"] }
 
 [dev-dependencies]

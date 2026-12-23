@@ -239,9 +239,14 @@ impl CellValue {
         }
     }
 
+    /// The value as text for an editor. Text cells normalize CRLF and lone CR line breaks to LF:
+    /// editors split lines on `\n`, and a bare `\r` inside a line makes the Windows text shaper
+    /// overlay the rest of the line on top of it. Unchanged values never stage an edit because the
+    /// original comparison uses this same normalized text.
     pub fn as_edit_string(&self) -> String {
         match self {
             CellValue::Null => String::new(),
+            CellValue::Text(value) => normalize_newlines(value),
             _ => self.as_display(),
         }
     }
@@ -255,6 +260,27 @@ impl CellValue {
             _ => Some(self.as_display()),
         }
     }
+}
+
+/// Replace Windows (`\r\n`) and classic-Mac (`\r`) line breaks with `\n`, leaving every other
+/// character untouched. Avoids allocating when there is no `\r`.
+fn normalize_newlines(text: &str) -> String {
+    if !text.contains('\r') {
+        return text.to_string();
+    }
+    let mut normalized = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(character) = chars.next() {
+        if character == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            normalized.push('\n');
+        } else {
+            normalized.push(character);
+        }
+    }
+    normalized
 }
 
 /// One column of an `ORDER BY` clause. `descending` selects `DESC` vs `ASC`.
@@ -1039,6 +1065,21 @@ pub fn reference_order(tables: &[(String, Vec<String>)]) -> Vec<usize> {
         }
     }
     order
+}
+
+#[cfg(test)]
+mod cell_value_tests {
+    use super::CellValue;
+
+    #[test]
+    fn edit_strings_normalize_line_breaks() {
+        let crlf = CellValue::Text("a\r\nb\rc\n".to_string());
+        assert_eq!(crlf.as_edit_string(), "a\nb\nc\n");
+        let plain = CellValue::Text("a\nb".to_string());
+        assert_eq!(plain.as_edit_string(), "a\nb");
+        // The raw display text is kept for copying/exporting; only editor text is normalized.
+        assert_eq!(crlf.as_display(), "a\r\nb\rc\n");
+    }
 }
 
 #[cfg(test)]
