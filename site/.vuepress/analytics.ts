@@ -10,12 +10,13 @@
 // page turns are counted. `autoTrack` loads 51.LA's event SDK, which supplies LA.track for the
 // click events below.
 
+import { releaseSource } from './data/downloads'
+
 const LA_ID = '3SBXkRjX0rFDCQVr'
 const LA_CK = '3SBXkRjX0rFDCQVr'
 const LA_SDK_URL = 'https://sdk.51.la/js-sdk-pro.min.js'
 const LA_HOST = 'yisier.github.io'
 
-const RELEASES_URL = 'https://github.com/yisier/rustgrid/releases'
 const REPO_URL = 'https://github.com/yisier/rustgrid'
 
 interface LaSdk {
@@ -66,13 +67,14 @@ function report(event: string, params: EventParams): void {
 function clickEvent(anchor: HTMLAnchorElement): [string, EventParams] | undefined {
   const href = anchor.href
   const page = window.location.pathname
-  if (href === RELEASES_URL || href.startsWith(`${RELEASES_URL}/`)) {
+  const release = releaseSource(href)
+  if (release) {
     const source = anchor.closest('.vp-hero-action-button')
       ? 'hero'
       : anchor.closest('.vp-navbar, .vp-sidebar')
         ? 'nav'
         : 'content'
-    return ['download_click', { page, source }]
+    return ['download_click', { page, source, host: release }]
   }
   if (href === REPO_URL || href === `${REPO_URL}/`) {
     return ['repo_click', { page }]
@@ -80,8 +82,8 @@ function clickEvent(anchor: HTMLAnchorElement): [string, EventParams] | undefine
   return undefined
 }
 
-// One capturing listener covers every current and future link to the releases and the repository
-// (hero button, navbar Download / GitHub items, links inside the guide pages).
+// One capturing listener covers every current and future link to GitHub Releases, the CNB mirror
+// and the repository (hero button, navbar Download / GitHub items, links inside the guide pages).
 function handleClick(event: MouseEvent): void {
   const target = event.target
   const anchor = target instanceof Element ? target.closest<HTMLAnchorElement>('a[href]') : null

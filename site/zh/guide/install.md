@@ -1,6 +1,6 @@
 # 安装与首次启动
 
-RustGrid 是单个原生可执行文件：不需要安装器，也不需要额外的运行时。从 [Releases](https://github.com/yisier/rustgrid/releases/latest) 下载对应平台的压缩包，解压后直接运行 `RustGrid`。
+RustGrid 是单个原生可执行文件：不需要安装器，也不需要额外的运行时。从 [CNB Releases](https://cnb.cool/yisier1/rustgrid/-/releases/latest) 下载对应平台的压缩包，解压后直接运行 `RustGrid`。
 
 ![新建连接时选择数据库类型](./assets/zh/engines.png)
 
@@ -33,7 +33,7 @@ RustGrid 是单个原生可执行文件：不需要安装器，也不需要额�
 
 ## 更新与卸载
 
-打开 **选项 → 关于** 可以查看当前版本、检查 GitHub 上的新版本并阅读该版本的更新日志。应用会下载与当前平台匹配的安装包并原地更新。
+打开 **选项 → 关于** 可以查看当前版本、选择更新源（GitHub 或 CNB）、检查新版本并阅读该版本的更新日志。应用会从所选更新源下载与当前平台匹配的安装包并原地更新。
 
 要卸载 RustGrid，删除可执行文件或 `.app` 应用包即可。如果还想删除连接、保存的查询和备份，再单独删除配置目录。
 

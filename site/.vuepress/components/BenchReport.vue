@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { usePageData } from 'vuepress/client'
 import bench from '../data/bench.json'
 import releases from '../data/releases.json'
+import { CNB_RELEASES_URL, GITHUB_RELEASES_URL } from '../data/downloads'
 
 const page = usePageData()
 const zh = computed(() => page.value.path.startsWith('/zh/'))
@@ -150,6 +151,7 @@ const windowsSize = computed(() => {
   return row ? fmtMb(row.bytes) : '—'
 })
 const runtime = computed(() => releases.runtime ?? {})
+const downloadUrl = computed(() => (zh.value ? CNB_RELEASES_URL : GITHUB_RELEASES_URL))
 const startupText = computed(() => {
   const value = runtime.value.startup_ms
   if (!value) return null
@@ -186,12 +188,26 @@ const totalRows = computed(() => {
           <span class="stat-label">{{ t('Windows x64 download', 'Windows x64 安装包') }}</span>
         </div>
         <div class="size-bars">
-          <div v-for="row in sizes" :key="row.file" class="bar-row">
+          <a
+            v-for="row in sizes"
+            :key="row.file"
+            class="bar-row size-link"
+            :href="downloadUrl"
+            :title="t(`Download for ${row.platform}`, `下载 ${row.platform}`)"
+          >
             <span class="bar-label">{{ row.platform }}</span>
             <span class="bar-track"><span class="bar-fill" :style="{ width: `${row.width}%` }" /></span>
             <span class="bar-value">{{ row.mb }} MB</span>
-          </div>
+          </a>
         </div>
+      </div>
+      <div class="size-actions">
+        <a class="download-button" :href="downloadUrl">
+          {{ t('Download from GitHub', '从 CNB 下载') }}
+        </a>
+        <span class="muted">
+          {{ t('Windows, macOS and Linux builds', 'Windows、macOS 与 Linux 安装包') }}
+        </span>
       </div>
       <div v-if="runtime.installed_mb || startupText || memoryText" class="runtime">
         <div v-if="runtime.installed_mb" class="runtime-item">
@@ -212,8 +228,8 @@ const totalRows = computed(() => {
       </div>
       <p class="footnote">
         {{ t(
-          'Archive (zip / tar.gz) sizes from the GitHub release. Unpacked, the Windows build is a single RustGrid.exe.',
-          '以上为 GitHub Release 中压缩包（zip / tar.gz）的大小；解压后 Windows 版只有一个 RustGrid.exe。'
+          'Archive (zip / tar.gz) sizes from GitHub Releases. Unpacked, the Windows build is a single RustGrid.exe.',
+          '以上为 CNB Releases 中压缩包（zip / tar.gz）的大小；解压后 Windows 版只有一个 RustGrid.exe。'
         ) }}
       </p>
     </section>
@@ -458,6 +474,56 @@ const totalRows = computed(() => {
   font-size: 0.72rem;
 }
 
+.size-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.size-link:hover {
+  color: var(--vp-c-text-1);
+  text-decoration: none;
+}
+
+.size-link:hover .bar-label {
+  color: var(--vp-c-accent);
+}
+
+.size-link .bar-track {
+  transition: background-color 0.15s ease;
+}
+
+.size-link:hover .bar-track {
+  background: var(--vp-c-accent-soft);
+}
+
+.size-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.vp-doc .download-button {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 8px;
+  padding: 0.45rem 0.95rem;
+  background: var(--vp-c-accent-bg);
+  color: #fff;
+  font-size: 0.82rem;
+  font-weight: 600;
+  line-height: 1.4;
+  text-decoration: none;
+  transition: background-color 0.15s ease;
+}
+
+.vp-doc .download-button:hover {
+  background: var(--vp-c-accent-hover);
+  color: #fff;
+  text-decoration: none;
+}
+
 .dot {
   display: inline-block;
   width: 7px;
@@ -637,6 +703,13 @@ code {
 
   .bar-row {
     grid-template-columns: 105px minmax(40px, 1fr) 62px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .size-link .bar-track,
+  .download-button {
+    transition: none;
   }
 }
 </style>

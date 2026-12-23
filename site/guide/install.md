@@ -1,6 +1,6 @@
 # Install & first launch
 
-RustGrid is a single native executable: there is no installer and no runtime to add. Download the archive for your platform from [Releases](https://github.com/yisier/rustgrid/releases/latest), unpack it and start `RustGrid`.
+RustGrid is a single native executable: there is no installer and no runtime to add. Download the archive for your platform from [GitHub Releases](https://github.com/yisier/rustgrid/releases/latest), unpack it and start `RustGrid`.
 
 ![Choose an engine when creating the first connection](./assets/en/engines.png)
 
@@ -33,7 +33,7 @@ The password is stored only when **Remember password** is on, and it goes to the
 
 ## Updates and removal
 
-Open **Options → About** to see the current version, check GitHub for a newer release and read that release's changelog. The app downloads the asset that matches the current platform and installs it in place.
+Open **Options → About** to see the current version, choose the update source (GitHub or CNB), check for a newer release and read that release's changelog. The app downloads the asset that matches the current platform and installs it in place.
 
 To remove RustGrid, delete the executable or the `.app` bundle. The configuration directory can be removed separately if you also want to delete connections, saved queries and backups.
 
