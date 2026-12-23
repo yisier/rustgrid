@@ -1,6 +1,8 @@
 # Install & first launch
 
-RustGrid is a single native executable: there is no installer and no runtime to add. Download the archive for your platform from [GitHub Releases](https://github.com/yisier/rustgrid/releases/latest), unpack it and start `RustGrid`.
+RustGrid is a single native executable: there is no installer and no runtime to add. Download the archive for your platform directly below, unpack it and start `RustGrid`.
+
+<DownloadMenu />
 
 ![Choose an engine when creating the first connection](./assets/en/engines.png)
 

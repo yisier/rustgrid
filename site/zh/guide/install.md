@@ -1,6 +1,8 @@
 # 安装与首次启动
 
-RustGrid 是单个原生可执行文件：不需要安装器，也不需要额外的运行时。从 [CNB Releases](https://cnb.cool/yisier1/rustgrid/-/releases/latest) 下载对应平台的压缩包，解压后直接运行 `RustGrid`。
+RustGrid 是单个原生可执行文件：不需要安装器，也不需要额外的运行时。点击下方按钮直接下载对应平台的压缩包，解压后直接运行 `RustGrid`。
+
+<DownloadMenu />
 
 ![新建连接时选择数据库类型](./assets/zh/engines.png)
 

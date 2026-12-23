@@ -6,7 +6,7 @@ heroText: RustGrid
 tagline: Rust 原生数据库管理工具，布局与操作对齐 Navicat。
 actions:
   - text: 下载
-    link: https://cnb.cool/yisier1/rustgrid/-/releases/latest
+    link: https://cnb.cool/yisier1/rustgrid/-/releases/download/v0.1.27/RustGrid-0.1.27-windows-x64.zip
     type: primary
   - text: 快速开始
     link: /zh/guide/install.html
@@ -26,6 +26,8 @@ features:
     details: 驱动、连接页和表设计器都是声明式规格，新增引擎不改 UI。
 footer: Apache-2.0 · 版权所有 © 2026 yisier
 ---
+
+<DownloadMenu />
 
 <AdSlot slot="home" />
 

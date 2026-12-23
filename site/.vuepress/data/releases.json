@@ -1,36 +1,36 @@
 {
-  "version": "0.1.26",
-  "measured_at": "2026-12-19",
+  "version": "0.1.27",
+  "measured_at": "2026-12-22",
   "assets": [
     {
-      "file": "RustGrid-0.1.26-windows-x64.zip",
+      "file": "RustGrid-0.1.27-windows-x64.zip",
       "platform": "Windows x64",
-      "bytes": 11791907
+      "bytes": 11816997
     },
     {
-      "file": "RustGrid-0.1.26-windows-arm64.zip",
+      "file": "RustGrid-0.1.27-windows-arm64.zip",
       "platform": "Windows ARM64",
-      "bytes": 10503934
+      "bytes": 10525826
     },
     {
-      "file": "RustGrid-0.1.26-linux-x64.tar.gz",
+      "file": "RustGrid-0.1.27-linux-x64.tar.gz",
       "platform": "Linux x64",
-      "bytes": 15738042
+      "bytes": 15765781
     },
     {
-      "file": "RustGrid-0.1.26-linux-arm64.tar.gz",
+      "file": "RustGrid-0.1.27-linux-arm64.tar.gz",
       "platform": "Linux ARM64",
-      "bytes": 14698005
+      "bytes": 14729448
     },
     {
-      "file": "RustGrid-0.1.26-macos-x64.tar.gz",
+      "file": "RustGrid-0.1.27-macos-x64.tar.gz",
       "platform": "macOS Intel",
-      "bytes": 15150088
+      "bytes": 15180908
     },
     {
-      "file": "RustGrid-0.1.26-macos-arm64.tar.gz",
+      "file": "RustGrid-0.1.27-macos-arm64.tar.gz",
       "platform": "macOS Apple Silicon",
-      "bytes": 13736300
+      "bytes": 13758288
     }
   ],
   "runtime": {

@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { usePageData } from 'vuepress/client'
 import bench from '../data/bench.json'
 import releases from '../data/releases.json'
-import { CNB_RELEASES_URL, GITHUB_RELEASES_URL } from '../data/downloads'
+import { defaultDownloadUrl, directDownloadUrl } from '../data/downloads'
 
 const page = usePageData()
 const zh = computed(() => page.value.path.startsWith('/zh/'))
@@ -137,12 +137,14 @@ function fmtMb(bytes) {
 }
 
 const sizes = computed(() => {
+  const source = zh.value ? 'cnb' : 'github'
   const rows = [...(releases.assets ?? [])].sort((a, b) => a.bytes - b.bytes)
   const max = Math.max(...rows.map((row) => row.bytes), 1)
   return rows.map((row) => ({
     ...row,
     mb: fmtMb(row.bytes),
     width: Math.max(4, (row.bytes / max) * 100),
+    url: directDownloadUrl(source, row.file),
   }))
 })
 
@@ -151,7 +153,7 @@ const windowsSize = computed(() => {
   return row ? fmtMb(row.bytes) : '—'
 })
 const runtime = computed(() => releases.runtime ?? {})
-const downloadUrl = computed(() => (zh.value ? CNB_RELEASES_URL : GITHUB_RELEASES_URL))
+const downloadUrl = computed(() => defaultDownloadUrl(zh.value ? 'cnb' : 'github'))
 const startupText = computed(() => {
   const value = runtime.value.startup_ms
   if (!value) return null
@@ -192,8 +194,8 @@ const totalRows = computed(() => {
             v-for="row in sizes"
             :key="row.file"
             class="bar-row size-link"
-            :href="downloadUrl"
-            :title="t(`Download for ${row.platform}`, `下载 ${row.platform}`)"
+            :href="row.url"
+            :title="t(`Download ${row.file}`, `下载 ${row.file}`)"
           >
             <span class="bar-label">{{ row.platform }}</span>
             <span class="bar-track"><span class="bar-fill" :style="{ width: `${row.width}%` }" /></span>
@@ -228,8 +230,8 @@ const totalRows = computed(() => {
       </div>
       <p class="footnote">
         {{ t(
-          'Archive (zip / tar.gz) sizes from GitHub Releases. Unpacked, the Windows build is a single RustGrid.exe.',
-          '以上为 CNB Releases 中压缩包（zip / tar.gz）的大小；解压后 Windows 版只有一个 RustGrid.exe。'
+          `Archive (zip / tar.gz) sizes from GitHub Releases (version ${releases.version}); each row downloads that archive directly. Unpacked, the Windows build is a single RustGrid.exe.`,
+          `以上为 CNB Releases（版本 ${releases.version}）中压缩包（zip / tar.gz）的大小，点击条目直接下载；解压后 Windows 版只有一个 RustGrid.exe。`
         ) }}
       </p>
     </section>
