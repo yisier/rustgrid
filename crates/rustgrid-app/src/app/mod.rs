@@ -5783,8 +5783,9 @@ fn sync_kit_text_color(theme: Theme, cx: &mut App) {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.track_session(cx);
-        // A disabled main tab (Users/Functions on an engine without them, Backups on a StarRocks
-        // compatibility connection) must not stay active after the connection scope changes.
+        // A main tab the current connection cannot use (Users/Functions/Sequences/Backups hidden
+        // on engines without them, or a tab needing an open database) must not stay active after
+        // the connection scope changes.
         let main_tab = self.main_tab;
         if !self.main_tab_usable(main_tab, cx) {
             self.main_tab = MainTab::Tables;

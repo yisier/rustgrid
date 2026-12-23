@@ -258,6 +258,11 @@ impl AppView {
             if compact && !matches!(tab, MainTab::Tables | MainTab::Queries) {
                 continue;
             }
+            // Tabs the engine cannot offer are hidden from the ribbon instead of shown greyed
+            // out; a supported tab that still needs an open database stays visible and disabled.
+            if !self.main_tab_supported(tab, cx) {
+                continue;
+            }
             let label = if documents && tab == MainTab::Tables {
                 t!("main.collections").to_string()
             } else {
@@ -404,45 +409,77 @@ impl AppView {
         }
     }
 
+    /// The connection whose capabilities decide whether a main tab exists for the engine:
+    /// Users follows the accounts scope, Functions/Sequences the open object pane (falling back
+    /// to the active tab's connection), Backups the tree's backup scope. `None` means there is no
+    /// connection context yet.
+    fn main_tab_connection_index(&self, tab: MainTab, cx: &App) -> Option<usize> {
+        match tab {
+            MainTab::Users => self.users_connection_index(cx),
+            MainTab::Functions | MainTab::Sequences => self
+                .object_pane
+                .as_ref()
+                .map(|pane| pane.read(cx).connection_index)
+                .or_else(|| self.active_connection_index(cx)),
+            MainTab::Backups => self
+                .backup_scope(cx)
+                .map(|(index, _, _)| index)
+                .or_else(|| {
+                    let selected = self.tree_pane.read(cx).selected.clone()?;
+                    parse_tree_scope(&selected)
+                        .map(|(index, _, _)| index)
+                        .or_else(|| parse_scope_id(&selected).map(|(index, _)| index))
+                        .or_else(|| {
+                            selected
+                                .strip_prefix("conn-")
+                                .and_then(|rest| rest.split('-').next())
+                                .and_then(|value| value.parse().ok())
+                        })
+                }),
+            _ => None,
+        }
+    }
+
+    /// Whether the engine in scope offers this main tab at all. Tabs an engine cannot support
+    /// are hidden from the ribbon; a supported tab that still needs an open database stays
+    /// visible and disabled (see [`Self::main_tab_usable`]).
+    pub(super) fn main_tab_supported(&self, tab: MainTab, cx: &App) -> bool {
+        match tab {
+            MainTab::Users => self
+                .main_tab_connection_index(tab, cx)
+                .is_none_or(|index| self.driver_supports(index, DriverCapability::Users)),
+            MainTab::Functions => self
+                .main_tab_connection_index(tab, cx)
+                .is_none_or(|index| self.driver_supports(index, DriverCapability::Routines)),
+            MainTab::Sequences => self
+                .main_tab_connection_index(tab, cx)
+                .is_none_or(|index| self.driver_supports(index, DriverCapability::Sequences)),
+            MainTab::Backups => self
+                .main_tab_connection_index(tab, cx)
+                .is_none_or(|index| self.driver_supports_backup(index)),
+            _ => true,
+        }
+    }
+
     /// Whether a main tab applies to the connection it would read from. Users/Functions are
-    /// disabled on engines without accounts or stored routines (SQLite).
+    /// disabled on engines without accounts or stored routines (SQLite); those engines hide the
+    /// tabs entirely (see [`Self::main_tab_supported`]).
     pub(super) fn main_tab_usable(&self, tab: MainTab, cx: &App) -> bool {
         match tab {
             MainTab::Users => self
-                .users_connection_index(cx)
-                .map(|index| self.driver_supports(index, DriverCapability::Users))
-                .unwrap_or(false),
+                .main_tab_connection_index(tab, cx)
+                .is_some_and(|index| self.driver_supports(index, DriverCapability::Users)),
             MainTab::Functions => self
                 .object_pane
                 .as_ref()
                 .map(|pane| pane.read(cx).connection_index)
-                .map(|index| self.driver_supports(index, DriverCapability::Routines))
-                .unwrap_or(false),
+                .is_some_and(|index| self.driver_supports(index, DriverCapability::Routines)),
             MainTab::Sequences => self
-                .object_pane
-                .as_ref()
-                .map(|pane| pane.read(cx).connection_index)
-                .or_else(|| self.active_connection_index(cx))
-                .map(|index| self.driver_supports(index, DriverCapability::Sequences))
-                .unwrap_or(false),
-            MainTab::Backups => {
-                let index = self
-                    .backup_scope(cx)
-                    .map(|(index, _, _)| index)
-                    .or_else(|| {
-                        let selected = self.tree_pane.read(cx).selected.clone()?;
-                        parse_tree_scope(&selected)
-                            .map(|(index, _, _)| index)
-                            .or_else(|| parse_scope_id(&selected).map(|(index, _)| index))
-                            .or_else(|| {
-                                selected
-                                    .strip_prefix("conn-")
-                                    .and_then(|rest| rest.split('-').next())
-                                    .and_then(|value| value.parse().ok())
-                            })
-                    });
-                index.is_none_or(|index| self.driver_supports_backup(index))
-            }
+                .main_tab_connection_index(tab, cx)
+                .is_some_and(|index| self.driver_supports(index, DriverCapability::Sequences)),
+            MainTab::Backups => self
+                .main_tab_connection_index(tab, cx)
+                .is_none_or(|index| self.driver_supports_backup(index)),
             _ => true,
         }
     }
@@ -796,5 +833,111 @@ pub(super) fn open_in_browser(url: &str) {
     #[cfg(not(any(target_os = "windows", target_os = "macos", unix)))]
     {
         let _ = url;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::{ConnectionNode, ConnectionStatus, Loadable};
+    use gpui::AppContext;
+    use rustgrid_core::{ConnectionProfile, DriverId, DriverRegistry};
+    use std::sync::Arc;
+
+    fn profile(id: &str, driver: &str) -> ConnectionProfile {
+        ConnectionProfile {
+            id: id.to_string(),
+            name: id.to_string(),
+            driver: DriverId::new(driver),
+            host: String::new(),
+            port: 0,
+            username: String::new(),
+            database: None,
+            options: Default::default(),
+            settings: Default::default(),
+        }
+    }
+
+    fn node(id: &str, driver: &str) -> ConnectionNode {
+        ConnectionNode {
+            profile: profile(id, driver),
+            password: None,
+            password_saved: false,
+            status: ConnectionStatus::Disconnected,
+            databases: Loadable::Idle,
+            expanded: false,
+        }
+    }
+
+    /// Capability-gated main tabs are hidden for engines that lack them, while tabs that are
+    /// merely waiting for an open database stay in `main_tab_usable` as visible-but-disabled.
+    #[gpui_kit::test]
+    fn unsupported_main_tabs_are_hidden_per_engine(cx: &mut gpui::TestAppContext) {
+        let path = std::env::temp_dir().join(format!(
+            "rustgrid-main-tabs-{}-{}",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let config = Arc::new(ConfigStore::with_root(&path));
+        let mut registry = DriverRegistry::new();
+        registry.register(Arc::new(rustgrid_mysql::MysqlDriver::new()));
+        registry.register(Arc::new(rustgrid_mysql::MariaDbDriver::new()));
+        registry.register(Arc::new(rustgrid_sqlite::SqliteDriver::new()));
+        registry.register(Arc::new(rustgrid_clickhouse::ClickHouseDriver::new()));
+        let app = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.new(|cx| AppView::new(Arc::new(registry), config, Arc::new(Runtime::new()), cx))
+        });
+        app.update(cx, |app, cx| {
+            app.connections = vec![
+                node("mysql", "mysql"),
+                node("sqlite", "sqlite"),
+                node("clickhouse", "clickhouse"),
+                node("mariadb", "mariadb"),
+            ];
+
+            // SQLite has no accounts, routines or sequences; backups are supported.
+            app.tree_pane.update(cx, |tree, _| {
+                tree.selected = Some("conn-1".to_string());
+            });
+            assert!(app.main_tab_supported(MainTab::Tables, cx));
+            assert!(!app.main_tab_supported(MainTab::Users, cx));
+            assert!(!app.main_tab_supported(MainTab::Functions, cx));
+            assert!(!app.main_tab_supported(MainTab::Sequences, cx));
+            assert!(app.main_tab_supported(MainTab::Backups, cx));
+            // The hidden tabs are also unusable, so a stale selection falls back to Tables.
+            assert!(!app.main_tab_usable(MainTab::Sequences, cx));
+
+            // MySQL has accounts/routines/backups but no sequences.
+            app.tree_pane.update(cx, |tree, _| {
+                tree.selected = Some("conn-0".to_string());
+            });
+            assert!(app.main_tab_supported(MainTab::Users, cx));
+            assert!(app.main_tab_supported(MainTab::Functions, cx));
+            assert!(!app.main_tab_supported(MainTab::Sequences, cx));
+            assert!(app.main_tab_supported(MainTab::Backups, cx));
+            // Functions/Sequences still stay disabled until a database pane is open.
+            assert!(!app.main_tab_usable(MainTab::Functions, cx));
+
+            // MariaDB supports every capability-gated tab (including sequences).
+            app.tree_pane.update(cx, |tree, _| {
+                tree.selected = Some("conn-3".to_string());
+            });
+            assert!(app.main_tab_supported(MainTab::Users, cx));
+            assert!(app.main_tab_supported(MainTab::Functions, cx));
+            assert!(app.main_tab_supported(MainTab::Sequences, cx));
+            assert!(app.main_tab_supported(MainTab::Backups, cx));
+
+            // ClickHouse has no accounts, routines, sequences or backups.
+            app.tree_pane.update(cx, |tree, _| {
+                tree.selected = Some("conn-2".to_string());
+            });
+            assert!(app.main_tab_supported(MainTab::Tables, cx));
+            assert!(!app.main_tab_supported(MainTab::Users, cx));
+            assert!(!app.main_tab_supported(MainTab::Functions, cx));
+            assert!(!app.main_tab_supported(MainTab::Sequences, cx));
+            assert!(!app.main_tab_supported(MainTab::Backups, cx));
+        });
+        let _ = std::fs::remove_dir_all(path);
     }
 }
