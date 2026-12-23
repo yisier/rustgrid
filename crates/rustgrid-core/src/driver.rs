@@ -10,7 +10,8 @@ use crate::extension::{ExtensionChange, ExtensionInfo};
 use crate::model::{
     BackupObjectKind, CollectionDefinition, ColumnInfo, ConnectionConfig, ConnectionProfile,
     DatabaseInfo, DatabaseOptions, DriverId, FilterNode, ObjectCreate, ObjectDump, ObjectNamespace,
-    PageRequest, QueryResult, RowInsert, RowUpdate, TableInfo, TablePage, TableSchema, TableStatus,
+    PageRequest, QueryResult, RowInsert, RowUpdate, SortColumn, TableInfo, TablePage, TableSchema,
+    TableStatus,
 };
 use crate::routine::{RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind};
 use crate::sequence::SequenceInfo;
@@ -379,6 +380,26 @@ pub trait Connection: Send + Sync {
     /// stable across pages so pagination stays coherent.
     async fn fetch_page(&self, database: &str, table: &str, page: PageRequest)
     -> Result<TablePage>;
+
+    /// The engine's equivalent query for one table page, in the syntax its users paste into its
+    /// own client, for the grid status line. SQL engines keep the default `None` (the app builds
+    /// their statement from [`DriverDialect`]); document stores return their shell query instead
+    /// of showing an empty line. `filters` is the applied filter tree, `order_by` the applied
+    /// sort rules, `columns` the collection/table's natural-order columns (so filter operands can
+    /// be encoded with their field types), and `offset`/`page_size` the requested page slice.
+    #[allow(clippy::too_many_arguments)]
+    fn page_display_query(
+        &self,
+        _database: &str,
+        _table: &str,
+        _filters: &[FilterNode],
+        _order_by: &[SortColumn],
+        _columns: &[ColumnInfo],
+        _offset: u64,
+        _page_size: u64,
+    ) -> Option<String> {
+        None
+    }
 
     /// Count the rows a filter matches, without reading them.
     ///

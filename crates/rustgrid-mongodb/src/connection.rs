@@ -21,11 +21,11 @@ use mongodb::{
 use rustgrid_core::{
     BackupObjectKind, CellValue, CollectionDefinition, ColumnInfo, Connection, DatabaseInfo,
     DatabaseOptions, DriverId, Error, FilterNode, ObjectDump, ObjectKind, PageRequest, QueryResult,
-    Result, RowInsert, RowUpdate, TableInfo, TablePage, TableSchema, TableStatus,
+    Result, RowInsert, RowUpdate, SortColumn, TableInfo, TablePage, TableSchema, TableStatus,
 };
 use rustgrid_tunnel::Tunnel;
 
-use crate::{filter, value};
+use crate::{filter, shell, value};
 
 /// How many documents are sampled to infer a collection's field set.
 const SCHEMA_SAMPLE: i64 = 50;
@@ -712,6 +712,21 @@ impl Connection for MongoConnection {
             page_size,
             total_rows,
         })
+    }
+
+    fn page_display_query(
+        &self,
+        _database: &str,
+        table: &str,
+        filters: &[FilterNode],
+        order_by: &[SortColumn],
+        columns: &[ColumnInfo],
+        offset: u64,
+        page_size: u64,
+    ) -> Option<String> {
+        Some(shell::page_query(
+            table, filters, order_by, columns, offset, page_size,
+        ))
     }
 
     async fn count_rows(

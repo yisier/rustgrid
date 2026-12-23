@@ -9,6 +9,7 @@
 mod connection;
 mod driver;
 pub mod filter;
+pub mod shell;
 pub mod value;
 
 pub use driver::{

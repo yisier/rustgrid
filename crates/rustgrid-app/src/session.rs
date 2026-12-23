@@ -1671,12 +1671,24 @@ impl GridState {
             return sql.clone();
         }
         let offset = self.page_index.saturating_mul(self.page_size);
+        let sorts = self.sort_columns();
+        if let Some(statement) = self.connection.page_display_query(
+            &self.database,
+            &self.table,
+            &self.filters,
+            &sorts,
+            &self.all_columns,
+            offset,
+            self.page_size,
+        ) {
+            return statement;
+        }
         page_display_sql(
             self.dialect,
             &self.database,
             &self.table,
             &self.filters,
-            &self.sort_columns(),
+            &sorts,
             &self.all_columns,
             offset,
             self.page_size,

@@ -2170,22 +2170,21 @@ impl GridView {
             )
             .to_string(),
         };
-        // The SQL the grid ran: a hand-selectable line (drag, double-click to select all, Ctrl+C)
-        // so the user can copy the exact statement from the status bar. It stays visible while
-        // cells are selected — a freshly loaded page selects its first record, which used to hide
-        // the statement for the whole life of the page. A document store speaks no SQL, so its
-        // line stays empty.
+        // The statement the grid ran: SQL for SQL engines, the equivalent MongoDB shell query for
+        // document stores. A hand-selectable line (drag, double-click to select all, Ctrl+C) so
+        // the user can copy the exact statement from the status bar. It stays visible while cells
+        // are selected — a freshly loaded page selects its first record, which used to hide the
+        // statement for the whole life of the page.
         // Pending cell edits preview the `UPDATE` they will run, so the line reflects the
-        // statement the grid is actually about to send rather than the page's `SELECT`.
-        let sql = if self.state.documents {
-            String::new()
+        // statement the grid is actually about to send rather than the page's `SELECT`. A
+        // document store keeps showing its page query: its edits are not SQL.
+        let statement = if self.state.documents {
+            self.state.sql()
         } else {
-            flatten_status_sql(
-                &self
-                    .pending_update_sql()
-                    .unwrap_or_else(|| self.state.sql()),
-            )
+            self.pending_update_sql()
+                .unwrap_or_else(|| self.state.sql())
         };
+        let sql = flatten_status_sql(&statement);
         let message: AnyElement = if sql.is_empty() {
             div().into_any_element()
         } else {

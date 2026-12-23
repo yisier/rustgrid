@@ -361,7 +361,7 @@ pub fn to_json(value: &Bson) -> JsonValue {
     }
 }
 
-fn date_text(value: mongodb::bson::DateTime) -> String {
+pub(crate) fn date_text(value: mongodb::bson::DateTime) -> String {
     ChronoDateTime::<Utc>::from_timestamp_millis(value.timestamp_millis())
         .map(|date| date.to_rfc3339_opts(SecondsFormat::Millis, true))
         .unwrap_or_else(|| value.timestamp_millis().to_string())
