@@ -622,7 +622,7 @@ impl GridView {
                 // may have been altered (e.g. from a query tab or another client) since it was
                 // selected.
                 if refreshed && let Some(app) = grid.app.upgrade() {
-                    let _ = app.update(cx, |app, cx| app.invalidate_info(cx));
+                    app.update(cx, |app, cx| app.invalidate_info(cx));
                 }
                 let mut count_request = None;
                 match result {
