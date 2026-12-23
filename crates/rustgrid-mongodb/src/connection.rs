@@ -318,20 +318,26 @@ impl MongoConnection {
         document
     }
 
-    /// Run one JSON command from the query tab.
+    /// Run one JSON command or MongoDB shell query from the query tab.
     async fn run_json(&self, database: Option<&str>, text: &str) -> Result<QueryResult> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
-            return Err(Error::Query("请输入一条 JSON 命令。".into()));
+            return Err(Error::Query(
+                "请输入一条 JSON 命令或 MongoDB shell 查询。".into(),
+            ));
         }
-        let parsed = value::parse_json(trimmed).map_err(Error::Query)?;
-        let command = match parsed {
-            Bson::Document(document) => document,
-            _ => {
-                return Err(Error::Query(
-                    "MongoDB 查询需要一条 JSON 命令对象，例如 {\"find\": \"users\", \"limit\": 20}。"
-                        .into(),
-                ));
+        let command = if !trimmed.starts_with('{') && shell::is_shell_statement(trimmed) {
+            shell::parse_command(trimmed).map_err(Error::Query)?
+        } else {
+            let parsed = value::parse_json(trimmed).map_err(Error::Query)?;
+            match parsed {
+                Bson::Document(document) => document,
+                _ => {
+                    return Err(Error::Query(
+                        "MongoDB 查询需要一条 JSON 命令对象（例如 {\"find\": \"users\", \"limit\": 20}），或 db.getCollection(\"users\").find().limit(20) 这样的 shell 语句。"
+                            .into(),
+                    ));
+                }
             }
         };
         let name = command
@@ -929,8 +935,9 @@ impl Connection for MongoConnection {
         self.run_json(database, sql).await
     }
 
-    /// A MongoDB "statement" is one JSON command; never split it on semicolons (they appear in
-    /// strings and are not statement separators).
+    /// A MongoDB "statement" is one JSON command or shell query; never split it on semicolons
+    /// (they appear inside strings and `db.getCollection(...).find(...).limit(1);` stays one
+    /// statement).
     fn split_statements(&self, sql: &str) -> Vec<String> {
         let trimmed = sql.trim();
         if trimmed.is_empty() {
