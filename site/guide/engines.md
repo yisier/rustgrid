@@ -16,7 +16,7 @@ RustGrid ships native drivers plus one generic ODBC driver, all behind the same 
 | **ClickHouse** | 23.9+ | Databases, tables and views over the HTTP interface. The grid is read-only; the designer edits fields, defaults and comments. |
 | **Redis** | 2.8+ (streams 5.0+, ACL 6.0+) | Numbered databases, key namespaces, strings, hashes, lists, sets, sorted sets and streams. Every key opens its own page with TTL and memory. |
 | **MongoDB** | 3.6+ | Databases, collections and documents. One document is one grid row, `_id` is the key, and the row form has a JSON view. |
-| **ODBC** | Depends on the installed driver | Any installed ODBC driver; the table designer is disabled because a generic driver cannot reproduce indexes and options faithfully. |
+| **ODBC** | Depends on the installed driver | Any installed ODBC driver. Db2 and DuckDB specifics are built in (connection attributes, paging, schema-qualified names, primary keys); the table designer is available for Dameng DM8. |
 
 Version notes:
 

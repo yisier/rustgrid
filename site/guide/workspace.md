@@ -32,6 +32,13 @@ The main tabs are pages, not documents. Switching from **Tables** to **Views** r
 - **Close other tabs**, **Close all** and **Close tab** are in the tab's context menu and in Options → Shortcuts.
 - The tab title carries the object, database and connection, so several similar tables remain distinguishable.
 
+## Object Info
+
+The bottom-right pane toggle opens the right-hand **Object Info** pane. It describes the current selection: connection (server version, sessions, host, port, user and settings location), database (charset, collation, owner and options), table or view (row count, sizes, timestamps, comment and DDL), routine, user, saved query or backup. **Object Info** in the connection, database and object context menus also opens the pane for that item.
+
+- The **Refresh** and **Close** buttons at the pane's top right reload the details or hide the pane (the open state is remembered).
+- Tables and views offer a details view and a **DDL** tab showing the `CREATE` statement with a Copy button. Details and DDL refresh automatically after queries, schema changes and table refreshes.
+
 ## Workspace options
 
 - **Restore on startup** (Options → General) brings back query tabs, connections, open databases, table tabs, and the main window's size, position and maximized state at the next start; if a display or resolution change makes the saved position invisible, the window falls back to the default centered window. With it off the app starts clean, the tree is collapsed, and the window opens centered at its default size.

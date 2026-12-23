@@ -11,6 +11,7 @@ The designer edits a table's structure and shows the exact SQL before anything r
 - The detail panel under the grid edits the selected field's auto-increment, unsigned and zero-fill flags. MySQL/MariaDB add the enum member editor and collation. While the Default column is hidden it also edits the default.
 - The **Default** column edits the field's default value in place, with a chevron for the engine's common defaults; turn off **Show field defaults** on Options → Grid to hide that column (the detail panel's Default row then comes back).
 - The toolbar offers **Save**, **Undo**, **Add**, **Insert**, **Delete**, **Copy**, **Primary Key**, **Move Up** and **Move Down**. A new field is appended below the selection.
+- Drag a column header's right edge to resize that column in the field list and in any sub-tab grid (indexes, foreign keys and the rest); the width is kept while the designer tab stays open.
 
 ## Fields
 

@@ -16,6 +16,7 @@ Configures the interface language, typography and query execution behaviour.
 - **Theme** switches between light, dark and the system appearance. It is the same setting as the title bar's theme menu, kept here as a second entry point; the pick takes effect with **Apply** or **OK**.
 - **Navigation panel** sets the font family and size of the connection tree and the object lists.
 - **Main panel** sets the default font for tab bars, status bars and dialogs.
+- Font drop-downs (navigation panel, main panel, editor font and data grid font) list the families installed on this machine. A saved font that is not installed stays in the list marked **(not installed)** so the choice stays visible.
 
 ### Workspace
 

@@ -10,7 +10,7 @@ These are the built-in defaults. Every command can be searched and rebound in **
 | Run query | `Ctrl+R` |
 | Run selection | `Ctrl+Shift+R` or `Ctrl+Enter` |
 | Save query / designer / row form / Edit panel | `Ctrl+S` |
-| SQL completion | `Ctrl+Space` |
+| SQL completion | `Ctrl+Space` (also opens automatically after a space following a clause keyword) |
 | Find | `Ctrl+F` |
 | Refresh page | `F5` |
 | Rename selected object | `F2` |
@@ -51,6 +51,7 @@ These are the built-in defaults. Every command can be searched and rebound in **
 - `Enter` opens the selected object or commits a cell; `Esc` cancels the editor or closes the current panel.
 - In the connection tree, `Down` / `Up` from the search box moves into the filtered results.
 - `Ctrl` / `Cmd` + click toggles a row, `Shift` + click extends from the anchor, and a rubber-band drag selects every intersected row.
+- In the object list, `Ctrl+C` copies the selected object name(s) to the clipboard (one per line for a multi-selection) and, for SQL tables, remembers them so `Ctrl+V` duplicates those tables in their database.
 
 ## Customising
 

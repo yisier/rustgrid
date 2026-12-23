@@ -77,8 +77,9 @@ The panel's header has **Save** (`Ctrl+S`, `Cmd+S` on macOS) and **Close** (`Esc
 ![Field visibility and ordering](./assets/en/table-fields.png)
 
 - The edit is a draft until **OK**; **Cancel** or a click outside discards it.
+- Hovering a field row reveals **Jump to column**: it closes the popup without applying the draft, selects and scrolls to that column, and returns focus to the grid. Fields hidden by the applied layout have no jump button.
 - The layout is remembered per connection, database and table. A field added to the table later is appended rather than lost.
-- Right-click a column header for **Freeze column**, **Unfreeze**, **Unfreeze all**, **Hide column** and **Refresh**. Frozen fields stay at the left while the rest scrolls.
+- Right-click a column header for **Copy Column Name**, **Freeze column**, **Unfreeze**, **Unfreeze all**, **Hide column** and **Refresh**. Frozen fields stay at the left while the rest scrolls.
 
 ## The row form
 
@@ -93,6 +94,14 @@ The **Form** button opens the selected row in the right-hand pane. Each field be
 ## Table actions
 
 - **Design Table** opens the [table designer](./table-designer.html) with fields, indexes, foreign keys, unique keys, checks and options; its **SQL Preview** shows the script before saving.
-- The object context menu also offers **Rename** (**F2**), **Empty Table**, **Truncate Table** and **Drop Table**. Destructive actions go through the shared confirmation dialog.
+- The object context menu also offers **Object Info**, **Script As**, **Copy**, **Dump SQL File**, **Rename** (**F2**), **Empty Table**, **Truncate Table** and **Delete**. Destructive actions go through the shared confirmation dialog. **Object Info** opens the table's details and DDL in the right-hand pane (see [The main window](./workspace.html)).
 - The detailed object list shows the engine's table overview: rows, data length, index length, engine, collation, auto-increment and modification date.
 - **Import** and **Export** open the [wizards](./import-export.html) for Excel, CSV, TXT, SQL and `.xlsx`.
+
+## Multi-selection and copying
+
+- The object list supports multi-selection: **Ctrl/Cmd + click** toggles a row, **Shift + click** extends from the anchor, and a rubber-band drag selects every intersected row.
+- **Open** or **Enter** opens every selected table as a tab; a table that is already open is activated instead of duplicated. **Export** and **Dump SQL File** work on every selected table or view, while **Empty Table**, **Truncate Table**, **Delete** and **Copy** apply to every selected table. Actions that only make sense for one object — **Design**, **Rename**, **Import**, **Script As** and **Object Info** — are disabled while several rows are selected.
+- **Copy** in the object context menu duplicates structure and data or structure only. Copying one table opens a **Copy Table** dialog with the next free name in the `<name>-copy`, `<name>-copy1`, `<name>-copy2` pattern filled in; copying several tables from **Copy** gives each a free name in that pattern, while pasting several copied tables with **Ctrl+V** asks for confirmation first. Renaming and copying show a progress card while the server works.
+- **Copy Table Name** in the object context menu copies the selected table name(s) to the clipboard, one per line for a multi-selection.
+- **Ctrl+C** in the object list also copies the selected object name(s) to the clipboard and, for SQL tables, remembers them so **Ctrl+V** duplicates those tables in their database.
