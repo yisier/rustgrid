@@ -23,6 +23,7 @@ impl AssetSource for Assets {
             "icons/clickhouse.svg" => Some(include_bytes!("../assets/icons/clickhouse.svg")),
             "icons/database.svg" => Some(include_bytes!("../assets/icons/database.svg")),
             "icons/tables.svg" => Some(include_bytes!("../assets/icons/tables.svg")),
+            "icons/open_table.svg" => Some(include_bytes!("../assets/icons/open_table.svg")),
             "icons/design_table.svg" => Some(include_bytes!("../assets/icons/design_table.svg")),
             "icons/add_field.svg" => Some(include_bytes!("../assets/icons/add_field.svg")),
             "icons/insert_field.svg" => Some(include_bytes!("../assets/icons/insert_field.svg")),

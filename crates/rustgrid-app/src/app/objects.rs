@@ -635,7 +635,7 @@ impl AppView {
                     .items_center()
                     .child(self.toolbar_item_action(
                         "obj-open",
-                        "icons/tables.svg",
+                        "icons/open_table.svg",
                         open_label.clone(),
                         open_enabled,
                         &ObjectOpen,
