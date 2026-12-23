@@ -2547,14 +2547,22 @@ impl AppView {
             } else {
                 MainTab::Tables
             };
+            let location = self
+                .connection_index_of(&connection)
+                .and_then(|connection_index| {
+                    let database_index =
+                        self.database_index_by_name(connection_index, &database)?;
+                    Some((connection_index, database_index))
+                });
+            // The info pane follows the tab brought to the front, just as it follows a table
+            // selected in the tree or object list. Key-value pages have no table leaf (the tree
+            // cursor goes to the database row), so they drop any stale table selection.
+            self.sync_info_for_object_tab(location, &table, is_key);
             // Bring the connection tree's cursor to the tab's object: with tables open from
             // several databases, the selection must follow the tab on screen rather than stay
             // where the last tree click left it. Nothing is expanded — a list/tab selection never
             // opens the tree (the query and backup lists follow the same rule).
-            if let Some(connection_index) = self.connection_index_of(&connection)
-                && let Some(database_index) =
-                    self.database_index_by_name(connection_index, &database)
-            {
+            if let Some((connection_index, database_index)) = location {
                 self.tree_selection.clear();
                 // A table/view tab highlights its own leaf; a key grid (Redis) has no leaf in
                 // the tree, so it falls back to the database row. A tab opened from the

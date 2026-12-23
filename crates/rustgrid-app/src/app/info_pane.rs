@@ -11,7 +11,7 @@ use gpui_kit::component::text::TextView;
 use rustgrid_core::DatabaseOptions;
 
 /// What the info pane is currently describing.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum InfoTarget {
     Connection(usize),
     Database(usize, usize),
@@ -1722,6 +1722,24 @@ impl AppView {
     ) {
         self.info_table_selected = Some((connection_index, database_index, name));
         self.info_routine_selected = None;
+    }
+
+    /// Point the info pane at the object a newly activated grid tab describes. `location` is the
+    /// tab's `(connection, database)` index in the connection tree; a key-value page or a tab whose
+    /// location cannot be resolved clears the old selection instead of keeping the table that was
+    /// selected before the switch.
+    pub(super) fn sync_info_for_object_tab(
+        &mut self,
+        location: Option<(usize, usize)>,
+        table: &str,
+        is_key: bool,
+    ) {
+        match location {
+            Some((connection_index, database_index)) if !is_key => {
+                self.set_info_table(connection_index, database_index, table.to_string());
+            }
+            _ => self.clear_info_selection(),
+        }
     }
 
     /// Open the right-hand object-info pane describing a table, view or collection. This is the
@@ -3886,6 +3904,56 @@ mod tests {
             app.sync_info(cx);
             assert_eq!(app.info_request_id, requests + 2);
             assert!(!app.info_table_ddl_view);
+        });
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[gpui_kit::test]
+    fn switching_table_tabs_retargets_the_info_pane(cx: &mut gpui::TestAppContext) {
+        use super::{AppView, ConfigStore, InfoTarget, MainTab, Runtime};
+        use gpui::AppContext;
+        use rustgrid_core::{DriverRegistry, RoutineKind};
+        use std::sync::Arc;
+
+        let path = std::env::temp_dir().join(format!(
+            "rustgrid-info-tab-switch-{}-{}",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let config = Arc::new(ConfigStore::with_root(&path));
+        let app = cx.update(|cx| {
+            gpui_kit::init(cx);
+            let registry = Arc::new(DriverRegistry::new());
+            cx.new(|cx| AppView::new(registry, config, Arc::new(Runtime::new()), cx))
+        });
+        app.update(cx, |app, cx| {
+            app.main_tab = MainTab::Tables;
+            // The pane currently describes the table selected before the switch.
+            app.set_info_table(0, 0, "three".to_string());
+            app.info_routine_selected = Some((0, 0, "fn".to_string(), RoutineKind::Function));
+
+            // Switching to table 1's tab targets table 1, not the table left behind.
+            app.sync_info_for_object_tab(Some((0, 0)), "one", false);
+            assert_eq!(
+                app.info_target(cx),
+                InfoTarget::Table(0, 0, "one".to_string())
+            );
+            assert!(app.info_routine_selected.is_none());
+
+            // A key-value tab has no table leaf and drops the stale table target.
+            app.sync_info_for_object_tab(Some((0, 0)), "key", true);
+            assert!(app.info_table_selected.is_none());
+
+            // A table from another database retargets the pane to that database's table.
+            app.sync_info_for_object_tab(Some((0, 1)), "two", false);
+            assert_eq!(
+                app.info_target(cx),
+                InfoTarget::Table(0, 1, "two".to_string())
+            );
+
+            // A tab whose tree location cannot be resolved also drops the stale target.
+            app.sync_info_for_object_tab(None, "gone", false);
+            assert!(app.info_table_selected.is_none());
         });
         let _ = std::fs::remove_dir_all(path);
     }
