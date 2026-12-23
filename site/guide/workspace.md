@@ -9,7 +9,7 @@ RustGrid follows Navicat's layout: a connection tree on the left, a tabbed works
 | Region | What it does |
 | --- | --- |
 | **Title bar** | Window controls, the theme switch, update status and **Options** (the gear). |
-| **Command toolbar** | **New Connection**, **New Query**, and the main tabs: Tables, Views, Functions, Users, Queries, Backups, Sync. |
+| **Command toolbar** | **New Connection**, **New Query**, and the main tabs: Tables, Views, Functions, Sequences, Users, Queries, Backups, Sync. |
 | **Connection tree** | Groups and connections, then databases, schemas and their objects. This is also where colours, groups and search live. |
 | **Content tabs** | Every opened object, query, designer or list gets a tab. Tabs can be dragged, closed and scrolled. |
 | **Status bar** | Connection, database, row counts and messages for the current page. |
@@ -26,6 +26,8 @@ A plain click on a connection only selects it. Double-click, **Enter** or **Conn
 ## Main tabs and content tabs
 
 The main tabs are pages, not documents. Switching from **Tables** to **Views** replaces the object list; opening a table adds a content tab without losing the list.
+
+The toolbar hides main tabs the current connection's engine cannot offer: SQLite hides Users, Functions and Sequences; MySQL hides Sequences (MariaDB shows it); ClickHouse hides Users, Functions, Sequences and Backups; the generic ODBC driver shows Sequences only for Dameng DM8. Redis and MongoDB keep only Tables (Collections) and Queries. A tab the engine supports but that still needs an open database stays visible and disabled with a tooltip until one is opened.
 
 - A content tab keeps its own page number, filter, sort and selection.
 - Tabs can be reordered by dragging. The tab strip scrolls with the wheel or its ◀ / ▶ buttons when many tabs are open.
