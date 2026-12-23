@@ -714,22 +714,13 @@ impl AppView {
                 self.ensure_query_schemas(connection_index, database, cx);
             }
         }
-        // Default to the database's first schema (as Navicat does) and persist it on the tab, so
-        // the completion filter and run/inference use it too.
-        let mut schema_selected = schema.clone();
-        if supports_schemas
-            && schema_selected.is_none()
-            && let Some(first) = schema_options.first().map(|option| option.value.clone())
-        {
-            schema_selected = Some(first.clone());
-            if let Some(tab) = self.queries.get_mut(active) {
-                tab.schema = Some(first);
-            }
-        }
         let not_connected = t!("query.not_connected").to_string();
         let database_placeholder = t!("database.name").to_string();
         let schema_placeholder = t!("query.schema_name").to_string();
-        let schema_selected = schema_selected.unwrap_or_default();
+        // Leave an unset schema empty so the combo shows its placeholder and running/completion
+        // use the engine's default schema (PostgreSQL's `search_path`, e.g. `public`) instead of
+        // whichever schema happens to sort first — Navicat's behaviour.
+        let schema_selected = schema.unwrap_or_default();
         if let Some(combo) = self.query_connection_combo.clone() {
             combo.update(cx, |combo, cx| {
                 combo.set_options(connection_options, cx);
@@ -3692,4 +3683,99 @@ fn statement_at(
         .or(ranges.first())
         .map(|range| text[range.clone()].to_string())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::AppContext;
+    use rustgrid_core::{ConnectionProfile, DriverId, DriverRegistry};
+    use rustgrid_postgresql::PostgresDriver;
+    use std::sync::Arc;
+
+    fn postgres_node() -> ConnectionNode {
+        let database = DatabaseNode {
+            name: "mydb".into(),
+            tables: Loadable::Idle,
+            table_statuses: Loadable::Idle,
+            routines: Loadable::Idle,
+            sequences: Loadable::Idle,
+            opened: true,
+            expanded: false,
+            categories: CategoryExpansion::default(),
+            expanded_schemas: std::collections::BTreeSet::new(),
+            opened_schemas: std::collections::BTreeSet::new(),
+            schemas: Some(Loadable::Loaded(vec!["app".into(), "public".into()])),
+            object_cursor: None,
+            object_pattern: None,
+            namespaces: Loadable::Idle,
+        };
+        ConnectionNode {
+            profile: ConnectionProfile {
+                id: "pg".into(),
+                name: "pg".into(),
+                driver: DriverId::new("postgresql"),
+                host: "localhost".into(),
+                port: 5432,
+                username: "postgres".into(),
+                database: Some("mydb".into()),
+                options: Default::default(),
+                settings: Default::default(),
+            },
+            password: None,
+            password_saved: false,
+            status: ConnectionStatus::Disconnected,
+            databases: Loadable::Loaded(vec![database]),
+            expanded: true,
+        }
+    }
+
+    /// A new query on a schema-aware engine starts with no schema selected, not with the
+    /// alphabetically first schema, so the run uses the engine's default (PostgreSQL `public`).
+    /// Picking a schema node in the tree still scopes the new query to that schema.
+    #[gpui_kit::test]
+    fn a_new_query_leaves_an_unset_schema_empty(cx: &mut gpui::TestAppContext) {
+        let path = std::env::temp_dir().join(format!(
+            "rustgrid-query-schema-{}-{}",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let config = Arc::new(ConfigStore::with_root(&path));
+        let mut registry = DriverRegistry::new();
+        registry.register(Arc::new(PostgresDriver::new()));
+        let app = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.new(|cx| AppView::new(Arc::new(registry), config, Arc::new(Runtime::new()), cx))
+        });
+        app.update(cx, |app, cx| {
+            app.connections.push(postgres_node());
+            app.tree_pane.update(cx, |tree, _| {
+                tree.selected = Some("db-0-0".into());
+            });
+
+            app.open_new_query(cx);
+            app.sync_query_combos(cx);
+            assert_eq!(app.queries.len(), 1);
+            assert_eq!(app.queries[0].connection_index, Some(0));
+            assert_eq!(app.queries[0].database.as_deref(), Some("mydb"));
+            assert!(
+                app.queries[0].schema.is_none(),
+                "a new query must not preselect the first schema"
+            );
+            let shown = app
+                .query_schema_combo
+                .as_ref()
+                .and_then(|combo| combo.read(cx).active_value(cx));
+            assert_eq!(shown, None, "the schema combo shows its placeholder");
+
+            app.tree_pane.update(cx, |tree, _| {
+                tree.selected = Some("schema-0-0-app".into());
+            });
+            app.open_new_query(cx);
+            app.sync_query_combos(cx);
+            assert_eq!(app.queries.len(), 2);
+            assert_eq!(app.queries[1].schema.as_deref(), Some("app"));
+        });
+        let _ = std::fs::remove_dir_all(path);
+    }
 }
