@@ -7,21 +7,13 @@ import {
   assetForPlatform,
   detectPlatform,
   platformDownloadUrl,
+  platformLabel,
 } from '../data/downloads'
 
 const page = usePageData()
 const zh = computed(() => page.value.path.startsWith('/zh/'))
 const t = (en, cn) => (zh.value ? cn : en)
 const source = computed(() => (zh.value ? 'cnb' : 'github'))
-
-const PLATFORM_LABELS = {
-  'windows-x64': { en: 'Windows 10/11 (x64)', zh: 'Windows 10/11（x64）' },
-  'windows-arm64': { en: 'Windows 11 (ARM64)', zh: 'Windows 11（ARM64）' },
-  'macos-arm64': { en: 'macOS (Apple Silicon)', zh: 'macOS（Apple Silicon）' },
-  'macos-x64': { en: 'macOS (Intel)', zh: 'macOS（Intel）' },
-  'linux-x64': { en: 'Linux x64', zh: 'Linux x64' },
-  'linux-arm64': { en: 'Linux ARM64', zh: 'Linux ARM64' },
-}
 
 function osFamily(platform) {
   if (platform.startsWith('windows')) return 'windows'
@@ -38,8 +30,7 @@ function assetExtension(file) {
 }
 
 function labelFor(platform) {
-  const labels = PLATFORM_LABELS[platform]
-  return labels ? (zh.value ? labels.zh : labels.en) : platform
+  return platformLabel(platform, zh.value)
 }
 
 const detected = ref(DEFAULT_PLATFORM)

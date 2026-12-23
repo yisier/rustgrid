@@ -37,11 +37,19 @@ export const PLATFORM_ORDER: AssetPlatform[] = [
 ]
 export const DEFAULT_PLATFORM: AssetPlatform = 'windows-x64'
 
-const PLATFORM_ALTERNATION = PLATFORM_ORDER.join('|')
-const ASSET_PATTERN = new RegExp(
-  `RustGrid-[^/]+-(?:${PLATFORM_ALTERNATION})\\.(?:zip|tar\\.gz)`,
-)
-const ASSET_PLATFORM_PATTERN = new RegExp(`-(?:${PLATFORM_ALTERNATION})(?=\\.(?:zip|tar\\.gz))`)
+export const PLATFORM_LABELS: Record<AssetPlatform, { en: string; zh: string }> = {
+  'windows-x64': { en: 'Windows 10/11 (x64)', zh: 'Windows 10/11（x64）' },
+  'windows-arm64': { en: 'Windows 11 (ARM64)', zh: 'Windows 11（ARM64）' },
+  'macos-arm64': { en: 'macOS (Apple Silicon)', zh: 'macOS（Apple Silicon）' },
+  'macos-x64': { en: 'macOS (Intel)', zh: 'macOS（Intel）' },
+  'linux-x64': { en: 'Linux x64', zh: 'Linux x64' },
+  'linux-arm64': { en: 'Linux ARM64', zh: 'Linux ARM64' },
+}
+
+export function platformLabel(platform: AssetPlatform, chinese: boolean): string {
+  const labels = PLATFORM_LABELS[platform]
+  return labels ? (chinese ? labels.zh : labels.en) : platform
+}
 
 /** Which release host a link points at, or `undefined` for any other URL. */
 export function releaseSource(href: string): ReleaseSource | undefined {
@@ -69,13 +77,6 @@ export function directDownloadUrl(source: ReleaseSource, file: string): string {
 export function platformDownloadUrl(source: ReleaseSource, platform: AssetPlatform): string {
   return directDownloadUrl(source, assetForPlatform(platform).file)
 }
-
-export function defaultDownloadUrl(source: ReleaseSource): string {
-  return platformDownloadUrl(source, DEFAULT_PLATFORM)
-}
-
-export const GITHUB_DEFAULT_DOWNLOAD_URL = defaultDownloadUrl('github')
-export const CNB_DEFAULT_DOWNLOAD_URL = defaultDownloadUrl('cnb')
 
 function platformFromHints(
   osName: string,
@@ -136,22 +137,4 @@ export async function detectPlatform(): Promise<AssetPlatform> {
     return /aarch64|arm64|armv/.test(hints) ? 'linux-arm64' : 'linux-x64'
   }
   return DEFAULT_PLATFORM
-}
-
-/**
- * Rewrite non-menu direct-download links (hero, navbar, size table call-to-action) to the
- * visitor's detected platform. The dropdown items in `DownloadMenu.vue` stay fixed.
- */
-export async function applyDetectedDownloadLinks(): Promise<void> {
-  if (typeof document === 'undefined') return
-  const platform = await detectPlatform()
-  for (const anchor of document.querySelectorAll<HTMLAnchorElement>('a[href]')) {
-    if (anchor.closest('.rg-download')) continue
-    const href = anchor.getAttribute('href')
-    if (!href || !href.includes('/releases/download/')) continue
-    const file = href.match(ASSET_PATTERN)?.[0]
-    if (!file || file.includes(`-${platform}.`)) continue
-    const detectedFile = file.replace(ASSET_PLATFORM_PATTERN, `-${platform}`)
-    anchor.setAttribute('href', href.replace(file, detectedFile))
-  }
 }

@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { usePageData } from 'vuepress/client'
 import bench from '../data/bench.json'
 import releases from '../data/releases.json'
-import { defaultDownloadUrl, directDownloadUrl } from '../data/downloads'
+import { directDownloadUrl } from '../data/downloads'
 
 const page = usePageData()
 const zh = computed(() => page.value.path.startsWith('/zh/'))
@@ -153,7 +153,6 @@ const windowsSize = computed(() => {
   return row ? fmtMb(row.bytes) : '—'
 })
 const runtime = computed(() => releases.runtime ?? {})
-const downloadUrl = computed(() => defaultDownloadUrl(zh.value ? 'cnb' : 'github'))
 const startupText = computed(() => {
   const value = runtime.value.startup_ms
   if (!value) return null
@@ -202,14 +201,6 @@ const totalRows = computed(() => {
             <span class="bar-value">{{ row.mb }} MB</span>
           </a>
         </div>
-      </div>
-      <div class="size-actions">
-        <a class="download-button" :href="downloadUrl">
-          {{ t('Download from GitHub', '从 CNB 下载') }}
-        </a>
-        <span class="muted">
-          {{ t('Windows, macOS and Linux builds', 'Windows、macOS 与 Linux 安装包') }}
-        </span>
       </div>
       <div v-if="runtime.installed_mb || startupText || memoryText" class="runtime">
         <div v-if="runtime.installed_mb" class="runtime-item">
@@ -498,34 +489,6 @@ const totalRows = computed(() => {
   background: var(--vp-c-accent-soft);
 }
 
-.size-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-  margin-top: 1rem;
-}
-
-.vp-doc .download-button {
-  display: inline-flex;
-  align-items: center;
-  border-radius: 8px;
-  padding: 0.45rem 0.95rem;
-  background: var(--vp-c-accent-bg);
-  color: #fff;
-  font-size: 0.82rem;
-  font-weight: 600;
-  line-height: 1.4;
-  text-decoration: none;
-  transition: background-color 0.15s ease;
-}
-
-.vp-doc .download-button:hover {
-  background: var(--vp-c-accent-hover);
-  color: #fff;
-  text-decoration: none;
-}
-
 .dot {
   display: inline-block;
   width: 7px;
@@ -709,8 +672,7 @@ code {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .size-link .bar-track,
-  .download-button {
+  .size-link .bar-track {
     transition: none;
   }
 }

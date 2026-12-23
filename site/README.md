@@ -4,13 +4,6 @@ heroImage: /images/logo.png
 heroHeight: 160
 heroText: RustGrid
 tagline: A lightweight, native database GUI in Rust. Navicat layout, zero learning curve.
-actions:
-  - text: Download
-    link: https://github.com/yisier/rustgrid/releases/download/v0.1.27/RustGrid-0.1.27-windows-x64.zip
-    type: primary
-  - text: Quick start
-    link: /guide/install.html
-    type: secondary
 features:
   - title: One native binary
     details: Built with Rust + GPUI. No Electron, no runtime, ~10 MB download.
@@ -26,8 +19,6 @@ features:
     details: Drivers, connection pages and table designers are declarative specs, not UI forks.
 footer: Apache-2.0 · Copyright © 2026 yisier
 ---
-
-<DownloadMenu />
 
 <AdSlot slot="home" />
 

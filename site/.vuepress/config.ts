@@ -2,7 +2,14 @@ import { defineUserConfig } from 'vuepress'
 import { defaultTheme } from '@vuepress/theme-default'
 import { viteBundler } from '@vuepress/bundler-vite'
 import { docTopAdPlugin } from './markdown/docTopAd'
-import { CNB_DEFAULT_DOWNLOAD_URL, GITHUB_DEFAULT_DOWNLOAD_URL } from './data/downloads'
+import { PLATFORM_ORDER, platformDownloadUrl, platformLabel } from './data/downloads'
+import type { ReleaseSource } from './data/downloads'
+
+const downloadItems = (source: ReleaseSource, chinese: boolean) =>
+  PLATFORM_ORDER.map((platform) => ({
+    text: platformLabel(platform, chinese),
+    link: platformDownloadUrl(source, platform),
+  }))
 
 export default defineUserConfig({
   base: '/rustgrid/',
@@ -87,7 +94,7 @@ export default defineUserConfig({
     navbar: [
       { text: 'Guide', link: '/guide/install.html' },
       { text: 'Benchmark', link: '/#benchmark' },
-      { text: 'Download', link: GITHUB_DEFAULT_DOWNLOAD_URL },
+      { text: 'Download', children: downloadItems('github', false) },
     ],
     sidebar: {
       '/guide/': [
@@ -140,7 +147,7 @@ export default defineUserConfig({
         navbar: [
           { text: 'Guide', link: '/guide/install.html' },
           { text: 'Benchmark', link: '/#benchmark' },
-          { text: 'Download', link: GITHUB_DEFAULT_DOWNLOAD_URL },
+          { text: 'Download', children: downloadItems('github', false) },
         ],
         sidebar: {
           '/guide/': [
@@ -193,7 +200,7 @@ export default defineUserConfig({
         navbar: [
           { text: '指南', link: '/zh/guide/install.html' },
           { text: '性能报告', link: '/zh/#benchmark' },
-          { text: '下载', link: CNB_DEFAULT_DOWNLOAD_URL },
+          { text: '下载', children: downloadItems('cnb', true) },
         ],
         sidebar: {
           '/zh/guide/': [

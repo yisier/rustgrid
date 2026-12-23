@@ -4,13 +4,6 @@ heroImage: /images/logo.png
 heroHeight: 160
 heroText: RustGrid
 tagline: Rust 原生数据库管理工具，布局与操作对齐 Navicat。
-actions:
-  - text: 下载
-    link: https://cnb.cool/yisier1/rustgrid/-/releases/download/v0.1.27/RustGrid-0.1.27-windows-x64.zip
-    type: primary
-  - text: 快速开始
-    link: /zh/guide/install.html
-    type: secondary
 features:
   - title: 单个原生可执行文件
     details: Rust + GPUI 构建，不用 Electron，不带运行时，安装包约 10 MB。
@@ -26,8 +19,6 @@ features:
     details: 驱动、连接页和表设计器都是声明式规格，新增引擎不改 UI。
 footer: Apache-2.0 · 版权所有 © 2026 yisier
 ---
-
-<DownloadMenu />
 
 <AdSlot slot="home" />
 
