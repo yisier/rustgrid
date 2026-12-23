@@ -6,6 +6,28 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.28] - 2026-12-23
+
+### 新增
+
+- 选项：设置页重新划分为「常规」「外观」「编辑」「表格」「SQL 执行」「快捷键」和「关于」，
+  每页都有独立的「恢复默认」，底部提供「全部恢复默认」。
+- 工具栏：引擎不支持或尚不可用的主标签直接隐藏而不再置灰，表操作换用新的「打开」「设计」
+  「新建」「删除」图标。
+- MongoDB：查询页签除 JSON 命令外支持 shell 风格查询（`find`、`findOne`、`aggregate`、
+  `countDocuments`、`distinct` 等），表格状态栏显示等价的 shell 查询（含筛选、排序和分页）
+  （[#125](https://github.com/yisier/rustgrid/issues/125)）。
+
+### 修复
+
+- SQLite：旧数据库的 GBK/GB18030 文本正常解码而不再显示为 NULL，编辑器统一 CRLF 和 CR
+  换行符避免长文本重叠，添加列后网格不再崩溃
+  （[#128](https://github.com/yisier/rustgrid/issues/128)）。
+- 对象信息：切换表页签时同步更新右侧对象信息，不再停留在上一张表
+  （[#123](https://github.com/yisier/rustgrid/issues/123)）。
+- 查询：新建查询时模式保持为空，使用引擎的默认模式（如 PostgreSQL 的 `public`），不再预选
+  第一个模式（[#121](https://github.com/yisier/rustgrid/issues/121)）。
+
 ## [0.1.27] - 2026-12-22
 
 ### 新增

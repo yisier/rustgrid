@@ -10,6 +10,30 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [0.1.28] - 2026-12-23
+
+### Added
+
+- Options: settings are regrouped into General, Appearance, Editor, Grid, SQL Execution,
+  Shortcuts and About pages, each with Reset to Defaults and a footer Reset All to Defaults.
+- Toolbar: main tabs the engine cannot use or that have no open database are hidden instead of
+  greyed out, and the table actions get new Open, Design, New and Delete icons.
+- MongoDB: the query tab accepts shell-style queries (`find`, `findOne`, `aggregate`,
+  `countDocuments`, `distinct`, ...) alongside JSON commands, and the grid status bar shows the
+  equivalent shell query with its filter, sort and paging
+  ([#125](https://github.com/yisier/rustgrid/issues/125)).
+
+### Fixed
+
+- SQLite: legacy GBK/GB18030 text decodes instead of showing as NULL, editors normalize CRLF and
+  CR line breaks so long text no longer overlaps, and adding a column no longer crashes the grid
+  ([#128](https://github.com/yisier/rustgrid/issues/128)).
+- Object Info: switching table tabs updates the pane to the active table instead of keeping the
+  previous one ([#123](https://github.com/yisier/rustgrid/issues/123)).
+- Query: a new query leaves Schema empty to use the engine's default schema (such as `public` in
+  PostgreSQL) instead of preselecting the first schema
+  ([#121](https://github.com/yisier/rustgrid/issues/121)).
+
 ## [0.1.27] - 2026-12-22
 
 ### Added
