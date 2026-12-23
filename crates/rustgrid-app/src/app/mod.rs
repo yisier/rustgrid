@@ -2599,18 +2599,35 @@ const NO_LIMIT_PAGE_SIZE: u64 = 200_000;
 const PAGE_SIZE_OPTIONS: [u64; 6] = [100, 500, 1_000, 2_000, 5_000, 10_000];
 const DEFAULT_PAGE_SIZE: u64 = 1_000;
 
-/// The Options window's left-nav pages.
+/// The Options window's left-nav pages, in navigation order.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OptionsSection {
+    /// The 常规 page: interface language, start-up/workspace behaviour and the data directory.
     General,
-    /// The 数据 page: where the connections, queries, backups and session are stored.
-    Data,
+    /// The 外观 page: theme, interface fonts and panel font zoom.
+    Appearance,
+    /// The 编辑器 page: the SQL editor's preview, font and display toggles.
     Editor,
-    /// The 快捷键 page: the query editor's run shortcuts (Navicat's Ctrl+R / Ctrl+Shift+R).
-    Shortcuts,
-    /// The 表格 page: grid display preferences (the field-comment toggle).
+    /// The 表格 page: data-grid display, save behaviour and table-designer options.
     Grid,
+    /// The SQL 执行 page: statement limit and stop-on-error.
+    Execution,
+    /// The 快捷键 page: every keyboard command and its recorded shortcuts.
+    Shortcuts,
     About,
+}
+
+impl OptionsSection {
+    /// Every page, in left-navigation order. Used by the footer's reset-all action.
+    const ALL: [Self; 7] = [
+        Self::General,
+        Self::Appearance,
+        Self::Editor,
+        Self::Grid,
+        Self::Execution,
+        Self::Shortcuts,
+        Self::About,
+    ];
 }
 
 /// The height of one extra grid-header line: a field's type or comment painted under its name.

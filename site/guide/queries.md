@@ -15,7 +15,7 @@ The query editor is a full SQL workspace: write, format, run and keep results as
 - Syntax highlighting, keyword / table completion (**Ctrl+Space**), **Format SQL**, **Explain**, find (**Ctrl+F**), line numbers and word wrap.
 - Completion opens automatically: typing a space after a clause keyword (for example `SELECT`, `WHERE`, `ON`, `GROUP BY`, `ORDER BY` or `SET`) opens the field list, and suggestions include multi-word clauses such as `ORDER BY` and `LEFT JOIN` as well as engine-specific keywords.
 - **Ctrl + mouse wheel** zooms the editor. The font, line-number and wrap settings from **Options → Editor** apply to editors that are already open.
-- **Ctrl+R** runs the script; **Ctrl+Shift+R** or **Ctrl+Enter** runs the selection. The statement limit and stop-on-error behavior are in **Options → General**.
+- **Ctrl+R** runs the script; **Ctrl+Shift+R** or **Ctrl+Enter** runs the selection. The statement limit and stop-on-error behavior are in **Options → SQL Execution**.
 - A multi-statement script runs on one pinned session, so `SET`, transactions and `USE` survive between statements where the driver supports it.
 
 ## Results

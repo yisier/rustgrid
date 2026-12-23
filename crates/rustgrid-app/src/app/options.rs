@@ -1,14 +1,16 @@
 //! The Options window (设置): a separate OS window, opened from the titlebar's settings button.
 //!
-//! It hosts the 常规 page (the language selector, 启动时恢复 — which includes the main window's
-//! size, position and maximized state — and 保留对象搜索), the 数据 page (where
-//! connections, queries, backups and the session are stored), the 编辑器 page, which configures the
-//! SQL editor (a live preview, font family, font size, the Ctrl + wheel zoom, and the line-number /
-//! word-wrap toggles), the 快捷键 page (the query editor's 运行 / 运行已选 keystrokes), the 表格
-//! page (grid display) and 关于. Every edit is staged and only applied on 确定, so 取消 discards
-//! them — and 确定 pushes the 编辑器 settings into the editors that are already open instead of
-//! leaving them for the next tab. Like the Export/Import/User windows, `AppView` owns the state and
-//! this module renders it; `AppView::sync_dialog` is not involved.
+//! It hosts the 常规 page (the language selector, start-up/workspace behaviour and the data
+//! directory where connections, queries, backups and the session are stored), the 外观 page (theme,
+//! interface fonts and the panel Ctrl + wheel zoom), the 编辑器 page (a live preview, font family,
+//! font size, the Ctrl + wheel zoom and the line-number / word-wrap toggles), the 表格 page (grid
+//! display, save behaviour and table-designer options), the SQL 执行 page (statement limit and
+//! stop-on-error), the 快捷键 page (every keyboard command) and 关于. Every page has its own
+//! 恢复默认 button; the footer's 全部恢复默认 resets every page. Every edit is staged and only
+//! applied on 确定, so 取消 discards them — and 确定 pushes the 编辑器 settings into the editors
+//! that are already open instead of leaving them for the next tab. Like the Export/Import/User
+//! windows, `AppView` owns the state and this module renders it; `AppView::sync_dialog` is not
+//! involved.
 
 use std::path::{Path, PathBuf};
 
@@ -1252,31 +1254,33 @@ impl AppView {
     /// the website's Settings page documents every option.
     fn options_page(&self, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
-        // 数据 is the one page with no title: its navigation row already names it, and the page
-        // starts directly with 存储位置.
-        let header = (self.options_section != OptionsSection::Data).then(|| {
-            let title = match self.options_section {
-                OptionsSection::General => t!("options.general").to_string(),
-                OptionsSection::Data => String::new(),
-                OptionsSection::Editor => t!("options.editor").to_string(),
-                OptionsSection::Shortcuts => t!("options.shortcuts").to_string(),
-                OptionsSection::Grid => t!("options.grid").to_string(),
-                OptionsSection::About => t!("options.about").to_string(),
-            };
-            div()
-                .flex()
-                .flex_col()
-                .gap_0p5()
-                .mb(px(18.0))
-                .child(
+        let header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .w_full()
+            .mb(px(18.0))
+            .child(
+                div().flex().flex_col().gap_0p5().child(
                     div()
                         .text_size(px(15.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme.text))
-                        .child(title),
-                )
-                .into_any_element()
-        });
+                        .child(options_section_label(self.options_section)),
+                ),
+            )
+            .child(self.win_button(
+                "options-reset-page",
+                t!("options.reset_page").to_string(),
+                ButtonKind::Normal,
+                cx.listener(|this, _event, _window, cx| {
+                    let section = this.options_section;
+                    this.reset_options_page(section, cx);
+                    cx.notify();
+                }),
+            ));
 
         let column = div()
             .flex()
@@ -1296,7 +1300,7 @@ impl AppView {
                 .h_full()
                 .min_h(px(0.0))
                 .child(
-                    column.h_full().min_h(px(0.0)).children(header).child(
+                    column.h_full().min_h(px(0.0)).child(header).child(
                         div()
                             .flex()
                             .flex_col()
@@ -1312,7 +1316,7 @@ impl AppView {
                 .flex_row()
                 .justify_center()
                 .w_full()
-                .child(column.children(header).child(self.options_body(cx)))
+                .child(column.child(header).child(self.options_body(cx)))
                 .into_any_element()
         }
     }
@@ -1408,7 +1412,7 @@ impl AppView {
         .detach();
     }
 
-    /// The left navigation: 常规, 数据, 编辑器, 快捷键, 表格 and 关于.
+    /// The left navigation: 常规, 外观, 编辑器, 表格, SQL 执行, 快捷键 and 关于.
     fn options_nav(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
         div()
@@ -1432,18 +1436,19 @@ impl AppView {
                 )
                 .on_click(cx.listener(|this, _event, _window, cx| {
                     this.options_section = OptionsSection::General;
+                    this.recording_shortcut = None;
                     cx.notify();
                 })),
             )
             .child(
                 self.options_nav_item(
-                    "options-data",
-                    "icons/database.svg",
-                    t!("options.data").to_string(),
-                    self.options_section == OptionsSection::Data,
+                    "options-appearance",
+                    "icons/sun.svg",
+                    t!("options.appearance").to_string(),
+                    self.options_section == OptionsSection::Appearance,
                 )
                 .on_click(cx.listener(|this, _event, _window, cx| {
-                    this.options_section = OptionsSection::Data;
+                    this.options_section = OptionsSection::Appearance;
                     this.recording_shortcut = None;
                     cx.notify();
                 })),
@@ -1457,18 +1462,6 @@ impl AppView {
                 )
                 .on_click(cx.listener(|this, _event, _window, cx| {
                     this.options_section = OptionsSection::Editor;
-                    cx.notify();
-                })),
-            )
-            .child(
-                self.options_nav_item(
-                    "options-shortcuts",
-                    "icons/keyboard.svg",
-                    t!("options.shortcuts").to_string(),
-                    self.options_section == OptionsSection::Shortcuts,
-                )
-                .on_click(cx.listener(|this, _event, _window, cx| {
-                    this.options_section = OptionsSection::Shortcuts;
                     this.recording_shortcut = None;
                     cx.notify();
                 })),
@@ -1488,6 +1481,32 @@ impl AppView {
             )
             .child(
                 self.options_nav_item(
+                    "options-execution",
+                    "icons/run.svg",
+                    t!("options.execution").to_string(),
+                    self.options_section == OptionsSection::Execution,
+                )
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.options_section = OptionsSection::Execution;
+                    this.recording_shortcut = None;
+                    cx.notify();
+                })),
+            )
+            .child(
+                self.options_nav_item(
+                    "options-shortcuts",
+                    "icons/keyboard.svg",
+                    t!("options.shortcuts").to_string(),
+                    self.options_section == OptionsSection::Shortcuts,
+                )
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.options_section = OptionsSection::Shortcuts;
+                    this.recording_shortcut = None;
+                    cx.notify();
+                })),
+            )
+            .child(
+                self.options_nav_item(
                     "options-about",
                     "icons/info.svg",
                     t!("options.about").to_string(),
@@ -1495,6 +1514,7 @@ impl AppView {
                 )
                 .on_click(cx.listener(|this, _event, _window, cx| {
                     this.options_section = OptionsSection::About;
+                    this.recording_shortcut = None;
                     cx.notify();
                 })),
             )
@@ -1503,18 +1523,18 @@ impl AppView {
     fn options_body(&self, cx: &mut Context<'_, Self>) -> AnyElement {
         match self.options_section {
             OptionsSection::General => self.options_general_body(cx).into_any_element(),
-            OptionsSection::Data => self.options_data_body(cx).into_any_element(),
+            OptionsSection::Appearance => self.options_appearance_body(cx).into_any_element(),
             OptionsSection::Editor => self.options_editor_body(cx).into_any_element(),
-            OptionsSection::Shortcuts => self.options_shortcuts_body(cx).into_any_element(),
             OptionsSection::Grid => self.options_grid_body(cx).into_any_element(),
+            OptionsSection::Execution => self.options_execution_body(cx).into_any_element(),
+            OptionsSection::Shortcuts => self.options_shortcuts_body(cx).into_any_element(),
             OptionsSection::About => self.options_about_body(cx).into_any_element(),
         }
     }
 
-    /// The 快捷键 page: every keymap command, grouped and filtered by the search box, plus the
-    /// Ctrl + wheel zoom toggle. Clicking a command's field starts recording and the next keystroke
-    /// replaces its shortcuts; the row's reset button restores the built-in ones, its clear button
-    /// unbinds it, and 默认 resets all.
+    /// The 快捷键 page: every keymap command, grouped and filtered by the search box. Clicking a
+    /// command's field starts recording and the next keystroke replaces its shortcuts; the row's
+    /// reset button restores the built-in ones, its clear button unbinds it, and 恢复默认 resets all.
     fn options_shortcuts_body(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
         let os = cx.platform_info().os;
@@ -1536,34 +1556,7 @@ impl AppView {
             .w_full()
             .flex_1()
             .min_h(px(0.0))
-            .overflow_y_scroll()
-            .child(section_label(
-                theme,
-                t!("options.shortcuts.mouse").to_string(),
-            ))
-            .child(
-                settings_card(theme).child(
-                    toggle_row(
-                        theme,
-                        "options-ui-ctrl-wheel-zoom",
-                        t!("options.shortcuts.ctrl_wheel_zoom").to_string(),
-                        Some(t!("options.shortcuts.ctrl_wheel_zoom_hint").to_string()),
-                        self.options_ui_ctrl_wheel_zoom,
-                        false,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        self.copy_label_menu(
-                            t!("options.shortcuts.ctrl_wheel_zoom").to_string(),
-                            cx,
-                        ),
-                    )
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.options_ui_ctrl_wheel_zoom = !this.options_ui_ctrl_wheel_zoom;
-                        cx.notify();
-                    })),
-                ),
-            );
+            .overflow_y_scroll();
         let mut any = false;
         for group in keymap::CommandGroup::ALL {
             let commands: Vec<(usize, &'static keymap::Command)> = keymap::COMMANDS
@@ -1782,8 +1775,8 @@ impl AppView {
             .into_any_element()
     }
 
-    /// The 数据 page: where the connections, queries, backups and session are stored.
-    fn options_data_body(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    /// The 常规 page: interface language, start-up/workspace behaviour and the data directory.
+    fn options_general_body(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
         let busy = self.options_data_dir_moving;
         let chose_other = self.options_data_dir_changed();
@@ -1798,6 +1791,103 @@ impl AppView {
             .flex_col()
             .gap_3()
             .w_full()
+            .child(section_label(
+                theme,
+                t!("options.language_label").to_string(),
+            ))
+            .child(
+                settings_card(theme).child(
+                    setting_row(
+                        "options-language",
+                        theme,
+                        t!("options.language_label").to_string(),
+                        Some(t!("options.language_hint").to_string()),
+                        self.language_combo(cx),
+                        false,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        self.copy_label_menu(t!("options.language_label").to_string(), cx),
+                    ),
+                ),
+            )
+            .child(section_label(
+                theme,
+                t!("options.general.startup").to_string(),
+            ))
+            .child(
+                settings_card(theme)
+                    .child(
+                        toggle_row(
+                            theme,
+                            "options-restore-session",
+                            t!("options.general.restore_session").to_string(),
+                            Some(t!("options.general.restore_session_hint").to_string()),
+                            self.options_restore_session,
+                            true,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            self.copy_label_menu(
+                                t!("options.general.restore_session").to_string(),
+                                cx,
+                            ),
+                        )
+                        .on_click(cx.listener(
+                            |this, _event, _window, cx| {
+                                this.options_restore_session = !this.options_restore_session;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        toggle_row(
+                            theme,
+                            "options-single-click-open",
+                            t!("options.general.single_click_open").to_string(),
+                            Some(t!("options.general.single_click_open_hint").to_string()),
+                            self.options_single_click_open,
+                            true,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            self.copy_label_menu(
+                                t!("options.general.single_click_open").to_string(),
+                                cx,
+                            ),
+                        )
+                        .on_click(cx.listener(
+                            |this, _event, _window, cx| {
+                                this.options_single_click_open = !this.options_single_click_open;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        toggle_row(
+                            theme,
+                            "options-preserve-object-search",
+                            t!("options.general.preserve_object_search").to_string(),
+                            Some(t!("options.general.preserve_object_search_hint").to_string()),
+                            self.options_preserve_object_search,
+                            false,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            self.copy_label_menu(
+                                t!("options.general.preserve_object_search").to_string(),
+                                cx,
+                            ),
+                        )
+                        .on_click(cx.listener(
+                            |this, _event, _window, cx| {
+                                this.options_preserve_object_search =
+                                    !this.options_preserve_object_search;
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            )
             .child(section_label(
                 theme,
                 t!("options.data.location").to_string(),
@@ -1883,134 +1973,9 @@ impl AppView {
             )
     }
 
-    /// The 表格 page: how the grid presents a table's data.
-    fn options_grid_body(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    /// The 外观 page: theme, interface fonts and the panel Ctrl + wheel zoom.
+    fn options_appearance_body(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
-        div().flex().flex_col().gap_3().w_full().child(
-            settings_card(theme)
-                .child(
-                    setting_row(
-                        "options-grid-font",
-                        theme,
-                        t!("options.grid.font").to_string(),
-                        Some(t!("options.grid.font_hint").to_string()),
-                        font_controls(
-                            Self::combo_element(&self.grid_font_combo),
-                            Self::combo_element(&self.grid_size_combo),
-                        ),
-                        true,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        self.copy_label_menu(t!("options.grid.font").to_string(), cx),
-                    ),
-                )
-                .child(
-                    toggle_row(
-                        theme,
-                        "options-grid-show-comments",
-                        t!("options.grid.show_comments").to_string(),
-                        Some(t!("options.grid.show_comments_hint").to_string()),
-                        self.options_grid_show_comments,
-                        true,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        self.copy_label_menu(t!("options.grid.show_comments").to_string(), cx),
-                    )
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.options_grid_show_comments = !this.options_grid_show_comments;
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    toggle_row(
-                        theme,
-                        "options-grid-show-types",
-                        t!("options.grid.show_types").to_string(),
-                        Some(t!("options.grid.show_types_hint").to_string()),
-                        self.options_grid_show_types,
-                        true,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        self.copy_label_menu(t!("options.grid.show_types").to_string(), cx),
-                    )
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.options_grid_show_types = !this.options_grid_show_types;
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    toggle_row(
-                        theme,
-                        "options-grid-show-defaults",
-                        t!("options.grid.show_defaults").to_string(),
-                        Some(t!("options.grid.show_defaults_hint").to_string()),
-                        self.options_grid_show_defaults,
-                        true,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        self.copy_label_menu(t!("options.grid.show_defaults").to_string(), cx),
-                    )
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.options_grid_show_defaults = !this.options_grid_show_defaults;
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    toggle_row(
-                        theme,
-                        "options-grid-auto-save",
-                        t!("options.grid.auto_save").to_string(),
-                        Some(t!("options.grid.auto_save_hint").to_string()),
-                        self.options_grid_auto_save,
-                        false,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        self.copy_label_menu(t!("options.grid.auto_save").to_string(), cx),
-                    )
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.options_grid_auto_save = !this.options_grid_auto_save;
-                        cx.notify();
-                    })),
-                ),
-        )
-    }
-
-    /// The 常规 page: the language and theme, the navigation/main panel fonts, and the start-up
-    /// behaviour.
-    fn options_general_body(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let theme = self.theme;
-        let max_statements_row = setting_row(
-            OPTIONS_MAX_STATEMENTS,
-            theme,
-            t!("options.general.max_statements").to_string(),
-            Some(t!("options.general.max_statements_hint").to_string()),
-            div()
-                .w(px(80.0))
-                .flex_none()
-                .children(self.options_max_statements_input.clone())
-                .into_any_element(),
-            true,
-        )
-        .on_mouse_down(
-            MouseButton::Right,
-            self.copy_label_menu(t!("options.general.max_statements").to_string(), cx),
-        )
-        // Pointed out (from the query's statement-limit notice): an accent frame.
-        .when(
-            self.options_highlight == Some(OPTIONS_MAX_STATEMENTS),
-            |row| {
-                row.rounded(px(6.0))
-                    .border_1()
-                    .border_color(rgb(theme.primary))
-                    .bg(rgba(theme.primary << 8 | 0x1f))
-            },
-        );
-
         div()
             .flex()
             .flex_col()
@@ -2018,38 +1983,30 @@ impl AppView {
             .w_full()
             .child(section_label(
                 theme,
-                t!("options.general.appearance").to_string(),
+                t!("options.appearance.theme").to_string(),
+            ))
+            .child(
+                settings_card(theme).child(
+                    setting_row(
+                        "options-theme",
+                        theme,
+                        t!("options.general.theme").to_string(),
+                        Some(t!("options.general.theme_hint").to_string()),
+                        Self::combo_element(&self.theme_combo),
+                        false,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        self.copy_label_menu(t!("options.general.theme").to_string(), cx),
+                    ),
+                ),
+            )
+            .child(section_label(
+                theme,
+                t!("options.appearance.fonts").to_string(),
             ))
             .child(
                 settings_card(theme)
-                    .child(
-                        setting_row(
-                            "options-language",
-                            theme,
-                            t!("options.language_label").to_string(),
-                            Some(t!("options.language_hint").to_string()),
-                            self.language_combo(cx),
-                            true,
-                        )
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            self.copy_label_menu(t!("options.language_label").to_string(), cx),
-                        ),
-                    )
-                    .child(
-                        setting_row(
-                            "options-theme",
-                            theme,
-                            t!("options.general.theme").to_string(),
-                            Some(t!("options.general.theme_hint").to_string()),
-                            Self::combo_element(&self.theme_combo),
-                            true,
-                        )
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            self.copy_label_menu(t!("options.general.theme").to_string(), cx),
-                        ),
-                    )
                     .child(
                         setting_row(
                             "options-nav-font",
@@ -2087,29 +2044,81 @@ impl AppView {
             )
             .child(section_label(
                 theme,
-                t!("options.general.workspace").to_string(),
+                t!("options.appearance.mouse").to_string(),
+            ))
+            .child(
+                settings_card(theme).child(
+                    toggle_row(
+                        theme,
+                        "options-ui-ctrl-wheel-zoom",
+                        t!("options.shortcuts.ctrl_wheel_zoom").to_string(),
+                        Some(t!("options.shortcuts.ctrl_wheel_zoom_hint").to_string()),
+                        self.options_ui_ctrl_wheel_zoom,
+                        false,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        self.copy_label_menu(
+                            t!("options.shortcuts.ctrl_wheel_zoom").to_string(),
+                            cx,
+                        ),
+                    )
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.options_ui_ctrl_wheel_zoom = !this.options_ui_ctrl_wheel_zoom;
+                        cx.notify();
+                    })),
+                ),
+            )
+    }
+
+    /// The 表格 page: how the grid presents a table's data, save behaviour and table-designer
+    /// options.
+    fn options_grid_body(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let theme = self.theme;
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w_full()
+            .child(section_label(
+                theme,
+                t!("options.grid.data_grid").to_string(),
             ))
             .child(
                 settings_card(theme)
                     .child(
-                        toggle_row(
+                        setting_row(
+                            "options-grid-font",
                             theme,
-                            "options-restore-session",
-                            t!("options.general.restore_session").to_string(),
-                            Some(t!("options.general.restore_session_hint").to_string()),
-                            self.options_restore_session,
+                            t!("options.grid.font").to_string(),
+                            Some(t!("options.grid.font_hint").to_string()),
+                            font_controls(
+                                Self::combo_element(&self.grid_font_combo),
+                                Self::combo_element(&self.grid_size_combo),
+                            ),
                             true,
                         )
                         .on_mouse_down(
                             MouseButton::Right,
-                            self.copy_label_menu(
-                                t!("options.general.restore_session").to_string(),
-                                cx,
-                            ),
+                            self.copy_label_menu(t!("options.grid.font").to_string(), cx),
+                        ),
+                    )
+                    .child(
+                        toggle_row(
+                            theme,
+                            "options-grid-show-comments",
+                            t!("options.grid.show_comments").to_string(),
+                            Some(t!("options.grid.show_comments_hint").to_string()),
+                            self.options_grid_show_comments,
+                            true,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            self.copy_label_menu(t!("options.grid.show_comments").to_string(), cx),
                         )
                         .on_click(cx.listener(
                             |this, _event, _window, cx| {
-                                this.options_restore_session = !this.options_restore_session;
+                                this.options_grid_show_comments = !this.options_grid_show_comments;
                                 cx.notify();
                             },
                         )),
@@ -2117,54 +2126,108 @@ impl AppView {
                     .child(
                         toggle_row(
                             theme,
-                            "options-single-click-open",
-                            t!("options.general.single_click_open").to_string(),
-                            Some(t!("options.general.single_click_open_hint").to_string()),
-                            self.options_single_click_open,
-                            true,
-                        )
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            self.copy_label_menu(
-                                t!("options.general.single_click_open").to_string(),
-                                cx,
-                            ),
-                        )
-                        .on_click(cx.listener(
-                            |this, _event, _window, cx| {
-                                this.options_single_click_open = !this.options_single_click_open;
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(
-                        toggle_row(
-                            theme,
-                            "options-preserve-object-search",
-                            t!("options.general.preserve_object_search").to_string(),
-                            Some(t!("options.general.preserve_object_search_hint").to_string()),
-                            self.options_preserve_object_search,
+                            "options-grid-show-types",
+                            t!("options.grid.show_types").to_string(),
+                            Some(t!("options.grid.show_types_hint").to_string()),
+                            self.options_grid_show_types,
                             false,
                         )
                         .on_mouse_down(
                             MouseButton::Right,
-                            self.copy_label_menu(
-                                t!("options.general.preserve_object_search").to_string(),
-                                cx,
-                            ),
+                            self.copy_label_menu(t!("options.grid.show_types").to_string(), cx),
                         )
                         .on_click(cx.listener(
                             |this, _event, _window, cx| {
-                                this.options_preserve_object_search =
-                                    !this.options_preserve_object_search;
+                                this.options_grid_show_types = !this.options_grid_show_types;
                                 cx.notify();
                             },
                         )),
                     ),
             )
+            .child(section_label(theme, t!("options.grid.editing").to_string()))
+            .child(
+                settings_card(theme).child(
+                    toggle_row(
+                        theme,
+                        "options-grid-auto-save",
+                        t!("options.grid.auto_save").to_string(),
+                        Some(t!("options.grid.auto_save_hint").to_string()),
+                        self.options_grid_auto_save,
+                        false,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        self.copy_label_menu(t!("options.grid.auto_save").to_string(), cx),
+                    )
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.options_grid_auto_save = !this.options_grid_auto_save;
+                        cx.notify();
+                    })),
+                ),
+            )
             .child(section_label(
                 theme,
-                t!("options.general.execution").to_string(),
+                t!("options.grid.designer").to_string(),
+            ))
+            .child(
+                settings_card(theme).child(
+                    toggle_row(
+                        theme,
+                        "options-grid-show-defaults",
+                        t!("options.grid.show_defaults").to_string(),
+                        Some(t!("options.grid.show_defaults_hint").to_string()),
+                        self.options_grid_show_defaults,
+                        false,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        self.copy_label_menu(t!("options.grid.show_defaults").to_string(), cx),
+                    )
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.options_grid_show_defaults = !this.options_grid_show_defaults;
+                        cx.notify();
+                    })),
+                ),
+            )
+    }
+
+    /// The SQL 执行 page: the statement limit and stop-on-error behaviour.
+    fn options_execution_body(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let max_statements_row = setting_row(
+            OPTIONS_MAX_STATEMENTS,
+            theme,
+            t!("options.general.max_statements").to_string(),
+            Some(t!("options.general.max_statements_hint").to_string()),
+            div()
+                .w(px(80.0))
+                .flex_none()
+                .children(self.options_max_statements_input.clone())
+                .into_any_element(),
+            true,
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            self.copy_label_menu(t!("options.general.max_statements").to_string(), cx),
+        )
+        // Pointed out (from the query's statement-limit notice): an accent frame.
+        .when(
+            self.options_highlight == Some(OPTIONS_MAX_STATEMENTS),
+            |row| {
+                row.rounded(px(6.0))
+                    .border_1()
+                    .border_color(rgb(theme.primary))
+                    .bg(rgba(theme.primary << 8 | 0x1f))
+            },
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w_full()
+            .child(section_label(
+                theme,
+                t!("options.execution.script").to_string(),
             ))
             .child(
                 settings_card(theme).child(max_statements_row).child(
@@ -2256,6 +2319,10 @@ impl AppView {
                     )
                     .child(self.editor_preview()),
             )
+            .child(section_label(
+                theme,
+                t!("options.editor.display").to_string(),
+            ))
             .child(
                 settings_card(theme)
                     .child(
@@ -2415,7 +2482,64 @@ impl AppView {
                 .is_ok_and(|limit| limit != self.max_statements_per_run)
     }
 
-    /// The footer: reset-to-default on the left, OK/Cancel on the right.
+    /// Restore one page's staged options to their built-in defaults. Nothing is applied until
+    /// 确定 / 应用; the page-header 恢复默认 button and the footer's 全部恢复默认 both call this.
+    fn reset_options_page(&mut self, section: OptionsSection, cx: &mut Context<'_, Self>) {
+        match section {
+            OptionsSection::General => {
+                self.options_language = detect_system_language();
+                self.options_restore_session = true;
+                self.options_single_click_open = false;
+                self.options_preserve_object_search = true;
+                self.restore_default_data_dir(cx);
+                self.sync_language_combo(cx);
+            }
+            OptionsSection::Appearance => {
+                self.options_theme = ThemeSetting::default();
+                self.options_nav_font_family.clear();
+                self.options_nav_font_size = rustgrid_config::DEFAULT_NAV_FONT_SIZE;
+                self.options_main_font_family.clear();
+                self.options_main_font_size = rustgrid_config::DEFAULT_NAV_FONT_SIZE;
+                self.options_ui_ctrl_wheel_zoom = true;
+                self.sync_theme_combo(cx);
+                self.sync_editor_combos(cx);
+            }
+            OptionsSection::Editor => {
+                self.options_editor_font_family.clear();
+                self.options_editor_font_size = DEFAULT_EDITOR_FONT_SIZE;
+                self.options_editor_line_numbers = true;
+                self.options_editor_word_wrap = true;
+                self.options_editor_ctrl_wheel_zoom = true;
+                self.sync_editor_combos(cx);
+            }
+            OptionsSection::Grid => {
+                self.options_grid_font_family.clear();
+                self.options_grid_font_size = rustgrid_config::DEFAULT_GRID_FONT_SIZE;
+                self.options_grid_show_comments = false;
+                self.options_grid_show_types = false;
+                self.options_grid_show_defaults = true;
+                self.options_grid_auto_save = true;
+                self.sync_editor_combos(cx);
+            }
+            OptionsSection::Execution => {
+                self.options_stop_on_error = false;
+                self.set_options_max_statements(
+                    rustgrid_config::DEFAULT_MAX_STATEMENTS.to_string(),
+                    cx,
+                );
+            }
+            OptionsSection::Shortcuts => {
+                self.options_shortcuts.clear();
+                self.recording_shortcut = None;
+            }
+            OptionsSection::About => {
+                self.options_update_source = UpdateSource::default();
+                self.sync_update_source_combo(cx);
+            }
+        }
+    }
+
+    /// The footer: reset-all on the left, OK/Cancel on the right.
     fn options_footer(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
         div()
@@ -2426,43 +2550,12 @@ impl AppView {
             .w_full()
             .child(self.dialog_button(
                 "options-default",
-                t!("options.default").to_string(),
+                t!("options.reset_all").to_string(),
                 false,
                 cx.listener(|this, _event, _window, cx| {
-                    this.options_language = detect_system_language();
-                    this.options_theme = ThemeSetting::default();
-                    this.options_editor_font_family.clear();
-                    this.options_editor_font_size = DEFAULT_EDITOR_FONT_SIZE;
-                    this.options_editor_line_numbers = true;
-                    this.options_editor_word_wrap = true;
-                    this.options_editor_ctrl_wheel_zoom = true;
-                    this.options_nav_font_family.clear();
-                    this.options_nav_font_size = rustgrid_config::DEFAULT_NAV_FONT_SIZE;
-                    this.options_main_font_family.clear();
-                    this.options_main_font_size = rustgrid_config::DEFAULT_NAV_FONT_SIZE;
-                    this.options_grid_font_family.clear();
-                    this.options_grid_font_size = rustgrid_config::DEFAULT_GRID_FONT_SIZE;
-                    this.options_ui_ctrl_wheel_zoom = true;
-                    this.options_grid_show_comments = false;
-                    this.options_grid_show_types = false;
-                    this.options_grid_show_defaults = true;
-                    this.options_grid_auto_save = true;
-                    this.options_shortcuts.clear();
-                    this.options_preserve_object_search = true;
-                    this.options_restore_session = true;
-                    this.options_single_click_open = false;
-                    this.options_stop_on_error = false;
-                    this.options_update_source = UpdateSource::default();
-                    this.restore_default_data_dir(cx);
-                    this.set_options_max_statements(
-                        rustgrid_config::DEFAULT_MAX_STATEMENTS.to_string(),
-                        cx,
-                    );
-                    this.recording_shortcut = None;
-                    this.sync_language_combo(cx);
-                    this.sync_theme_combo(cx);
-                    this.sync_editor_combos(cx);
-                    this.sync_update_source_combo(cx);
+                    for section in OptionsSection::ALL {
+                        this.reset_options_page(section, cx);
+                    }
                     cx.notify();
                 }),
             ))
@@ -2575,10 +2668,11 @@ pub(super) const OPTIONS_MAX_STATEMENTS: &str = "options-max-statements";
 fn options_section_label(section: OptionsSection) -> String {
     match section {
         OptionsSection::General => t!("options.general"),
-        OptionsSection::Data => t!("options.data"),
+        OptionsSection::Appearance => t!("options.appearance"),
         OptionsSection::Editor => t!("options.editor"),
-        OptionsSection::Shortcuts => t!("options.shortcuts"),
         OptionsSection::Grid => t!("options.grid"),
+        OptionsSection::Execution => t!("options.execution"),
+        OptionsSection::Shortcuts => t!("options.shortcuts"),
         OptionsSection::About => t!("options.about"),
     }
     .to_string()

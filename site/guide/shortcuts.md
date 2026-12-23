@@ -1,6 +1,6 @@
 # Keyboard shortcuts
 
-These are the built-in defaults. Every command can be searched and rebound in **Options → Shortcuts**; the **Reset** button restores the defaults. **Ctrl** means **Cmd** on macOS unless a separate Mac shortcut is shown.
+These are the built-in defaults. Every command can be searched and rebound in **Options → Shortcuts**; the page's **Reset to Defaults** button restores the defaults. **Ctrl** means **Cmd** on macOS unless a separate Mac shortcut is shown.
 
 ## General
 
@@ -55,4 +55,4 @@ These are the built-in defaults. Every command can be searched and rebound in **
 
 ## Customising
 
-Open **Options → Shortcuts**, search for a command, click its key field and press the new combination. A conflict is marked in the list. `↺` restores one default, `✕` removes a binding, and the page's **Default** restores every command.
+Open **Options → Shortcuts**, search for a command, click its key field and press the new combination. A conflict is marked in the list. `↺` restores one default, `✕` removes a binding, and the page's **Reset to Defaults** restores every command.

@@ -488,7 +488,7 @@ impl AppView {
                         .child(t!("query.limit_link").to_string())
                         .on_click(cx.listener(|this, _event, _window, cx| {
                             this.open_options_at(
-                                OptionsSection::General,
+                                OptionsSection::Execution,
                                 super::options::OPTIONS_MAX_STATEMENTS,
                                 cx,
                             );
