@@ -53,7 +53,7 @@ The generic ODBC driver is a fallback for engines without a native Rust driver â
 
 ## Capability-driven UI
 
-The Users, Functions, Sequences, Backups and designer tabs only appear when the current connection's engine supports them; unsupported main tabs are hidden from the toolbar instead of shown disabled. A supported tab that still needs an open database stays visible and disabled with a tooltip until one is opened. The same rule hides edit actions on a read-only grid:
+The Users, Functions, Sequences, Backups and designer tabs only appear when the current connection's engine supports them (and, for per-database lists such as Functions, when a database is open); unusable main tabs are hidden from the toolbar instead of shown disabled. The same rule hides edit actions on a read-only grid:
 
 - ClickHouse has no unique row key, so update / delete are refused and the edit actions are hidden. Import still works.
 - A query result that maps to one table is editable; one that joins several tables is read-only and opens the same Edit panel read-only (double-click opens a read-only in-place field).

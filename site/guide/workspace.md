@@ -27,7 +27,7 @@ A plain click on a connection only selects it. Double-click, **Enter** or **Conn
 
 The main tabs are pages, not documents. Switching from **Tables** to **Views** replaces the object list; opening a table adds a content tab without losing the list.
 
-The toolbar hides main tabs the current connection's engine cannot offer: SQLite hides Users, Functions and Sequences; MySQL hides Sequences (MariaDB shows it); ClickHouse hides Users, Functions, Sequences and Backups; the generic ODBC driver shows Sequences only for Dameng DM8. Redis and MongoDB keep only Tables (Collections) and Queries. A tab the engine supports but that still needs an open database stays visible and disabled with a tooltip until one is opened.
+The toolbar hides main tabs that are unusable in the current context, so nothing is left greyed out. Tabs the engine cannot offer are hidden: SQLite hides Users, Functions and Sequences; MySQL hides Sequences (MariaDB shows it); ClickHouse hides Users, Functions, Sequences and Backups; the generic ODBC driver shows Sequences only for Dameng DM8; Redis and MongoDB keep only Tables (Collections) and Queries. Tabs that still need a connection or open database are hidden as well until one is available (for example, Functions stays hidden until a database is opened).
 
 - A content tab keeps its own page number, filter, sort and selection.
 - Tabs can be reordered by dragging. The tab strip scrolls with the wheel or its ◀ / ▶ buttons when many tabs are open.
