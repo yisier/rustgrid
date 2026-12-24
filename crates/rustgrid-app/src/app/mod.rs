@@ -125,9 +125,9 @@ gpui::actions!(
     [OpenTransferConfig, DeleteTransferConfig, SelectAllTransfers]
 );
 
-// Query-editor actions. The editor's own undo/redo bindings handle Ctrl+Z; `RunQuery`,
-// `RunSelectedQuery` and `RunCurrentStatement` are the 运行 / 运行已选 / 运行光标所在行 trio
-// (their keystrokes come from the settings), and `SaveQuery` from Ctrl+S. `AcceptCompletion` lets Tab
+// Query-editor actions. The editor's own undo/redo bindings handle Ctrl+Z; `RunQuery` and
+// `RunSelectedQuery` are the 运行 / 运行已选 pair (their keystrokes come from the settings,
+// Navicat's Ctrl+R / Ctrl+Shift+R by default), and `SaveQuery` from Ctrl+S. `AcceptCompletion` lets Tab
 // confirm the completion popup exactly like Enter does (the kit only handles Enter).
 // `SelectAllOccurrences` (Ctrl+Shift+L) puts a cursor on every occurrence of the current word or
 // selection, using gpui-kit 0.7.3's `InputState::add_selection`; `ShowCompletions` (Ctrl+Space) is
@@ -137,7 +137,6 @@ gpui::actions!(
     [
         RunQuery,
         RunSelectedQuery,
-        RunCurrentStatement,
         SaveQuery,
         AcceptCompletion,
         SelectAllOccurrences,

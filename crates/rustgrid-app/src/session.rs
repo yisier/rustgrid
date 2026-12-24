@@ -928,8 +928,6 @@ pub enum RunScope {
     SelectionOrAll,
     /// The selection when there is one, else the statement at the caret (Run Selected).
     SelectionOrStatement,
-    /// Always the statement at the caret, ignoring any selection (Run Current Statement).
-    Statement,
     /// The statement at a specific byte offset, ignoring the selection and caret (the gutter's
     /// per-statement run buttons).
     StatementAt(usize),

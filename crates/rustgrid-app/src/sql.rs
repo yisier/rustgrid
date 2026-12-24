@@ -1678,10 +1678,10 @@ fn oracle_slash_line_end(bytes: &[u8], index: usize) -> Option<usize> {
     })
 }
 
-/// The executable statement ranges of `sql` for Run / Run Selected / Run Current Statement and the
-/// editor gutter's per-statement run buttons. MySQL/MariaDB uses the app's script splitter
-/// (`DELIMITER`, routine bodies); other engines use [`statement_ranges`] with whitespace trimmed
-/// and comment-only fragments dropped.
+/// The executable statement ranges of `sql` for Run / Run Selected and the editor gutter's
+/// per-statement run buttons. MySQL/MariaDB uses the app's script splitter (`DELIMITER`, routine
+/// bodies); other engines use [`statement_ranges`] with whitespace trimmed and comment-only
+/// fragments dropped.
 pub fn run_statement_ranges(
     sql: &str,
     mysql: bool,

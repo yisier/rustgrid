@@ -837,18 +837,14 @@ fn highlight_palette(cx: &App) -> [Option<gpui::HighlightStyle>; 5] {
     ["keyword", "function", "string", "number", "comment"].map(|name| syntax_style(cx, name))
 }
 
-/// The SQL editor's right-click menu: 运行光标所在行 then 运行已选择的, then the standard edit
-/// items. 运行 and 重做 are deliberately left out — the full run is the toolbar's/`Ctrl+R`'s job
-/// and redo is available from the keyboard (its menu entry only cluttered the short menu).
+/// The SQL editor's right-click menu: the app's 运行已选择的 first, then the standard edit items.
+/// 运行 and 重做 are deliberately left out — the full run is the toolbar's/`Ctrl+R`'s job and redo
+/// is available from the keyboard (its menu entry only cluttered the short menu).
 ///
 /// `Editor::context_menu` replaces the built-in menu, so the standard items are rebuilt here from
 /// the same input actions the built-in menu uses.
 fn sql_editor_context_menu(menu: NativeMenu) -> NativeMenu {
     menu.menu(
-        t!("query.run_current").to_string(),
-        Box::new(crate::app::RunCurrentStatement),
-    )
-    .menu(
         t!("query.run_selected").to_string(),
         Box::new(crate::app::RunSelectedQuery),
     )

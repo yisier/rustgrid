@@ -250,14 +250,6 @@ impl AppView {
                 this.activate_query(index, cx);
                 this.run_query(RunScope::SelectionOrStatement, cx);
             }))
-            .on_action(
-                cx.listener(move |this, _: &RunCurrentStatement, _window, cx| {
-                    // Run the statement the caret is in, even when a multi-line statement or a
-                    // selection is present (Run Current Statement / 运行光标所在行).
-                    this.activate_query(index, cx);
-                    this.run_query(RunScope::Statement, cx);
-                }),
-            )
             .on_action(cx.listener(move |this, _: &AcceptCompletion, window, cx| {
                 // Tab confirms the completion popup exactly like Enter. The kit has no Tab
                 // handling of its own, so when no popup is open the keystroke is left to

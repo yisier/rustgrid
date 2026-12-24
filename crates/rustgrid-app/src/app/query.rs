@@ -3731,11 +3731,7 @@ fn run_source(
     dialect: rustgrid_core::DriverDialect,
 ) -> String {
     let (start, end) = selection;
-    let selection_used = start < end
-        && !matches!(
-            scope,
-            RunScope::All | RunScope::Statement | RunScope::StatementAt(_)
-        );
+    let selection_used = start < end && !matches!(scope, RunScope::All | RunScope::StatementAt(_));
     if selection_used && let Some(selected) = text.get(start..end) {
         return selected.to_string();
     }
@@ -3743,7 +3739,7 @@ fn run_source(
         RunScope::StatementAt(at) => {
             return statement_at_with(text, at, mysql, connection, dialect);
         }
-        RunScope::SelectionOrStatement | RunScope::Statement => {
+        RunScope::SelectionOrStatement => {
             return statement_at_with(text, cursor, mysql, connection, dialect);
         }
         _ => {}
@@ -3872,18 +3868,6 @@ mod tests {
             statement_at(mysql, first, true, DriverDialect::Mysql),
             "SELECT\n  a,\n  b\nFROM t\nWHERE x = 1"
         );
-        assert_eq!(
-            run_source(
-                mysql,
-                (0, 8),
-                first,
-                RunScope::Statement,
-                true,
-                None,
-                DriverDialect::Mysql
-            ),
-            "SELECT\n  a,\n  b\nFROM t\nWHERE x = 1"
-        );
         let second = mysql.find("SET a").unwrap();
         assert_eq!(
             statement_at(mysql, second, true, DriverDialect::Mysql),
@@ -3947,22 +3931,21 @@ mod tests {
     }
 
     #[test]
-    fn run_source_keeps_semicolons_in_strings_and_uses_the_caret_of_a_reversed_selection() {
+    fn run_source_keeps_semicolons_in_strings_and_ignores_selection_for_a_gutter_run() {
         let sql = "SELECT a,\n       b\nFROM t\nWHERE x = ';';\nUPDATE t SET a = 2;";
         let caret = sql.find("FROM t").unwrap();
         assert_eq!(
             statement_at(sql, caret, false, DriverDialect::Postgres),
             "SELECT a,\n       b\nFROM t\nWHERE x = ';'"
         );
-        // A reversed selection starts inside the second statement but the caret is still in the
-        // first: Run Current Statement follows the caret, not the selection's end.
+        // A gutter run follows the clicked statement, not an active selection.
         let selected_end = sql.find("SET a").unwrap();
         assert_eq!(
             run_source(
                 sql,
                 (0, selected_end),
                 0,
-                RunScope::Statement,
+                RunScope::StatementAt(0),
                 false,
                 None,
                 DriverDialect::Postgres
