@@ -169,6 +169,11 @@ impl AppView {
             Some(shortcut) => format!("{} ({shortcut})", t!("query.run")),
             None => t!("query.run").to_string(),
         };
+        let run_current_tooltip =
+            match self.command_shortcut_label("query.run_current", cx.platform_info().os) {
+                Some(shortcut) => format!("{} ({shortcut})", t!("query.run_current")),
+                None => t!("query.run_current").to_string(),
+            };
 
         let controls = if is_batch {
             div()
@@ -220,6 +225,21 @@ impl AppView {
                     }),
                 )
                 .tooltip(ui::text_tooltip(run_tooltip)),
+            )
+            .child(
+                self.query_tool_button(
+                    "query-run-current",
+                    "icons/run.svg",
+                    t!("query.run_current").to_string(),
+                    theme.text,
+                    theme.icon_connection,
+                    run_enabled,
+                    // Runs the statement under the caret, ignoring any selection.
+                    cx.listener(|this, _event, _window, cx| {
+                        this.run_query(RunScope::Statement, cx)
+                    }),
+                )
+                .tooltip(ui::text_tooltip(run_current_tooltip)),
             )
             .child(self.query_tool_button(
                 "query-stop",
