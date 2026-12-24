@@ -1117,12 +1117,9 @@ pub(super) struct TableDesignView {
     /// The DDL tab's read-only, syntax-highlighted editor, kept across renders like
     /// [`Self::preview_editor`].
     pub(super) ddl_editor: Option<Entity<ui::SqlEditor>>,
-    /// The table's current definition loaded for the DDL tab, lazily when the tab opens.
+    /// The table's current definition loaded for the DDL tab, lazily when the tab opens. The
+    /// server script is stored already formatted for display.
     pub(super) ddl: Loadable<Option<String>>,
-    /// The formatted form of [`Self::ddl`]'s script, computed once when it arrives.
-    pub(super) ddl_pretty: String,
-    /// Whether the DDL tab displays the formatted script rather than the server's raw text.
-    pub(super) ddl_formatted: bool,
     /// Guards an in-flight `object_ddl` response against a save/reload that started after it.
     ddl_request_id: u64,
     /// Whether the DDL tab's copy button is showing its transient confirmation.
@@ -1470,8 +1467,6 @@ impl TableDesignView {
             preview_editor: None,
             ddl_editor: None,
             ddl: Loadable::Idle,
-            ddl_pretty: String::new(),
-            ddl_formatted: true,
             ddl_request_id: 0,
             ddl_copied: false,
             self_weak: cx.weak_entity(),
@@ -6248,15 +6243,14 @@ impl TableDesignView {
         self.begin_fk_edit(row, FkColumn::Name, window, cx);
     }
 
-    /// The DDL tab's text: the formatted or raw current definition, when it is loaded.
+    /// The DDL tab's formatted text, when the definition is loaded and usable.
     pub(super) fn ddl_display_text(&self) -> Option<&str> {
-        display_ddl_text(&self.ddl, &self.ddl_pretty, self.ddl_formatted)
+        ddl_display_text(&self.ddl)
     }
 
     /// Drop the cached DDL after a save/reload; if the DDL tab is showing, load the new script.
     pub(super) fn invalidate_ddl(&mut self, cx: &mut Context<'_, Self>) {
         self.ddl = Loadable::Idle;
-        self.ddl_pretty.clear();
         self.ddl_request_id = self.ddl_request_id.wrapping_add(1);
         self.ddl_copied = false;
         if self.tab == DesignerTab::Ddl {
@@ -6273,7 +6267,6 @@ impl TableDesignView {
         self.ddl_request_id = self.ddl_request_id.wrapping_add(1);
         let request_id = self.ddl_request_id;
         self.ddl = Loadable::Loading;
-        self.ddl_pretty.clear();
         self.ddl_copied = false;
         cx.notify();
 
@@ -6296,8 +6289,13 @@ impl TableDesignView {
                 }
                 match result {
                     Ok(ddl) => {
-                        view.ddl_pretty = ddl.as_deref().map(pretty_ddl).unwrap_or_default();
-                        view.ddl = Loadable::Loaded(ddl);
+                        view.ddl = Loadable::Loaded(ddl.map(|raw| {
+                            if raw.trim().is_empty() {
+                                raw
+                            } else {
+                                pretty_ddl(&raw)
+                            }
+                        }));
                     }
                     Err(error) => view.ddl = Loadable::Failed(error.to_string()),
                 }
@@ -6824,21 +6822,11 @@ impl AppView {
     }
 }
 
-/// The DDL text the DDL tab shows for `ddl`: the formatted form when formatting is on and it
-/// produced something, otherwise the raw server script. `None` when there is no usable DDL.
-fn display_ddl_text<'a>(
-    ddl: &'a Loadable<Option<String>>,
-    pretty: &'a str,
-    show_formatted: bool,
-) -> Option<&'a str> {
+/// The DDL text the DDL tab shows: the formatted definition when loaded, `None` when there is no
+/// usable DDL.
+fn ddl_display_text(ddl: &Loadable<Option<String>>) -> Option<&str> {
     match ddl {
-        Loadable::Loaded(Some(raw)) if !raw.trim().is_empty() => {
-            Some(if show_formatted && !pretty.trim().is_empty() {
-                pretty
-            } else {
-                raw.as_str()
-            })
-        }
+        Loadable::Loaded(Some(text)) if !text.trim().is_empty() => Some(text.as_str()),
         _ => None,
     }
 }
@@ -6859,34 +6847,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ddl_display_prefers_formatting_and_falls_back_to_the_raw_script() {
+    fn ddl_display_uses_formatted_text_and_hides_unusable_states() {
         let raw = "CREATE TABLE `t` (`id` int NOT NULL, `name` varchar(32) DEFAULT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";
-        let pretty = pretty_ddl(raw);
-        assert_ne!(pretty, raw, "the formatter breaks the one-line MySQL DDL");
-        assert!(pretty.contains("CREATE TABLE"), "{pretty}");
-        assert!(pretty.contains("`name`"), "{pretty}");
-        assert!(pretty.contains("PRIMARY KEY"), "{pretty}");
-        assert!(pretty.contains("InnoDB"), "{pretty}");
+        let formatted = pretty_ddl(raw);
+        assert_ne!(
+            formatted, raw,
+            "the formatter breaks the one-line MySQL DDL"
+        );
+        assert!(formatted.contains("CREATE TABLE"), "{formatted}");
+        assert!(formatted.contains("`name`"), "{formatted}");
+        assert!(formatted.contains("PRIMARY KEY"), "{formatted}");
+        assert!(formatted.contains("InnoDB"), "{formatted}");
 
-        let loaded = Loadable::Loaded(Some(raw.to_string()));
-        assert_eq!(
-            display_ddl_text(&loaded, &pretty, true),
-            Some(pretty.as_str())
-        );
-        assert_eq!(display_ddl_text(&loaded, &pretty, false), Some(raw));
+        let loaded = Loadable::Loaded(Some(formatted.clone()));
+        assert_eq!(ddl_display_text(&loaded), Some(formatted.as_str()));
         // An unavailable or blank definition has nothing to show or copy.
-        assert_eq!(
-            display_ddl_text(&Loadable::Loaded(None), &pretty, true),
-            None
-        );
+        assert_eq!(ddl_display_text(&Loadable::Loaded(None)), None);
         let blank = Loadable::Loaded(Some("  \n".to_string()));
-        assert_eq!(display_ddl_text(&blank, &pretty, true), None);
-        assert_eq!(display_ddl_text(&Loadable::Idle, &pretty, true), None);
-        assert_eq!(display_ddl_text(&Loadable::Loading, &pretty, true), None);
+        assert_eq!(ddl_display_text(&blank), None);
+        assert_eq!(ddl_display_text(&Loadable::Idle), None);
+        assert_eq!(ddl_display_text(&Loadable::Loading), None);
         let failed = Loadable::Failed("boom".to_string());
-        assert_eq!(display_ddl_text(&failed, &pretty, true), None);
-        // A formatter that produced nothing still shows the raw script.
-        assert_eq!(display_ddl_text(&loaded, "", true), Some(raw));
+        assert_eq!(ddl_display_text(&failed), None);
     }
 
     #[test]
@@ -6903,7 +6885,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_ddl_tab_loads_lazily_and_toggles_formatting(cx: &mut gpui::TestAppContext) {
+    fn the_ddl_tab_loads_the_formatted_ddl_lazily(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext;
         use gpui_kit::test::TestWindowExt as _;
         use rustgrid_core::{ConnectionConfig, Driver, DriverId};
@@ -7005,23 +6987,23 @@ mod tests {
         });
         view.update(cx, |view, cx| view.select_tab(DesignerTab::Ddl, cx));
         wait_loaded(cx);
-        let (raw, formatted, shown) = view.update(cx, |view, _| {
-            let Loadable::Loaded(Some(raw)) = &view.ddl else {
+        let (displayed, shown) = view.update(cx, |view, _| {
+            let Loadable::Loaded(Some(displayed)) = &view.ddl else {
                 panic!(
                     "expected the table DDL, got {:?}",
                     std::mem::discriminant(&view.ddl)
                 );
             };
             (
-                raw.clone(),
-                view.ddl_pretty.clone(),
+                displayed.clone(),
                 view.ddl_display_text().map(str::to_string),
             )
         });
-        assert!(raw.contains("CREATE TABLE users"), "{raw}");
-        assert!(formatted.contains("CREATE TABLE"), "{formatted}");
-        assert!(formatted.contains("users"), "{formatted}");
-        assert_eq!(shown.as_deref(), Some(formatted.as_str()));
+        let expected = pretty_ddl("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)");
+        assert_eq!(displayed, expected);
+        assert!(displayed.contains("CREATE TABLE"), "{displayed}");
+        assert!(displayed.contains("users"), "{displayed}");
+        assert_eq!(shown.as_deref(), Some(displayed.as_str()));
 
         // Rendering the designer really paints the DDL tab (and its read-only SqlEditor).
         let (handle, _) =
@@ -7030,17 +7012,6 @@ mod tests {
             window.render_frame(cx);
         })
         .expect("render the DDL tab");
-
-        // Turning formatting off shows the server's raw script unchanged.
-        view.update(cx, |view, cx| {
-            view.ddl_formatted = false;
-            assert_eq!(view.ddl_display_text(), Some(raw.as_str()));
-            cx.notify();
-        });
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-        })
-        .expect("render the raw DDL");
 
         // Leaving the tab and invalidating after a save drops the cache without refetching;
         // opening the tab again loads the fresh script.

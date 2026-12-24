@@ -477,35 +477,22 @@ impl TableDesignView {
         } else if ddl && !self.loading {
             let has_ddl = self.ddl_display_text().is_some();
             let copied = self.ddl_copied;
-            bar = bar
-                .child(ui::toolbar_toggle(
-                    "design-ddl-format",
-                    "icons/format_sql.svg",
-                    t!("design.ddl_format").to_string(),
-                    self.ddl_formatted,
-                    has_ddl,
-                    theme,
-                    cx.listener(|this, _event, _window, cx| {
-                        this.ddl_formatted = !this.ddl_formatted;
-                        cx.notify();
-                    }),
-                ))
-                .child(ui::toolbar_item(
-                    "design-ddl-copy",
-                    if copied {
-                        "icons/check.svg"
-                    } else {
-                        "icons/copy.svg"
-                    },
-                    if copied {
-                        t!("info.ddl_copied").to_string()
-                    } else {
-                        t!("query.copy").to_string()
-                    },
-                    has_ddl,
-                    theme,
-                    cx.listener(|this, _event, _window, cx| this.copy_ddl(cx)),
-                ));
+            bar = bar.child(ui::toolbar_item(
+                "design-ddl-copy",
+                if copied {
+                    "icons/check.svg"
+                } else {
+                    "icons/copy.svg"
+                },
+                if copied {
+                    t!("info.ddl_copied").to_string()
+                } else {
+                    t!("query.copy").to_string()
+                },
+                has_ddl,
+                theme,
+                cx.listener(|this, _event, _window, cx| this.copy_ddl(cx)),
+            ));
         }
 
         bar
@@ -639,9 +626,7 @@ impl TableDesignView {
             .into_any_element()
     }
 
-    /// The DDL tab: the table's current definition from the server, shown read-only and formatted
-    /// by default. Formatting only changes the display; the raw script stays available via the
-    /// toolbar's Format toggle.
+    /// The DDL tab: the table's current definition from the server, shown read-only and formatted.
     fn render_ddl(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
         if self.is_new {
