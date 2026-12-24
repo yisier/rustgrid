@@ -1318,9 +1318,7 @@ mod tests {
             );
             assert_eq!(
                 item.documentation,
-                Some(lsp_types::Documentation::String(format!(
-                    "[int] orders #{full_comment}"
-                ))),
+                Some(lsp_types::Documentation::String(full_comment.to_string())),
                 "the full comment must be carried for the hover tooltip"
             );
         });

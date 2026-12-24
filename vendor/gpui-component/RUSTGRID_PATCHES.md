@@ -17,7 +17,7 @@ panel instead of per-row hover help.
    - Completion rows render a kind icon (`CompletionItemKind`: field/keyword/table/function/alias),
      the highlighted label, and a compact `11px` muted detail in a 24px row.
    - A per-row hover tooltip shows the item's `documentation` when present (RustGrid puts the full
-     field detail there when a long comment was truncated); the side documentation panel is
+     untruncated comment there when a long comment was truncated); the side documentation panel is
      removed. It uses a managed tooltip (rendered by the root's tooltip overlay at a higher popup
      priority) instead of GPUI's native `.tooltip`, which paints in the main window underneath the
      completion menu's beyond-window popup surface and would never be visible over it.

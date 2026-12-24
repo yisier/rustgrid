@@ -914,8 +914,8 @@ fn prepare_items(items: &mut [CompletionItem], range: Range) {
 /// `[type] table  #comment` (for example `[varchar] public.gen_table  #表名称`). The type is
 /// reduced to its base name (`character varying(200)` -> `varchar`, `bigint(20)` -> `bigint`,
 /// `timestamp(6) without time zone` -> `timestamp`); long comments are cut to
-/// [`COLUMN_COMMENT_WIDTH`] display columns with an ellipsis, and the full line is returned for a
-/// hover tooltip when that happened.
+/// [`COLUMN_COMMENT_WIDTH`] display columns with an ellipsis, and the full comment is returned for
+/// a hover tooltip when that happened.
 fn column_detail(table: &str, data_type: &str, comment: &str) -> (String, Option<String>) {
     let data_type = short_type(data_type);
     let full_comment = collapse_whitespace(comment);
@@ -937,7 +937,7 @@ fn column_detail(table: &str, data_type: &str, comment: &str) -> (String, Option
         parts.join(" ")
     };
     let detail = build(&shown_comment);
-    let tooltip = truncated.then(|| build(&full_comment));
+    let tooltip = truncated.then_some(full_comment);
     (detail, tooltip)
 }
 
@@ -1503,12 +1503,9 @@ mod tests {
         let detail = item.detail.expect("field detail");
         assert_eq!(detail, "[varchar] orders #数据范围 (1: 全部数据…");
         let Some(Documentation::String(tooltip)) = item.documentation else {
-            panic!("a truncated comment must carry the full detail for its tooltip");
+            panic!("a truncated comment must carry the full comment for its tooltip");
         };
-        assert_eq!(
-            tooltip,
-            "[varchar] orders #数据范围 (1: 全部数据权限 2: 自定义数据权限)"
-        );
+        assert_eq!(tooltip, "数据范围 (1: 全部数据权限 2: 自定义数据权限)");
     }
 
     #[test]
@@ -1538,10 +1535,11 @@ mod tests {
         assert!(detail.ends_with('…'), "{detail}");
         assert!(!detail.contains('\n'), "{detail}");
         assert!(detail.starts_with("[varchar] orders #字字"), "{detail}");
-        let tooltip = tooltip.expect("a truncated comment carries the full detail");
-        assert!(tooltip.starts_with("[varchar] orders #字字"), "{tooltip}");
+        let tooltip = tooltip.expect("a truncated comment carries the full comment");
+        assert!(tooltip.starts_with("字字"), "{tooltip}");
         assert!(tooltip.ends_with("tail"), "{tooltip}");
         assert!(!tooltip.contains('\n'), "{tooltip}");
+        assert_eq!(tooltip, collapse_whitespace(&long));
     }
 
     #[test]
