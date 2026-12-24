@@ -63,8 +63,16 @@ impl TableDesignView {
             .overflow_hidden()
             .track_focus(&self.focus)
             .key_context(DESIGNER_CONTEXT)
-            .on_action(cx.listener(|this, _: &SaveDesign, _window, cx| this.save(cx)))
-            .on_action(cx.listener(|this, _: &UndoDesign, _window, cx| this.undo(cx)))
+            .on_action(cx.listener(|this, _: &SaveDesign, _window, cx| {
+                if this.tab != DesignerTab::Ddl {
+                    this.save(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &UndoDesign, _window, cx| {
+                if this.tab != DesignerTab::Ddl {
+                    this.undo(cx);
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &DesignerSelectAll, _window, cx| this.select_all_fields(cx)),
             )
@@ -201,6 +209,9 @@ impl TableDesignView {
             .map(|index| !index.primary)
             .unwrap_or(false);
         let save_enabled = !self.saving && !self.loading;
+        // DDL is a read-only view of the server's definition: it has nothing to save or undo, so
+        // its toolbar only carries the DDL actions below.
+        let ddl = self.tab == DesignerTab::Ddl;
 
         let mut bar = div()
             .flex()
@@ -211,31 +222,34 @@ impl TableDesignView {
             .px_1()
             .bg(rgb(theme.toolbar_bg))
             .border_b_1()
-            .border_color(rgb(theme.border))
-            .child(ui::toolbar_item_action(
-                "design-save",
-                "icons/save.svg",
-                t!("design.save").to_string(),
-                save_enabled,
-                &SaveDesign,
-                Some(DESIGNER_CONTEXT),
-                theme,
-                cx.listener(|this, _event, _window, cx| this.save(cx)),
-            ))
-            .child(ui::toolbar_item_action(
-                "design-undo",
-                "icons/undo.svg",
-                t!("design.undo").to_string(),
-                self.can_undo(),
-                &UndoDesign,
-                Some(DESIGNER_CONTEXT),
-                theme,
-                cx.listener(|this, _event, window, cx| {
-                    this.undo(cx);
-                    window.focus(&this.focus, cx);
-                }),
-            ))
-            .child(toolbar_separator(theme));
+            .border_color(rgb(theme.border));
+        if !ddl {
+            bar = bar
+                .child(ui::toolbar_item_action(
+                    "design-save",
+                    "icons/save.svg",
+                    t!("design.save").to_string(),
+                    save_enabled,
+                    &SaveDesign,
+                    Some(DESIGNER_CONTEXT),
+                    theme,
+                    cx.listener(|this, _event, _window, cx| this.save(cx)),
+                ))
+                .child(ui::toolbar_item_action(
+                    "design-undo",
+                    "icons/undo.svg",
+                    t!("design.undo").to_string(),
+                    self.can_undo(),
+                    &UndoDesign,
+                    Some(DESIGNER_CONTEXT),
+                    theme,
+                    cx.listener(|this, _event, window, cx| {
+                        this.undo(cx);
+                        window.focus(&this.focus, cx);
+                    }),
+                ))
+                .child(toolbar_separator(theme));
+        }
 
         if fields {
             bar = bar
@@ -460,7 +474,7 @@ impl TableDesignView {
                         this.request_delete(DesignDeleteKind::Triggers, cx)
                     }),
                 ));
-        } else if self.tab == DesignerTab::Ddl && !self.loading {
+        } else if ddl && !self.loading {
             let has_ddl = self.ddl_display_text().is_some();
             let copied = self.ddl_copied;
             bar = bar

@@ -3290,7 +3290,7 @@ impl TableDesignView {
         if key == "escape" && !ctrl && !modifiers.alt {
             if self.designer_popup_open() {
                 self.clear_editors(cx);
-            } else {
+            } else if self.tab != DesignerTab::Ddl {
                 self.undo(cx);
             }
             cx.stop_propagation();
