@@ -18,12 +18,14 @@ panel instead of per-row hover help.
      the highlighted label, and a compact `11px` muted detail in a 24px row. The detail takes the
      remaining space and ellipsizes first; the field name only ellipsizes when it alone does not
      fit.
-   - A per-row hover tooltip shows the full comment when `documentation` carries one (RustGrid puts
-     the untruncated comment there when a long comment was truncated), and also the full field name
-     on its own line when the label was ellipsized. The side documentation panel is removed. It
-     uses a managed tooltip (rendered by the root's tooltip overlay at a higher popup priority)
-     instead of GPUI's native `.tooltip`, which paints in the main window underneath the completion
-     menu's beyond-window popup surface and would never be visible over it.
+   - A per-row hover tooltip appears when the label or detail is actually ellipsized at the current
+     popup width: it shows the full field name on its own line when the label was ellipsized, and
+     the full comment carried in `documentation` when the detail was ellipsized (RustGrid keeps the
+     full comment in the detail so widening the popup reveals more of it before width-based
+     ellipsis kicks in). The side documentation panel is removed. It uses a managed tooltip
+     (rendered by the root's tooltip overlay at a higher popup priority) instead of GPUI's native
+     `.tooltip`, which paints in the main window underneath the completion menu's beyond-window
+     popup surface and would never be visible over it.
    - Like DBX's completion list, the popup is content-fitted (`max-content`) between a 280px
      minimum and `max_width` (760px in RustGrid) / the viewport less 24px, measuring the shaped
      widths of every current row (label + detail + icon/gaps, with a text-width cache and a small

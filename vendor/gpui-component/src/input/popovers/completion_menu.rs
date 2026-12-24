@@ -192,26 +192,50 @@ impl RenderOnce for CompletionMenuItem {
         let has_icon = completion_kind_icon(item.kind).is_some();
         let rem = window.rem_size();
         let gap = rems(0.375).to_pixels(rem);
+        let font = Font {
+            family: cx.theme().font_family.clone(),
+            ..Default::default()
+        };
+        let color = cx.theme().foreground;
         let label_natural = shape_text_width(
             &item.label,
             rems(0.875).to_pixels(rem),
-            &Font {
-                family: cx.theme().font_family.clone(),
-                ..Default::default()
-            },
-            cx.theme().foreground,
+            &font,
+            color,
             window,
         );
-        let mut label_budget = self.row_content_width;
-        if has_icon {
-            label_budget -= px(13.) + gap;
-        }
-        if detail.is_some() {
-            label_budget -= gap;
-        }
+        let icon_width = if has_icon {
+            px(13.) + gap
+        } else {
+            px(0.)
+        };
+        let detail_gap = if detail.is_some() { gap } else { px(0.) };
+        let label_budget =
+            (self.row_content_width - icon_width - detail_gap).max(px(0.));
         let label_truncated = self.row_content_width > px(0.)
-            && label_natural > label_budget.max(px(0.)) + px(0.5);
-        let tooltip = completion_row_tooltip(&item.label, comment.as_deref(), label_truncated);
+            && label_natural > label_budget + px(0.5);
+        let label_width = if label_truncated {
+            label_budget
+        } else {
+            label_natural
+        };
+        let detail_available =
+            (self.row_content_width - icon_width - detail_gap - label_width).max(px(0.));
+        let detail_truncated = detail.as_deref().is_some_and(|detail| {
+            self.row_content_width > px(0.)
+                && shape_text_width(
+                    detail,
+                    rems(11. / 16.).to_pixels(rem),
+                    &font,
+                    color,
+                    window,
+                ) > detail_available + px(0.5)
+        });
+        let tooltip = if label_truncated || detail_truncated {
+            completion_row_tooltip(&item.label, comment.as_deref(), label_truncated)
+        } else {
+            None
+        };
 
         let mut content = h_flex().w_full().gap_1p5().items_center();
         if let Some(path) = completion_kind_icon(item.kind) {

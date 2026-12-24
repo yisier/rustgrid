@@ -19,7 +19,6 @@ use lsp_types::{
 };
 use ropey::Rope;
 use rustgrid_core::DriverDialect;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::sql;
 
@@ -913,31 +912,24 @@ fn prepare_items(items: &mut [CompletionItem], range: Range) {
 /// The muted detail after a column's completion label, matching the compact editor style:
 /// `[type] table  #comment` (for example `[varchar] public.gen_table  #表名称`). The type is
 /// reduced to its base name (`character varying(200)` -> `varchar`, `bigint(20)` -> `bigint`,
-/// `timestamp(6) without time zone` -> `timestamp`); long comments are cut to
-/// [`COLUMN_COMMENT_WIDTH`] display columns with an ellipsis, and the full comment is returned for
-/// a hover tooltip when that happened.
+/// `timestamp(6) without time zone` -> `timestamp`). The full comment stays in the detail so the
+/// popup can fit or ellipsize it to its current width; the same comment is carried for hover help
+/// whenever the row cannot show it in full.
 fn column_detail(table: &str, data_type: &str, comment: &str) -> (String, Option<String>) {
     let data_type = short_type(data_type);
     let full_comment = collapse_whitespace(comment);
-    let (shown_comment, truncated) = match truncate_display(&full_comment, COLUMN_COMMENT_WIDTH) {
-        Some(short) => (short, true),
-        None => (full_comment.clone(), false),
-    };
-    let build = |comment: &str| {
-        let mut parts: Vec<String> = Vec::new();
-        if !data_type.is_empty() {
-            parts.push(format!("[{data_type}]"));
-        }
-        if !table.is_empty() {
-            parts.push(table.to_string());
-        }
-        if !comment.is_empty() {
-            parts.push(format!("#{comment}"));
-        }
-        parts.join(" ")
-    };
-    let detail = build(&shown_comment);
-    let tooltip = truncated.then_some(full_comment);
+    let mut parts: Vec<String> = Vec::new();
+    if !data_type.is_empty() {
+        parts.push(format!("[{data_type}]"));
+    }
+    if !table.is_empty() {
+        parts.push(table.to_string());
+    }
+    if !full_comment.is_empty() {
+        parts.push(format!("#{full_comment}"));
+    }
+    let detail = parts.join(" ");
+    let tooltip = (!full_comment.is_empty()).then_some(full_comment);
     (detail, tooltip)
 }
 
@@ -995,17 +987,10 @@ fn short_type(data_type: &str) -> String {
     }
 }
 
-/// How many display columns a table comment may occupy in the completion detail before it is cut
-/// with an ellipsis (the full comment is then shown on hover).
-const TABLE_COMMENT_WIDTH: usize = 28;
-
-/// Same bound for a column comment in a field's completion detail.
-const COLUMN_COMMENT_WIDTH: usize = 22;
-
 /// The muted detail after a table's completion label: the table's comment, or the database name
 /// when the table comes from another loaded database the caret did not qualify (the name is what
-/// tells those tables apart), when the comment is empty, or when the engine reports none. The
-/// full comment is returned as a hover tooltip when the shown text had to be shortened.
+/// tells those tables apart), when the comment is empty, or when the engine reports none. The full
+/// comment stays in the detail (the popup ellipsizes it to fit) and is carried for hover help.
 fn table_detail(
     comment: Option<&str>,
     database: &str,
@@ -1014,10 +999,7 @@ fn table_detail(
     if !show_database && let Some(comment) = comment {
         let full = collapse_whitespace(comment);
         if !full.is_empty() {
-            if let Some(short) = truncate_display(&full, TABLE_COMMENT_WIDTH) {
-                return (short, Some(full));
-            }
-            return (full, None);
+            return (full.clone(), Some(full));
         }
     }
     (database.to_string(), None)
@@ -1033,26 +1015,6 @@ fn collapse_whitespace(text: &str) -> String {
         collapsed.push_str(word);
     }
     collapsed
-}
-
-/// Shorten `text` to at most `limit` display columns with an ellipsis, or `None` when it already
-/// fits. Uses Unicode display width so a CJK glyph counts as two columns.
-fn truncate_display(text: &str, limit: usize) -> Option<String> {
-    if UnicodeWidthStr::width(text) <= limit {
-        return None;
-    }
-    let mut out = String::new();
-    let mut width = 0usize;
-    for character in text.chars() {
-        let character_width = UnicodeWidthChar::width(character).unwrap_or(0);
-        if width + character_width >= limit {
-            break;
-        }
-        width += character_width;
-        out.push(character);
-    }
-    out.push('…');
-    Some(out)
 }
 
 /// The completion label for a possibly schema-qualified object name. Under a selected schema the
@@ -1501,23 +1463,19 @@ mod tests {
             .find(|item| item.label == "data_scope")
             .expect("the field is offered");
         let detail = item.detail.expect("field detail");
-        assert_eq!(detail, "[varchar] orders #数据范围 (1: 全部数据…");
+        assert_eq!(
+            detail,
+            "[varchar] orders #数据范围 (1: 全部数据权限 2: 自定义数据权限)"
+        );
         let Some(Documentation::String(tooltip)) = item.documentation else {
-            panic!("a truncated comment must carry the full comment for its tooltip");
+            panic!("a comment must be carried for its hover tooltip");
         };
         assert_eq!(tooltip, "数据范围 (1: 全部数据权限 2: 自定义数据权限)");
     }
 
     #[test]
-    fn a_long_or_multiline_comment_is_collapsed_and_shortened() {
+    fn a_long_or_multiline_comment_is_collapsed() {
         assert_eq!(collapse_whitespace("  工单\n主表   20 "), "工单 主表 20");
-        assert_eq!(truncate_display("short", 10), None);
-        assert_eq!(
-            truncate_display("12345678901", 6).as_deref(),
-            Some("12345…")
-        );
-        // A CJK glyph takes two display columns.
-        assert_eq!(truncate_display("中文注释", 7).as_deref(), Some("中文注…"));
     }
 
     #[test]
@@ -1525,21 +1483,17 @@ mod tests {
         let (detail, tooltip) =
             column_detail("public.gen_table", "character varying(200)", "表名称");
         assert_eq!(detail, "[varchar] public.gen_table #表名称");
-        assert_eq!(tooltip, None);
+        assert_eq!(tooltip.as_deref(), Some("表名称"));
         let (detail, tooltip) = column_detail("orders", "bigint(20)", "");
         assert_eq!(detail, "[bigint] orders");
         assert_eq!(tooltip, None);
 
         let long = format!("{}\n{}", "字".repeat(40), "tail");
         let (detail, tooltip) = column_detail("orders", "varchar(10)", &long);
-        assert!(detail.ends_with('…'), "{detail}");
+        let comment = collapse_whitespace(&long);
+        assert_eq!(detail, format!("[varchar] orders #{comment}"));
         assert!(!detail.contains('\n'), "{detail}");
-        assert!(detail.starts_with("[varchar] orders #字字"), "{detail}");
-        let tooltip = tooltip.expect("a truncated comment carries the full comment");
-        assert!(tooltip.starts_with("字字"), "{tooltip}");
-        assert!(tooltip.ends_with("tail"), "{tooltip}");
-        assert!(!tooltip.contains('\n'), "{tooltip}");
-        assert_eq!(tooltip, collapse_whitespace(&long));
+        assert_eq!(tooltip.as_deref(), Some(comment.as_str()));
     }
 
     #[test]

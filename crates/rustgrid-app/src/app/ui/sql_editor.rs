@@ -1247,7 +1247,9 @@ mod tests {
             gpui_kit::init(cx);
             cx.set_reduce_motion(true);
         });
-        let full_comment = "客户订单编号，用于仓库每日对账和财务结算的完整说明文本";
+        let full_comment =
+            "客户订单编号，用于仓库每日对账和财务结算的完整说明文本，包含批次号、入库时间、供应商名称与备注信息，供查询与导出使用。"
+                .repeat(3);
         let mut catalog = CompletionCatalog::default();
         catalog
             .tables
@@ -1257,7 +1259,7 @@ mod tests {
             vec![(
                 "order_no".to_string(),
                 "int".to_string(),
-                full_comment.to_string(),
+                full_comment.clone(),
             )],
         );
         let source = CompletionSource::new(Arc::new(RwLock::new(catalog))).with_scope(
@@ -1312,13 +1314,14 @@ mod tests {
             assert!(menu.open, "space after WHERE should open completion");
             let item = &menu.items[0];
             let detail = item.detail.as_deref().expect("column detail");
-            assert!(
-                detail.ends_with('…'),
-                "a long comment must be truncated in the row: {detail}"
+            assert_eq!(
+                detail,
+                format!("[int] orders #{full_comment}"),
+                "the full comment must reach the row so widening the popup reveals more of it"
             );
             assert_eq!(
                 item.documentation,
-                Some(lsp_types::Documentation::String(full_comment.to_string())),
+                Some(lsp_types::Documentation::String(full_comment.clone())),
                 "the full comment must be carried for the hover tooltip"
             );
         });
@@ -1326,8 +1329,8 @@ mod tests {
         let row = cx.update(|window, _| window.find_by_label("order_no").bounds());
         assert!(row.size.width > px(0.) && row.size.height > px(0.));
         assert!(
-            row.size.width < px(500.),
-            "the default width should fit the content instead of taking the 560px cap: {}",
+            row.size.width < px(760.) && row.size.width > px(600.),
+            "the default width should fit content up to the 760px cap: {}",
             row.size.width
         );
         let popover: Background = cx.update(|_, cx| cx.theme().tokens.popover.into());
