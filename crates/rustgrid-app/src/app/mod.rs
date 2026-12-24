@@ -5603,8 +5603,10 @@ fn is_valid_identifier(name: &str) -> bool {
 }
 
 /// The `(connection_index, database_index, schema)` a connection-tree row addresses, for rows that
-/// scope a database: a database (`db-…`), a schema (`schema-…`) or a category (`cat-…`, which may
-/// carry a `<schema>` segment — or none, for a synthetic id). Any other row returns `None`.
+/// scope a database: a database (`db-…`), a schema (`schema-…`), a category (`cat-…`, which may
+/// carry a `<schema>` segment — or none, for a synthetic id), or a table/routine/sequence/query/
+/// backup/key-namespace leaf. Object leaves carry no schema in their id, so their schema is `None`
+/// here and the caller may resolve it from the object pane. Any other row returns `None`.
 pub(super) fn parse_tree_scope(selected: &str) -> Option<(usize, usize, Option<String>)> {
     if let Some(rest) = selected.strip_prefix("db-") {
         let mut parts = rest.splitn(2, '-');
@@ -5625,11 +5627,15 @@ pub(super) fn parse_tree_scope(selected: &str) -> Option<(usize, usize, Option<S
             (!schema.is_empty()).then(|| schema.to_string()),
         ));
     }
-    // Query and backup leaves scope like their database row; their own schema (a query may be
-    // filed under one) is not encoded in the id, so the list's database scope is used.
+    // Leaves scope like their database row; their own schema (an object may live under one) is not
+    // encoded in the id, so the list's database scope is used.
     if let Some(rest) = selected
-        .strip_prefix("qry-")
+        .strip_prefix("tbl-")
+        .or_else(|| selected.strip_prefix("rtn-"))
+        .or_else(|| selected.strip_prefix("seq-"))
+        .or_else(|| selected.strip_prefix("qry-"))
         .or_else(|| selected.strip_prefix("bak-"))
+        .or_else(|| selected.strip_prefix("keys-"))
     {
         let mut parts = rest.splitn(3, '-');
         return Some((
@@ -6471,8 +6477,11 @@ mod tests {
         // Query and backup leaves scope their database, like the list row they stand for.
         assert_eq!(parse_tree_scope("qry-0-2-7"), Some((0, 2, None)));
         assert_eq!(parse_tree_scope("bak-0-2-f-7"), Some((0, 2, None)));
-        // A table row does not scope a database.
-        assert_eq!(parse_tree_scope("tbl-0-2-dbo.users"), None);
+        // Object and key-namespace leaves also scope their database.
+        assert_eq!(parse_tree_scope("tbl-0-2-dbo.users"), Some((0, 2, None)));
+        assert_eq!(parse_tree_scope("rtn-0-2-my_fn"), Some((0, 2, None)));
+        assert_eq!(parse_tree_scope("seq-0-2-my_seq"), Some((0, 2, None)));
+        assert_eq!(parse_tree_scope("keys-0-2-user:1"), Some((0, 2, None)));
         assert_eq!(parse_tree_scope("conn-1"), None);
     }
 
