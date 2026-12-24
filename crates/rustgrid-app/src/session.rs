@@ -928,6 +928,8 @@ pub enum RunScope {
     SelectionOrAll,
     /// The selection when there is one, else the statement at the caret (Run Selected).
     SelectionOrStatement,
+    /// Always the statement at the caret, ignoring any selection (Run Current Statement).
+    Statement,
 }
 
 /// One undo step: the touched cells and their previous pending edit value

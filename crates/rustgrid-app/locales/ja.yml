@@ -454,6 +454,7 @@ query.rename_exists: "「%{name}」という名前のクエリはすでに存在
 query.format: "SQL を整形"
 query.run: "実行"
 query.run_selected: "選択範囲を実行"
+query.run_current: "カーソル位置のステートメントを実行"
 query.stop: "停止"
 query.stopped: "クエリを停止しました。"
 query.undo: "元に戻す"

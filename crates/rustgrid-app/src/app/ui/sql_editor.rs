@@ -242,6 +242,14 @@ impl SqlEditor {
         (range.start, range.end)
     }
 
+    /// The active caret as a byte offset (independent of the selection's direction).
+    pub(crate) fn cursor(&self, cx: &App) -> usize {
+        let Some(state) = self.state.as_ref() else {
+            return 0;
+        };
+        state.read(cx).cursor()
+    }
+
     /// Apply a line edit (comment toggle, duplicate, move, swap) computed from the current text and
     /// selection, as one undoable replacement, then restore the edit's selection. `edit` returning
     /// `None` (e.g. moving the first line up) leaves the document alone.
@@ -643,14 +651,18 @@ fn highlight_palette(cx: &App) -> [Option<gpui::HighlightStyle>; 5] {
     ["keyword", "function", "string", "number", "comment"].map(|name| syntax_style(cx, name))
 }
 
-/// The SQL editor's right-click menu: the app's 运行已选择的 first, then the standard edit items.
-/// 运行 and 重做 are deliberately left out — the full run is the toolbar's/`Ctrl+Enter`'s job and
-/// redo is available from the keyboard (its menu entry only cluttered the short menu).
+/// The SQL editor's right-click menu: 运行光标所在行 then 运行已选择的, then the standard edit
+/// items. 运行 and 重做 are deliberately left out — the full run is the toolbar's/`Ctrl+R`'s job
+/// and redo is available from the keyboard (its menu entry only cluttered the short menu).
 ///
 /// `Editor::context_menu` replaces the built-in menu, so the standard items are rebuilt here from
 /// the same input actions the built-in menu uses.
 fn sql_editor_context_menu(menu: NativeMenu) -> NativeMenu {
     menu.menu(
+        t!("query.run_current").to_string(),
+        Box::new(crate::app::RunCurrentStatement),
+    )
+    .menu(
         t!("query.run_selected").to_string(),
         Box::new(crate::app::RunSelectedQuery),
     )

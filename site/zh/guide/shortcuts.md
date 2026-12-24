@@ -9,6 +9,7 @@
 | 新建查询 | `Ctrl+Q`（macOS 为 `Cmd+Shift+N`） |
 | 运行查询 | `Ctrl+R` |
 | 运行选中部分 | `Ctrl+Shift+R` 或 `Ctrl+Enter` |
+| 运行光标所在行 | `Ctrl+Shift+Enter` |
 | 保存查询 / 设计器 / 行表单 / 编辑面板 | `Ctrl+S` |
 | SQL 补全 | `Ctrl+Space`（在子句关键字后输入空格时也会自动打开） |
 | 查找 | `Ctrl+F` |

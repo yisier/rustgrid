@@ -835,12 +835,15 @@ impl AppView {
 
         // The wrapped editor owns the real selection; `QueryTab::caret/anchor` is only a mirror
         // that may lag behind (gpui does not notify the app of selection changes).
-        let live_selection = self
+        let live = self
             .query_editors
             .get(index)
             .and_then(|editor| editor.as_ref())
-            .map(|editor| editor.read(cx).selected_range(cx));
-        let (selection_start, selection_end) = live_selection.unwrap_or_else(|| tab.selection());
+            .map(|editor| {
+                let editor = editor.read(cx);
+                (editor.selected_range(cx), editor.cursor(cx))
+            });
+        let (selection, cursor) = live.unwrap_or_else(|| (tab.selection(), tab.caret));
         // Slice the editor's own text: the selection offsets index into it, and `tab.sql` (a
         // mirror) can differ from it, e.g. in line endings of text loaded from a file.
         let text = self
@@ -854,16 +857,18 @@ impl AppView {
             .map(|index| self.driver_dialect(index))
             .unwrap_or_default();
         let mysql = self.query_uses_hash_comments(index);
-        let selected = text
-            .get(selection_start..selection_end)
-            .filter(|_| selection_start < selection_end && scope != RunScope::All);
-        let source: String = match (selected, scope) {
-            (Some(selected), _) => selected.to_string(),
-            (None, RunScope::SelectionOrStatement) => {
-                statement_at(&text, selection_end, mysql, dialect)
-            }
-            (None, _) => text.clone(),
-        };
+        // The live connection also knows how this engine splits statements (SQL Server `GO`
+        // batches, Oracle PL/SQL blocks, ...), so the caret's statement matches what Run sends.
+        let connection = tab.connection_index.and_then(|i| self.connection_arc(i));
+        let source = run_source(
+            &text,
+            selection,
+            cursor,
+            scope,
+            mysql,
+            connection.as_ref(),
+            dialect,
+        );
         let original = source.trim().to_string();
         if original.is_empty() {
             return;
@@ -883,7 +888,7 @@ impl AppView {
             .and_then(|connection_index| self.connections.get(connection_index))
             .map(|node| node.profile.name.clone())
             .unwrap_or_default();
-        let Some(connection) = tab.connection_index.and_then(|i| self.connection_arc(i)) else {
+        let Some(connection) = connection else {
             self.clear_query_results(index, Some(t!("query.not_connected").to_string()), cx);
             cx.notify();
             return;
@@ -1150,22 +1155,43 @@ impl AppView {
 
         // The wrapped editor owns the real selection; `QueryTab::caret/anchor` is only a mirror
         // that may lag behind (the same contract as `run_query`).
-        let live_selection = self
+        let live = self
             .query_editors
             .get(index)
             .and_then(|editor| editor.as_ref())
-            .map(|editor| editor.read(cx).selected_range(cx));
-        let (selection_start, selection_end) = live_selection.unwrap_or_else(|| tab.selection());
+            .map(|editor| {
+                let editor = editor.read(cx);
+                (editor.selected_range(cx), editor.cursor(cx))
+            });
+        let (selection, cursor) = live.unwrap_or_else(|| (tab.selection(), tab.caret));
         let text = self
             .query_editors
             .get(index)
             .and_then(|editor| editor.as_ref())
             .map(|editor| editor.read(cx).live_text(cx))
             .unwrap_or_else(|| tab.sql.clone());
-        let selected = text
-            .get(selection_start..selection_end)
-            .filter(|_| selection_start < selection_end && scope != RunScope::All);
-        let source: String = selected.map(str::to_string).unwrap_or(text);
+        // A group tab has no single connection; use its first target's dialect and open connection
+        // for the editor-level statement lookup, consistent with the editor's own SQL highlighting.
+        let group_connection_index = tab.connection_index.or_else(|| {
+            tab.batch
+                .as_ref()
+                .and_then(|batch| batch.targets.first())
+                .and_then(|target| target.connection_index)
+        });
+        let dialect = group_connection_index
+            .map(|connection| self.driver_dialect(connection))
+            .unwrap_or_default();
+        let mysql = dialect == rustgrid_core::DriverDialect::Mysql;
+        let group_connection = group_connection_index.and_then(|index| self.connection_arc(index));
+        let source = run_source(
+            &text,
+            selection,
+            cursor,
+            scope,
+            mysql,
+            group_connection.as_ref(),
+            dialect,
+        );
         let original = source.trim().to_string();
         if original.is_empty() {
             return;
@@ -3664,25 +3690,115 @@ impl AppView {
     }
 }
 
-/// The statement at `caret` (Run Selected with nothing selected): the one the caret is in, or the
-/// last one before it (the caret just after its `;`).
+/// The text a run scope executes: the selection when there is one (Run Selected), else the
+/// statement at the caret for the statement scopes, otherwise the whole editor. `cursor` is the
+/// active caret, so a reversed selection still resolves the statement under the caret.
+fn run_source(
+    text: &str,
+    selection: (usize, usize),
+    cursor: usize,
+    scope: RunScope,
+    mysql: bool,
+    connection: Option<&Arc<dyn rustgrid_core::Connection>>,
+    dialect: rustgrid_core::DriverDialect,
+) -> String {
+    let (start, end) = selection;
+    let selection_used = start < end && !matches!(scope, RunScope::All | RunScope::Statement);
+    if selection_used && let Some(selected) = text.get(start..end) {
+        return selected.to_string();
+    }
+    if matches!(scope, RunScope::SelectionOrStatement | RunScope::Statement) {
+        return statement_at_with(text, cursor, mysql, connection, dialect);
+    }
+    text.to_string()
+}
+
+/// The statement at `caret` using the pure scanners (see [`statement_at_with`]).
+#[cfg(test)]
 fn statement_at(
     text: &str,
     caret: usize,
     mysql: bool,
     dialect: rustgrid_core::DriverDialect,
 ) -> String {
-    if !mysql {
-        return sql::current_statement(text, caret, dialect);
-    }
-    let ranges = sql_lex::split_script(text, true);
+    statement_at_with(text, caret, mysql, None, dialect)
+}
+
+/// The statement at `caret`: the one the caret is in, or the last one before it (the caret just
+/// after its `;`). Multi-line statements are kept whole; MySQL honours `DELIMITER` and routine
+/// bodies through [`sql_lex::split_script`], other engines use their live connection's own
+/// splitter when there is one (SQL Server `GO` batches, Oracle PL/SQL blocks, quotes, comments).
+fn statement_at_with(
+    text: &str,
+    caret: usize,
+    mysql: bool,
+    connection: Option<&Arc<dyn rustgrid_core::Connection>>,
+    dialect: rustgrid_core::DriverDialect,
+) -> String {
+    let ranges = if mysql {
+        sql_lex::split_script(text, true)
+    } else if let Some(connection) = connection {
+        connection_statement_ranges(text, connection, dialect)
+    } else {
+        trimmed_statement_ranges(text, dialect)
+    };
     ranges
         .iter()
         .rev()
         .find(|range| range.start <= caret)
-        .or(ranges.first())
+        .or_else(|| ranges.first())
         .map(|range| text[range.clone()].to_string())
         .unwrap_or_default()
+}
+
+/// Non-MySQL statement ranges from the connection's own splitter (the same one Run uses), mapped
+/// back to byte ranges by finding each trimmed statement in order. Falls back to the pure scanner
+/// when the driver rewrote text it returned.
+fn connection_statement_ranges(
+    text: &str,
+    connection: &Arc<dyn rustgrid_core::Connection>,
+    dialect: rustgrid_core::DriverDialect,
+) -> Vec<std::ops::Range<usize>> {
+    let locate = || -> Option<Vec<std::ops::Range<usize>>> {
+        let mut ranges = Vec::new();
+        let mut from = 0usize;
+        for statement in connection.split_statements(text) {
+            let statement = statement.trim();
+            if statement.is_empty() {
+                continue;
+            }
+            if let Some(offset) = text[from..].find(statement) {
+                let start = from + offset;
+                let end = start + statement.len();
+                ranges.push(start..end);
+                from = end;
+            } else {
+                // `GO n` repeats a batch whose text appears once in the source.
+                let previous = ranges.last().cloned()?;
+                ranges.push(previous);
+            }
+        }
+        Some(ranges)
+    };
+    locate().unwrap_or_else(|| trimmed_statement_ranges(text, dialect))
+}
+
+/// Non-MySQL statement ranges (see [`sql::statement_ranges`]), trimmed of surrounding whitespace
+/// and with comment-only fragments dropped so a caret in trailing comments still picks the
+/// statement before them. Used without a live connection and as the fallback above.
+fn trimmed_statement_ranges(
+    text: &str,
+    dialect: rustgrid_core::DriverDialect,
+) -> Vec<std::ops::Range<usize>> {
+    sql::statement_ranges(text, dialect)
+        .into_iter()
+        .filter_map(|range| {
+            let slice = &text[range.clone()];
+            let start = range.start + (slice.len() - slice.trim_start().len());
+            let end = range.start + slice.trim_end().len();
+            (start < end && sql_lex::has_code(&text[start..end], false)).then_some(start..end)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -3728,6 +3844,175 @@ mod tests {
             databases: Loadable::Loaded(vec![database]),
             expanded: true,
         }
+    }
+
+    #[test]
+    fn run_source_uses_the_statement_at_the_caret_across_lines() {
+        let mysql = "SELECT\n  a,\n  b\nFROM t\nWHERE x = 1;\n\nUPDATE t\nSET a = 2\nWHERE x = 1;";
+        let first = mysql.find("FROM t").unwrap();
+        assert_eq!(
+            statement_at(mysql, first, true, DriverDialect::Mysql),
+            "SELECT\n  a,\n  b\nFROM t\nWHERE x = 1"
+        );
+        assert_eq!(
+            run_source(
+                mysql,
+                (0, 8),
+                first,
+                RunScope::Statement,
+                true,
+                None,
+                DriverDialect::Mysql
+            ),
+            "SELECT\n  a,\n  b\nFROM t\nWHERE x = 1"
+        );
+        let second = mysql.find("SET a").unwrap();
+        assert_eq!(
+            statement_at(mysql, second, true, DriverDialect::Mysql),
+            "UPDATE t\nSET a = 2\nWHERE x = 1"
+        );
+        // Run Selected: the selection when there is one, else the statement at the caret.
+        assert_eq!(
+            run_source(
+                mysql,
+                (0, 6),
+                first,
+                RunScope::SelectionOrAll,
+                true,
+                None,
+                DriverDialect::Mysql
+            ),
+            "SELECT"
+        );
+        assert_eq!(
+            run_source(
+                mysql,
+                (0, 0),
+                first,
+                RunScope::SelectionOrAll,
+                true,
+                None,
+                DriverDialect::Mysql
+            ),
+            mysql
+        );
+        assert_eq!(
+            run_source(
+                mysql,
+                (0, 0),
+                first,
+                RunScope::SelectionOrStatement,
+                true,
+                None,
+                DriverDialect::Mysql
+            ),
+            "SELECT\n  a,\n  b\nFROM t\nWHERE x = 1"
+        );
+    }
+
+    #[test]
+    fn run_source_keeps_semicolons_in_strings_and_uses_the_caret_of_a_reversed_selection() {
+        let sql = "SELECT a,\n       b\nFROM t\nWHERE x = ';';\nUPDATE t SET a = 2;";
+        let caret = sql.find("FROM t").unwrap();
+        assert_eq!(
+            statement_at(sql, caret, false, DriverDialect::Postgres),
+            "SELECT a,\n       b\nFROM t\nWHERE x = ';'"
+        );
+        // A reversed selection starts inside the second statement but the caret is still in the
+        // first: Run Current Statement follows the caret, not the selection's end.
+        let selected_end = sql.find("SET a").unwrap();
+        assert_eq!(
+            run_source(
+                sql,
+                (0, selected_end),
+                0,
+                RunScope::Statement,
+                false,
+                None,
+                DriverDialect::Postgres
+            ),
+            "SELECT a,\n       b\nFROM t\nWHERE x = ';'"
+        );
+        assert_eq!(
+            run_source(
+                sql,
+                (0, 6),
+                caret,
+                RunScope::SelectionOrAll,
+                false,
+                None,
+                DriverDialect::Postgres
+            ),
+            "SELECT"
+        );
+
+        // Right after a `;` still belongs to the statement that just ended; trailing comments
+        // drop out and leave the last real statement.
+        let two = "SELECT 1;\nSELECT 2;";
+        let after_first = two.find(';').unwrap() + 1;
+        assert_eq!(
+            statement_at(two, after_first, false, DriverDialect::Postgres),
+            "SELECT 1"
+        );
+        assert_eq!(
+            statement_at(two, two.len(), false, DriverDialect::Postgres),
+            "SELECT 2"
+        );
+        assert_eq!(
+            statement_at(
+                two,
+                two.find("SELECT 2").unwrap(),
+                false,
+                DriverDialect::Postgres
+            ),
+            "SELECT 2"
+        );
+        let commented = "SELECT 1;\nSELECT 2;\n-- done";
+        assert_eq!(
+            statement_at(commented, commented.len(), false, DriverDialect::Postgres),
+            "SELECT 2"
+        );
+        // A doubled quote stays inside the string, so its semicolon is not a boundary.
+        let quoted = "SELECT 'it''s;ok' AS marker;\nSELECT 2;";
+        assert_eq!(
+            statement_at(
+                quoted,
+                quoted.find("marker").unwrap(),
+                false,
+                DriverDialect::Postgres
+            ),
+            "SELECT 'it''s;ok' AS marker"
+        );
+    }
+
+    #[test]
+    fn statement_at_keeps_an_oracle_plsql_block_whole() {
+        let sql = "BEGIN NULL; END;\nSELECT 1 FROM dual;";
+        let inside = sql.find("NULL").unwrap();
+        assert_eq!(
+            statement_at(sql, inside, false, DriverDialect::Oracle),
+            "BEGIN NULL; END"
+        );
+        assert_eq!(
+            statement_at(
+                sql,
+                sql.find("FROM dual").unwrap(),
+                false,
+                DriverDialect::Oracle
+            ),
+            "SELECT 1 FROM dual"
+        );
+    }
+
+    #[test]
+    fn current_statement_keeps_a_mysql_routine_body_whole() {
+        let sql =
+            "DELIMITER //\nCREATE PROCEDURE p()\nBEGIN\n  SELECT 1;\nEND//\nDELIMITER ;\nSELECT 2;";
+        let caret = sql.find("SELECT 1").unwrap();
+        assert_eq!(
+            statement_at(sql, caret, true, DriverDialect::Mysql),
+            "CREATE PROCEDURE p()\nBEGIN\n  SELECT 1;\nEND"
+        );
     }
 
     /// A new query on a schema-aware engine starts with no schema selected, not with the

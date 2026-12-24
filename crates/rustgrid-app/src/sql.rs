@@ -1440,16 +1440,18 @@ fn is_sql_word_char(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
-/// The `;`-delimited statement containing `caret`, quotation- and comment-aware. Falls back to the
-/// whole text when no boundary is found.
+/// The raw `;`-delimited statement ranges of `sql`: each range excludes its terminating `;` and
+/// starts just after the previous one (or at 0), so surrounding whitespace and comments stay in
+/// the range. The final range always runs to the end of the text (and may be empty).
 ///
 /// The `BEGIN … END;` nesting depth is tracked **only for Oracle**, where a `;` inside a PL/SQL
 /// block is not a statement boundary. In MySQL/PostgreSQL/SQL Server a bare `BEGIN` starts a
 /// transaction and `IF(...)`/`LOOP` are ordinary functions/statements, so counting them would
 /// wrongly merge every following statement into one.
-pub fn current_statement(sql: &str, caret: usize, dialect: DriverDialect) -> String {
+pub fn statement_ranges(sql: &str, dialect: DriverDialect) -> Vec<std::ops::Range<usize>> {
     let oracle_plsql = dialect == DriverDialect::Oracle;
     let bytes = sql.as_bytes();
+    let mut ranges = Vec::new();
     let mut start = 0usize;
     let mut index = 0usize;
     let mut state = ScanState::Normal;
@@ -1483,9 +1485,7 @@ pub fn current_statement(sql: &str, caret: usize, dialect: DriverDialect) -> Str
                 }
                 b';' => {
                     if depth <= 0 {
-                        if index >= caret {
-                            return sql[start..index].to_string();
-                        }
+                        ranges.push(start..index);
                         start = index + 1;
                     }
                 }
@@ -1512,14 +1512,22 @@ pub fn current_statement(sql: &str, caret: usize, dialect: DriverDialect) -> Str
                 if byte == b'\\' {
                     index += 1;
                 } else if byte == b'\'' {
-                    state = ScanState::Normal;
+                    if bytes.get(index + 1) == Some(&b'\'') {
+                        index += 1;
+                    } else {
+                        state = ScanState::Normal;
+                    }
                 }
             }
             ScanState::Double => {
                 if byte == b'\\' {
                     index += 1;
                 } else if byte == b'"' {
-                    state = ScanState::Normal;
+                    if bytes.get(index + 1) == Some(&b'"') {
+                        index += 1;
+                    } else {
+                        state = ScanState::Normal;
+                    }
                 }
             }
             ScanState::Backtick => {
@@ -1541,7 +1549,21 @@ pub fn current_statement(sql: &str, caret: usize, dialect: DriverDialect) -> Str
         }
         index += 1;
     }
-    sql[start..].to_string()
+    ranges.push(start..sql.len());
+    ranges
+}
+
+/// The `;`-delimited statement containing `caret`, quotation- and comment-aware. Falls back to the
+/// whole text when no boundary is found. See [`statement_ranges`] for the Oracle-only PL/SQL
+/// nesting rule.
+pub fn current_statement(sql: &str, caret: usize, dialect: DriverDialect) -> String {
+    let ranges = statement_ranges(sql, dialect);
+    ranges
+        .iter()
+        .find(|range| range.end >= caret)
+        .or_else(|| ranges.last())
+        .map(|range| sql[range.clone()].to_string())
+        .unwrap_or_default()
 }
 
 #[derive(Clone, Copy)]
@@ -1601,14 +1623,22 @@ fn in_string_or_comment(sql: &str, caret: usize) -> bool {
                 if byte == b'\\' {
                     index += 1;
                 } else if byte == b'\'' {
-                    state = ScanState::Normal;
+                    if bytes.get(index + 1) == Some(&b'\'') {
+                        index += 1;
+                    } else {
+                        state = ScanState::Normal;
+                    }
                 }
             }
             ScanState::Double => {
                 if byte == b'\\' {
                     index += 1;
                 } else if byte == b'"' {
-                    state = ScanState::Normal;
+                    if bytes.get(index + 1) == Some(&b'"') {
+                        index += 1;
+                    } else {
+                        state = ScanState::Normal;
+                    }
                 }
             }
             ScanState::Backtick => {

@@ -454,6 +454,7 @@ query.rename_exists: "Запрос с именем \"%{name}\" уже сущес
 query.format: "Форматировать SQL"
 query.run: "Выполнить"
 query.run_selected: "Выполнить выделенное"
+query.run_current: "Выполнить оператор в позиции курсора"
 query.stop: "Остановить"
 query.stopped: "Запрос остановлен."
 query.undo: "Отменить"

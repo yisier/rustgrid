@@ -9,6 +9,7 @@ These are the built-in defaults. Every command can be searched and rebound in **
 | New query | `Ctrl+Q` (`Cmd+Shift+N` on macOS) |
 | Run query | `Ctrl+R` |
 | Run selection | `Ctrl+Shift+R` or `Ctrl+Enter` |
+| Run current statement | `Ctrl+Shift+Enter` |
 | Save query / designer / row form / Edit panel | `Ctrl+S` |
 | SQL completion | `Ctrl+Space` (also opens automatically after a space following a clause keyword) |
 | Find | `Ctrl+F` |

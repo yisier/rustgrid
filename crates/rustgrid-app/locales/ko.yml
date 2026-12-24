@@ -454,6 +454,7 @@ query.rename_exists: "\"%{name}\"라는 이름의 쿼리가 이미 존재합니�
 query.format: "SQL 서식 지정"
 query.run: "실행"
 query.run_selected: "선택 실행"
+query.run_current: "커서 위치의 문 실행"
 query.stop: "중지"
 query.stopped: "쿼리 중지됨."
 query.undo: "실행 취소"
