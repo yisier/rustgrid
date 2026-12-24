@@ -10,6 +10,34 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [0.1.29] - 2026-12-24
+
+### Added
+
+- SQL editor: every SQL statement gets a run button in the editor gutter that runs that statement
+  ([#122](https://github.com/yisier/rustgrid/issues/122)).
+- Table Designer: a read-only DDL tab shows the table's current formatted definition with a Copy
+  button ([#131](https://github.com/yisier/rustgrid/issues/131)).
+- Completion: completion rows show short field types and kind icons in a wider popup that fits its
+  content, can be resized by dragging its edge, and shows full text in hover tooltips
+  ([#120](https://github.com/yisier/rustgrid/issues/120)).
+
+### Changed
+
+- SQL editor: Save is enabled only for modified queries and shows a saved confirmation.
+- Completion: qualified tables (`schema.table`) resolve to their fields, all matching fields are
+  listed above keywords, and hover tooltips show the comment
+  ([#120](https://github.com/yisier/rustgrid/issues/120)).
+- Table Designer: tabs are simplified — Excludes, Rules and Partition are removed and
+  MySQL/MariaDB's table comment moves to Options; field action icons are redesigned.
+
+### Fixed
+
+- Connection Tree: clicking a category only selects it; double-click expands or collapses it (the
+  chevron toggles on one click) unless Single-click mode is on.
+- Connection Tree: switching main tabs keeps the selected table highlighted, and query and backup
+  tabs resolve their schema from the selected table or other leaf row.
+
 ## [0.1.28] - 2026-12-23
 
 ### Added
