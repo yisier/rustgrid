@@ -636,11 +636,6 @@ fn is_keyword(token: &Token, keyword: &str) -> bool {
     matches!(token, Token::Word(word) if word.keyword != Keyword::NoKeyword && word.value.eq_ignore_ascii_case(keyword))
 }
 
-/// The significant (non-whitespace, non-EOF) tokens of `sql`, in order.
-fn meaningful_tokens(sql: &str) -> Vec<Token> {
-    meaningful_tokens_for(sql, &MySqlDialect {})
-}
-
 /// The significant tokens of `sql`, tokenized with `dialect`.
 fn meaningful_tokens_for(sql: &str, dialect: &dyn Dialect) -> Vec<Token> {
     let mut tokenizer = Tokenizer::new(dialect, sql);
@@ -861,7 +856,7 @@ pub fn completion_context(sql: &str, caret: usize, dialect: DriverDialect) -> Sq
     let prefix = sql[start..end].to_lowercase();
     let qualifier = qualifier_parts(sql, start);
     let statement = current_statement(sql, end, dialect);
-    let tables = referenced_tables(&statement);
+    let tables = referenced_tables(&statement, dialect);
     let kind = if qualifier.is_empty() && expects_table_name(sql, start) {
         SqlCompletionKind::Table
     } else {
@@ -1310,8 +1305,10 @@ fn expects_table_name(sql: &str, before: usize) -> bool {
 }
 
 /// Every table referenced by `statement` (across `FROM`/`JOIN`/`INTO`/`UPDATE`), with aliases.
-pub fn referenced_tables(statement: &str) -> Vec<SqlTableRef> {
-    let tokens = meaningful_tokens(statement);
+/// Tokenized with the connection's dialect so quoted identifiers (`"schema"."table"`, `db.table`
+/// with backticks, ...) parse the way the engine sees them.
+pub fn referenced_tables(statement: &str, dialect: DriverDialect) -> Vec<SqlTableRef> {
+    let tokens = meaningful_tokens_for(statement, sqlparser_dialect(dialect).as_ref());
     let mut tables: Vec<SqlTableRef> = Vec::new();
     let mut index = 0;
     while index < tokens.len() {
@@ -1459,55 +1456,83 @@ pub fn statement_ranges(sql: &str, dialect: DriverDialect) -> Vec<std::ops::Rang
     while index < bytes.len() {
         let byte = bytes[index];
         match state {
-            ScanState::Normal => match byte {
-                b'\'' => state = ScanState::Single,
-                b'"' => state = ScanState::Double,
-                b'`' => state = ScanState::Backtick,
-                b'#' => state = ScanState::LineComment,
-                b'-' if bytes.get(index + 1) == Some(&b'-') => {
-                    state = ScanState::LineComment;
-                    index += 1;
-                }
-                b'/' if bytes.get(index + 1) == Some(&b'*') => {
-                    state = ScanState::BlockComment;
-                    index += 1;
-                }
-                b'q' | b'Q' if bytes.get(index + 1) == Some(&b'\'') => {
-                    if let Some(end) = q_quote_end(bytes, index) {
-                        index = end.saturating_sub(1);
-                    }
-                }
-                b'$' => {
-                    if let Some(end) = dollar_quote_end(bytes, index) {
-                        // Skip the whole dollar-quoted body; its semicolons are not boundaries.
-                        index = end.saturating_sub(1);
-                    }
-                }
-                b';' => {
-                    if depth <= 0 {
-                        ranges.push(start..index);
-                        start = index + 1;
-                    }
-                }
-                byte if oracle_plsql
-                    && (byte.is_ascii_alphabetic() || byte == b'_')
-                    && (index == 0 || !is_sql_word_char(bytes[index - 1])) =>
+            ScanState::Normal => {
+                if dialect == DriverDialect::SqlServer
+                    && (byte == b'G' || byte == b'g')
+                    && let Some(end) = sqlserver_go_end(bytes, index)
                 {
-                    // A standalone keyword adjusts the Oracle PL/SQL nesting depth; only a
-                    // top-level `;` ends the statement.
-                    let mut end = index;
-                    while end < bytes.len() && is_sql_word_char(bytes[end]) {
-                        end += 1;
-                    }
-                    match sql[index..end].to_ascii_uppercase().as_str() {
-                        "BEGIN" | "CASE" | "LOOP" | "IF" => depth += 1,
-                        "END" => depth = (depth - 1).max(0),
+                    // `GO` on a line of its own ends the batch (client-side separator).
+                    ranges.push(start..index);
+                    start = end;
+                    index = end.saturating_sub(1);
+                } else if dialect == DriverDialect::Oracle
+                    && byte == b'/'
+                    && let Some(end) = oracle_slash_line_end(bytes, index)
+                {
+                    // `/` on a line of its own runs/finishes the preceding PL/SQL block.
+                    ranges.push(start..index);
+                    start = end;
+                    index = end.saturating_sub(1);
+                } else {
+                    match byte {
+                        b'\'' => state = ScanState::Single,
+                        b'"' => state = ScanState::Double,
+                        b'`' => state = ScanState::Backtick,
+                        b'[' if matches!(
+                            dialect,
+                            DriverDialect::Sqlite | DriverDialect::SqlServer
+                        ) =>
+                        {
+                            state = ScanState::Bracket;
+                        }
+                        b'#' => state = ScanState::LineComment,
+                        b'-' if bytes.get(index + 1) == Some(&b'-') => {
+                            state = ScanState::LineComment;
+                            index += 1;
+                        }
+                        b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                            state = ScanState::BlockComment;
+                            index += 1;
+                        }
+                        b'q' | b'Q' if bytes.get(index + 1) == Some(&b'\'') => {
+                            if let Some(end) = q_quote_end(bytes, index) {
+                                index = end.saturating_sub(1);
+                            }
+                        }
+                        b'$' => {
+                            if let Some(end) = dollar_quote_end(bytes, index) {
+                                // Skip the whole dollar-quoted body; its semicolons are not
+                                // boundaries.
+                                index = end.saturating_sub(1);
+                            }
+                        }
+                        b';' => {
+                            if depth <= 0 {
+                                ranges.push(start..index);
+                                start = index + 1;
+                            }
+                        }
+                        byte if oracle_plsql
+                            && (byte.is_ascii_alphabetic() || byte == b'_')
+                            && (index == 0 || !is_sql_word_char(bytes[index - 1])) =>
+                        {
+                            // A standalone keyword adjusts the Oracle PL/SQL nesting depth; only
+                            // a top-level `;` ends the statement.
+                            let mut end = index;
+                            while end < bytes.len() && is_sql_word_char(bytes[end]) {
+                                end += 1;
+                            }
+                            match sql[index..end].to_ascii_uppercase().as_str() {
+                                "BEGIN" | "CASE" | "LOOP" | "IF" => depth += 1,
+                                "END" => depth = (depth - 1).max(0),
+                                _ => {}
+                            }
+                            index = end.saturating_sub(1);
+                        }
                         _ => {}
                     }
-                    index = end.saturating_sub(1);
                 }
-                _ => {}
-            },
+            }
             ScanState::Single => {
                 if byte == b'\\' {
                     index += 1;
@@ -1535,6 +1560,15 @@ pub fn statement_ranges(sql: &str, dialect: DriverDialect) -> Vec<std::ops::Rang
                     state = ScanState::Normal;
                 }
             }
+            ScanState::Bracket => {
+                if byte == b']' {
+                    if bytes.get(index + 1) == Some(&b']') {
+                        index += 1;
+                    } else {
+                        state = ScanState::Normal;
+                    }
+                }
+            }
             ScanState::LineComment => {
                 if byte == b'\n' {
                     state = ScanState::Normal;
@@ -1551,6 +1585,104 @@ pub fn statement_ranges(sql: &str, dialect: DriverDialect) -> Vec<std::ops::Rang
     }
     ranges.push(start..sql.len());
     ranges
+}
+
+/// Whether `index` is the first non-whitespace byte on its line.
+fn at_line_indent(bytes: &[u8], index: usize) -> bool {
+    bytes[..index]
+        .iter()
+        .rev()
+        .take_while(|&&byte| byte != b'\n')
+        .all(|byte| byte.is_ascii_whitespace())
+}
+
+/// The end (just past its newline) of a SQL Server `GO [count] [-- comment]` separator line
+/// starting at `index`, or `None` when the line is not a separator.
+fn sqlserver_go_end(bytes: &[u8], index: usize) -> Option<usize> {
+    if !at_line_indent(bytes, index) {
+        return None;
+    }
+    let tail = &bytes[index..];
+    if tail.len() < 2
+        || !tail[0].eq_ignore_ascii_case(&b'G')
+        || !tail[1].eq_ignore_ascii_case(&b'O')
+    {
+        return None;
+    }
+    let is_ident =
+        |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$' | b'@' | b'#');
+    if tail.get(2).is_some_and(|byte| is_ident(*byte)) {
+        return None;
+    }
+    let mut i = index + 2;
+    while matches!(bytes.get(i), Some(b' ' | b'\t' | b'\r')) {
+        i += 1;
+    }
+    while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+        i += 1;
+    }
+    while matches!(bytes.get(i), Some(b' ' | b'\t' | b'\r')) {
+        i += 1;
+    }
+    match bytes.get(i) {
+        None => Some(bytes.len()),
+        Some(b'\n') => Some(i + 1),
+        Some(b'-') if bytes.get(i + 1) == Some(&b'-') => {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            Some((i + 1).min(bytes.len()))
+        }
+        _ => None,
+    }
+}
+
+/// The end (just past its newline) of an Oracle `/` line that runs the preceding PL/SQL block,
+/// or `None` when `index` is not such a line.
+fn oracle_slash_line_end(bytes: &[u8], index: usize) -> Option<usize> {
+    if !at_line_indent(bytes, index) {
+        return None;
+    }
+    let rest = &bytes[index + 1..];
+    let line_end = rest
+        .iter()
+        .position(|&byte| byte == b'\n')
+        .unwrap_or(rest.len());
+    if !rest[..line_end]
+        .iter()
+        .all(|byte| byte.is_ascii_whitespace())
+    {
+        return None;
+    }
+    Some(if line_end < rest.len() {
+        index + 1 + line_end + 1
+    } else {
+        bytes.len()
+    })
+}
+
+/// The executable statement ranges of `sql` for Run / Run Selected / Run Current Statement and the
+/// editor gutter's per-statement run buttons. MySQL/MariaDB uses the app's script splitter
+/// (`DELIMITER`, routine bodies); other engines use [`statement_ranges`] with whitespace trimmed
+/// and comment-only fragments dropped.
+pub fn run_statement_ranges(
+    sql: &str,
+    mysql: bool,
+    dialect: DriverDialect,
+) -> Vec<std::ops::Range<usize>> {
+    if mysql {
+        return crate::app::sql_lex::split_script(sql, true);
+    }
+    statement_ranges(sql, dialect)
+        .into_iter()
+        .filter_map(|range| {
+            let slice = &sql[range.clone()];
+            let start = range.start + (slice.len() - slice.trim_start().len());
+            let end = range.start + slice.trim_end().len();
+            (start < end && crate::app::sql_lex::has_code(&sql[start..end], false))
+                .then_some(start..end)
+        })
+        .collect()
 }
 
 /// The `;`-delimited statement containing `caret`, quotation- and comment-aware. Falls back to the
@@ -1572,6 +1704,7 @@ enum ScanState {
     Single,
     Double,
     Backtick,
+    Bracket,
     LineComment,
     BlockComment,
 }
@@ -1646,6 +1779,7 @@ fn in_string_or_comment(sql: &str, caret: usize) -> bool {
                     state = ScanState::Normal;
                 }
             }
+            ScanState::Bracket => {}
             ScanState::LineComment => {
                 if byte == b'\n' {
                     state = ScanState::Normal;
@@ -1873,8 +2007,10 @@ mod tests {
 
     #[test]
     fn extracts_referenced_tables_and_aliases() {
-        let tables =
-            referenced_tables("SELECT a.id FROM `app`.`users` AS a JOIN orders o ON o.uid = a.id");
+        let tables = referenced_tables(
+            "SELECT a.id FROM `app`.`users` AS a JOIN orders o ON o.uid = a.id",
+            DriverDialect::Mysql,
+        );
         assert_eq!(
             tables,
             vec![
@@ -2176,6 +2312,54 @@ mod tests {
             current_statement(block, caret, DriverDialect::Oracle),
             block.trim_end_matches(';')
         );
+    }
+
+    #[test]
+    fn run_statement_ranges_cover_engine_splitters() {
+        // MySQL: DELIMITER / routine bodies and blank lines between statements.
+        let mysql = "TRUNCATE table a;\nTRUNCATE table b;\n\nTRUNCATE table c;\n";
+        let starts: Vec<usize> = run_statement_ranges(mysql, true, DriverDialect::Mysql)
+            .into_iter()
+            .map(|range| range.start)
+            .collect();
+        assert_eq!(
+            starts,
+            vec![
+                0,
+                mysql.find("TRUNCATE table b").unwrap(),
+                mysql.find("TRUNCATE table c").unwrap(),
+            ]
+        );
+        // SQL Server `GO` ends a batch even without semicolons.
+        let go = "SELECT 1\nGO\nSELECT 2\nGO\n";
+        let statements: Vec<&str> = run_statement_ranges(go, false, DriverDialect::SqlServer)
+            .into_iter()
+            .map(|range| &go[range])
+            .collect();
+        assert_eq!(statements, vec!["SELECT 1", "SELECT 2"]);
+        // Oracle `/` finishes a PL/SQL block without leaking into the next statement.
+        let oracle = "BEGIN\n  NULL;\nEND;\n/\nSELECT 1 FROM dual;";
+        let statements: Vec<&str> = run_statement_ranges(oracle, false, DriverDialect::Oracle)
+            .into_iter()
+            .map(|range| &oracle[range])
+            .collect();
+        assert_eq!(
+            statements,
+            vec!["BEGIN\n  NULL;\nEND", "SELECT 1 FROM dual"]
+        );
+        // Doubled quotes and SQL Server bracket identifiers hide their semicolons.
+        let quoted = "SELECT 'it''s;ok' AS marker;\nSELECT 2;";
+        let statements: Vec<&str> = run_statement_ranges(quoted, false, DriverDialect::Postgres)
+            .into_iter()
+            .map(|range| &quoted[range])
+            .collect();
+        assert_eq!(statements, vec!["SELECT 'it''s;ok' AS marker", "SELECT 2"]);
+        let bracket = "SELECT [a;b] FROM t;\nSELECT 2;";
+        let statements: Vec<&str> = run_statement_ranges(bracket, false, DriverDialect::SqlServer)
+            .into_iter()
+            .map(|range| &bracket[range])
+            .collect();
+        assert_eq!(statements, vec!["SELECT [a;b] FROM t", "SELECT 2"]);
     }
 
     #[test]

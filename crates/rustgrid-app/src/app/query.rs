@@ -3703,12 +3703,22 @@ fn run_source(
     dialect: rustgrid_core::DriverDialect,
 ) -> String {
     let (start, end) = selection;
-    let selection_used = start < end && !matches!(scope, RunScope::All | RunScope::Statement);
+    let selection_used = start < end
+        && !matches!(
+            scope,
+            RunScope::All | RunScope::Statement | RunScope::StatementAt(_)
+        );
     if selection_used && let Some(selected) = text.get(start..end) {
         return selected.to_string();
     }
-    if matches!(scope, RunScope::SelectionOrStatement | RunScope::Statement) {
-        return statement_at_with(text, cursor, mysql, connection, dialect);
+    match scope {
+        RunScope::StatementAt(at) => {
+            return statement_at_with(text, at, mysql, connection, dialect);
+        }
+        RunScope::SelectionOrStatement | RunScope::Statement => {
+            return statement_at_with(text, cursor, mysql, connection, dialect);
+        }
+        _ => {}
     }
     text.to_string()
 }
@@ -3735,12 +3745,10 @@ fn statement_at_with(
     connection: Option<&Arc<dyn rustgrid_core::Connection>>,
     dialect: rustgrid_core::DriverDialect,
 ) -> String {
-    let ranges = if mysql {
-        sql_lex::split_script(text, true)
-    } else if let Some(connection) = connection {
+    let ranges = if !mysql && let Some(connection) = connection {
         connection_statement_ranges(text, connection, dialect)
     } else {
-        trimmed_statement_ranges(text, dialect)
+        sql::run_statement_ranges(text, mysql, dialect)
     };
     ranges
         .iter()
@@ -3780,25 +3788,7 @@ fn connection_statement_ranges(
         }
         Some(ranges)
     };
-    locate().unwrap_or_else(|| trimmed_statement_ranges(text, dialect))
-}
-
-/// Non-MySQL statement ranges (see [`sql::statement_ranges`]), trimmed of surrounding whitespace
-/// and with comment-only fragments dropped so a caret in trailing comments still picks the
-/// statement before them. Used without a live connection and as the fallback above.
-fn trimmed_statement_ranges(
-    text: &str,
-    dialect: rustgrid_core::DriverDialect,
-) -> Vec<std::ops::Range<usize>> {
-    sql::statement_ranges(text, dialect)
-        .into_iter()
-        .filter_map(|range| {
-            let slice = &text[range.clone()];
-            let start = range.start + (slice.len() - slice.trim_start().len());
-            let end = range.start + slice.trim_end().len();
-            (start < end && sql_lex::has_code(&text[start..end], false)).then_some(start..end)
-        })
-        .collect()
+    locate().unwrap_or_else(|| sql::run_statement_ranges(text, false, dialect))
 }
 
 #[cfg(test)]
@@ -3907,6 +3897,24 @@ mod tests {
                 DriverDialect::Mysql
             ),
             "SELECT\n  a,\n  b\nFROM t\nWHERE x = 1"
+        );
+    }
+
+    #[test]
+    fn run_source_statement_at_runs_the_clicked_statement_ignoring_selection() {
+        let sql = "SELECT 1;\n\nSELECT 2;\n\nSELECT 3;";
+        let third = sql.find("SELECT 3").unwrap();
+        assert_eq!(
+            run_source(
+                sql,
+                (0, 8),
+                0,
+                RunScope::StatementAt(third),
+                false,
+                None,
+                DriverDialect::Postgres
+            ),
+            "SELECT 3"
         );
     }
 

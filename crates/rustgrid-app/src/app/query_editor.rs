@@ -20,6 +20,7 @@ impl AppView {
         let tab = self.queries.get(index)?;
         let sql = tab.sql.clone();
         let batch = tab.batch.is_some();
+        let plain_query = tab.routine.is_none() && tab.view.is_none() && tab.sequence.is_none();
         let connection_index = if batch { None } else { tab.connection_index };
         let database = if batch { None } else { tab.database.clone() };
         let schema = if batch { None } else { tab.schema.clone() };
@@ -97,10 +98,18 @@ impl AppView {
         // A document command is JSON, not SQL: attaching the SQL completion provider there would
         // offer keywords that cannot appear in the document.
         let completion = (!documents).then_some((provider, scope_handle));
+        let run_buttons = plain_query && !key_value && !documents;
         let weak = cx.weak_entity();
         let zoom_weak = weak.clone();
         let editor = cx.new(|cx| {
-            let editor = ui::SqlEditor::new(cx).options(options);
+            let mut editor = ui::SqlEditor::new(cx).options(options);
+            if run_buttons {
+                let run_weak = weak.clone();
+                editor = editor.run_buttons(move |offset, _window, cx| {
+                    let _ =
+                        run_weak.update(cx, |app, cx| app.run_query_from_gutter(index, offset, cx));
+                });
+            }
             let editor = match completion {
                 Some((provider, scope)) => editor.provider(provider).scope(scope),
                 None => editor,
@@ -119,6 +128,18 @@ impl AppView {
         editor.update(cx, |editor, cx| editor.set_text(sql, cx));
         self.query_editors[index] = Some(editor.clone());
         Some(editor)
+    }
+
+    /// Run the statement a query editor's gutter run button points at (`offset` is its starting
+    /// byte offset), ignoring the selection and caret.
+    pub(super) fn run_query_from_gutter(
+        &mut self,
+        index: usize,
+        offset: usize,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.activate_query(index, cx);
+        self.run_query(RunScope::StatementAt(offset), cx);
     }
 
     /// Mirror an edit from the wrapped editor into the tab, so run/save/format read current text.
@@ -145,7 +166,7 @@ impl AppView {
             // Every statement's tables, not only the last one's: the caret may be in any. Redis
             // commands and MongoDB JSON documents are not SQL, so there are no tables to warm.
             if !key_value && !documents {
-                let referenced = sql::referenced_tables(text);
+                let referenced = sql::referenced_tables(text, scope.dialect);
                 for table in referenced {
                     if let Some((database, table)) = sql_completion::catalog_target(&scope, &table)
                     {

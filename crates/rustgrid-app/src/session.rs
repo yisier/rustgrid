@@ -930,6 +930,9 @@ pub enum RunScope {
     SelectionOrStatement,
     /// Always the statement at the caret, ignoring any selection (Run Current Statement).
     Statement,
+    /// The statement at a specific byte offset, ignoring the selection and caret (the gutter's
+    /// per-statement run buttons).
+    StatementAt(usize),
 }
 
 /// One undo step: the touched cells and their previous pending edit value

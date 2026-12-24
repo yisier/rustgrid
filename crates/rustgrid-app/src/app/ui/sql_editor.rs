@@ -7,18 +7,21 @@
 //! / `ui::ComboBox`, the inner state needs a `&mut Window`, so it is built on the first render and
 //! pending mutations are flushed there.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, RwLock};
 
 use gpui::{
     App, AppContext, Context, DispatchPhase, Entity, HitboxBehavior, InteractiveElement,
-    IntoElement, ParentElement, Render, ScrollDelta, ScrollEvent, SharedString, Styled,
-    Subscription, Window, canvas, div, px, rgb,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, Render, ScrollDelta, ScrollEvent,
+    SharedString, Styled, Subscription, Window, canvas, div, px, rgb,
 };
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::input::{
-    Copy, Cut, Editor, EditorState, Enter, InputEvent, Paste, SelectAll, TextDecoration,
+    Copy, Cut, Editor, EditorState, Enter, GutterColumn, InputEvent, InputHitArea, LineDecoration,
+    LineDecorationCollection, LineDecorationProvider, Paste, SelectAll, TextDecoration,
     TextDecorationCollection, Undo,
 };
 use gpui_kit::component::native_menu::NativeMenu;
@@ -59,6 +62,38 @@ pub(crate) type SqlEditorChange = Rc<dyn Fn(&str, &mut App)>;
 /// can be off, or the size already at its end), so an unconsumed wheel still scrolls the editor.
 pub(crate) type SqlEditorZoom = Rc<dyn Fn(f32, &mut App) -> bool>;
 
+/// Called with a statement's starting byte offset when its gutter run button is clicked.
+pub(crate) type SqlEditorRunStatement = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// Buffer row -> starting byte offset of the first statement that starts on that row.
+type RunRows = Rc<RefCell<BTreeMap<usize, usize>>>;
+
+/// Paints a run icon in the gutter for each row in [`RunRows`]. Clicks are handled by the
+/// overlay in [`SqlEditor::render`] using the editor's own gutter hit-test.
+struct RunGutterProvider {
+    rows: RunRows,
+}
+
+impl LineDecorationProvider for RunGutterProvider {
+    fn line_decorations(&self, visible: Range<usize>, cx: &App) -> Vec<LineDecoration> {
+        if visible.is_empty() {
+            return Vec::new();
+        }
+        let color = gpui_kit::component::Theme::global(cx).success;
+        self.rows
+            .borrow()
+            .range(visible)
+            .map(|(&row, _)| {
+                LineDecoration::new(row).with_gutter_icon("icons/run_statement.svg", color)
+            })
+            .collect()
+    }
+
+    fn has_gutter_icons(&self) -> bool {
+        true
+    }
+}
+
 pub(crate) struct SqlEditor {
     text: String,
     options: SqlEditorOptions,
@@ -67,6 +102,16 @@ pub(crate) struct SqlEditor {
     on_change: Option<SqlEditorChange>,
     /// Ctrl + wheel zoom, when the app wires it up (Options → 编辑器, on by default).
     on_zoom: Option<SqlEditorZoom>,
+    /// SQL dialect for per-statement gutter run buttons.
+    dialect: DriverDialect,
+    /// Show a run button in the gutter at the start of every statement (SQL query editors).
+    run_buttons: bool,
+    /// Buffer row -> statement start offset for the gutter run buttons.
+    run_rows: RunRows,
+    /// Gutter icon collection created with the inner state once `run_buttons` is on.
+    run_marks: Option<LineDecorationCollection>,
+    /// Called with the statement's starting byte offset for a gutter run-button click.
+    on_run_statement: Option<SqlEditorRunStatement>,
     /// The provider, or a factory that builds it with the inner state's context.
     provider: Option<Rc<dyn gpui_kit::component::input::CompletionProvider>>,
     /// The provider's live connection/database/schema scope, so re-scoping does not need to
@@ -100,6 +145,11 @@ impl SqlEditor {
             word_wrap: true,
             on_change: None,
             on_zoom: None,
+            dialect: DriverDialect::default(),
+            run_buttons: false,
+            run_rows: Rc::new(RefCell::new(BTreeMap::new())),
+            run_marks: None,
+            on_run_statement: None,
             provider: None,
             scope: None,
             state: None,
@@ -128,6 +178,17 @@ impl SqlEditor {
     /// Handle Ctrl + mouse wheel over the editor (resizing the font) with `callback`.
     pub(crate) fn on_zoom(mut self, callback: SqlEditorZoom) -> Self {
         self.on_zoom = Some(callback);
+        self
+    }
+
+    /// Show a gutter run button at the start of every statement; clicking one calls `on_run` with
+    /// the statement's starting byte offset.
+    pub(crate) fn run_buttons(
+        mut self,
+        on_run: impl Fn(usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.run_buttons = true;
+        self.on_run_statement = Some(Rc::new(on_run));
         self
     }
 
@@ -205,9 +266,16 @@ impl SqlEditor {
         if language_changed {
             self.options.language = language.into();
         }
+        let dialect_changed = self.dialect != dialect;
+        if dialect_changed {
+            self.dialect = dialect;
+        }
         if mysql != self.mysql || language_changed {
             self.mysql = mysql;
             self.refresh_highlights(cx);
+        }
+        if dialect_changed {
+            self.refresh_run_rows(cx);
         }
         if let Some(scope) = &self.scope
             && let Ok(mut scope) = scope.write()
@@ -382,6 +450,33 @@ impl SqlEditor {
         self.text = text.clone();
         self.pending_text = Some(text);
         self.pending_replace = true;
+        self.refresh_run_rows(cx);
+        cx.notify();
+    }
+
+    /// Recompute the gutter run-button rows from the current text and dialect.
+    fn refresh_run_rows(&mut self, cx: &mut Context<Self>) {
+        if !self.run_buttons {
+            return;
+        }
+        let ranges = crate::sql::run_statement_ranges(&self.text, self.mysql, self.dialect);
+        let bytes = self.text.as_bytes();
+        let mut rows = BTreeMap::new();
+        let mut row = 0usize;
+        let mut scanned = 0usize;
+        for range in ranges {
+            let at = range.start.min(bytes.len());
+            row += bytes[scanned..at]
+                .iter()
+                .filter(|&&byte| byte == b'\n')
+                .count();
+            scanned = at;
+            rows.entry(row).or_insert(range.start);
+        }
+        *self.run_rows.borrow_mut() = rows;
+        if let Some(state) = &self.state {
+            state.update(cx, |_, cx| cx.notify());
+        }
         cx.notify();
     }
 
@@ -410,14 +505,10 @@ impl SqlEditor {
                 let lsp = state.lsp_mut();
                 if let Some(provider) = provider {
                     lsp.completion_provider = Some(provider);
-                    // Completion labels carry a leading kind glyph; highlight the typed prefix of
-                    // the name after it rather than the glyph.
-                    lsp.set_completion_highlighter(Rc::new(
-                        crate::app::sql_completion::highlight_completion,
-                    ));
                 }
-                // The app puts a field's type, table and comment in the completion detail, which the
-                // kit's 320px default would clip.
+                // The app puts a field's type, table and comment in the completion detail, which
+                // the kit's 320px default would clip; the detail itself is compact and truncated
+                // with a hover tooltip.
                 lsp.completion_menu.max_width = px(560.);
                 state
             });
@@ -439,6 +530,18 @@ impl SqlEditor {
             }
             self.state = Some(state);
             self.refresh_highlights(cx);
+            if self.run_buttons && self.run_marks.is_none() {
+                let provider = Rc::new(RunGutterProvider {
+                    rows: self.run_rows.clone(),
+                });
+                if let Some(state) = self.state.as_ref() {
+                    let collection = state.update(cx, |state, cx| {
+                        state.create_line_decorations_collection(provider, cx)
+                    });
+                    self.run_marks = Some(collection);
+                }
+                self.refresh_run_rows(cx);
+            }
         }
         if let Some(pending) = self.pending_text.take() {
             if let Some(state) = self.state.clone()
@@ -520,6 +623,7 @@ impl SqlEditor {
         let text = state.read(cx).value().to_string();
         self.text = text.clone();
         self.refresh_highlights(cx);
+        self.refresh_run_rows(cx);
         if let Some(callback) = self.on_change.clone() {
             callback(&text, cx);
         }
@@ -561,6 +665,51 @@ impl Render for SqlEditor {
             .w_full()
             .overflow_hidden()
             .child(editor);
+        if self.run_marks.is_some()
+            && let Some(on_run) = self.on_run_statement.clone()
+        {
+            let state = state.clone();
+            let run_rows = self.run_rows.clone();
+            frame = frame.child(
+                canvas(
+                    |bounds, window, _cx| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                    move |_bounds, _hitbox, window, _cx| {
+                        let state = state.clone();
+                        let run_rows = run_rows.clone();
+                        let on_run = on_run.clone();
+                        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                            if phase != DispatchPhase::Capture || event.button != MouseButton::Left
+                            {
+                                return;
+                            }
+                            let hit = state.read(cx).hit_test(event.position);
+                            let Some(hit) = hit else {
+                                return;
+                            };
+                            if !matches!(
+                                hit.area,
+                                InputHitArea::Gutter {
+                                    column: Some(GutterColumn::Icons),
+                                    ..
+                                }
+                            ) {
+                                return;
+                            }
+                            let Some(row) = hit.row else {
+                                return;
+                            };
+                            let Some(offset) = run_rows.borrow().get(&row).copied() else {
+                                return;
+                            };
+                            cx.stop_propagation();
+                            on_run(offset, window, cx);
+                        });
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            );
+        }
         if let Some(zoom) = self.on_zoom.clone() {
             // Ctrl/⌘ + wheel resizes the font. A plain wheel must still scroll the editor, and
             // scrollable containers (the editor's own viewport) handle the wheel in the *bubble*
@@ -1130,6 +1279,88 @@ mod tests {
                     ),
             )
         }
+    }
+
+    struct RunButtonsHarness {
+        editor: Entity<SqlEditor>,
+    }
+
+    impl Render for RunButtonsHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .child(self.editor.clone())
+        }
+    }
+
+    #[gpui_kit::test]
+    fn gutter_run_buttons_click_the_statement_start(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let clicked = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = clicked.clone();
+        let harness = cx.update(|cx| {
+            cx.new(|cx| RunButtonsHarness {
+                editor: cx.new(|cx| {
+                    SqlEditor::new(cx)
+                        .options(SqlEditorOptions {
+                            language: "sql".into(),
+                            line_number: true,
+                            ..Default::default()
+                        })
+                        .run_buttons(move |offset, _window, _cx| sink.borrow_mut().push(offset))
+                }),
+            })
+        });
+        let (handle, harness) =
+            crate::app::open_test_window(cx, size(px(800.0), px(600.0)), harness);
+        let mut cx = VisualTestContext::from_window(handle, cx);
+        let sql = "SELECT 1;\n\nSELECT\n  2;";
+        cx.update(|window, cx| {
+            let editor = harness.read(cx).editor.clone();
+            editor.update(cx, |editor, cx| editor.set_text(sql, cx));
+            let _ = window.draw(cx);
+            let _ = window.draw(cx);
+        });
+        let icon_point = |cx: &mut VisualTestContext, row: usize| {
+            cx.update(|_window, cx| {
+                let editor = harness.read(cx).editor.clone();
+                let editor = editor.read(cx);
+                let state = editor.state.as_ref()?.read(cx);
+                let bounds = state.row_bounds(row)?;
+                let y = bounds.origin.y + bounds.size.height * 0.5;
+                let max_x = bounds.origin.x + state.line_number_width() + px(48.0);
+                let mut x = bounds.origin.x;
+                while x <= max_x {
+                    if let Some(hit) = state.hit_test(point(x, y))
+                        && hit.row == Some(row)
+                        && matches!(
+                            hit.area,
+                            InputHitArea::Gutter {
+                                column: Some(GutterColumn::Icons),
+                                ..
+                            }
+                        )
+                    {
+                        return Some(point(x, y));
+                    }
+                    x += px(1.0);
+                }
+                None
+            })
+        };
+        let first = icon_point(&mut cx, 0).expect("row 0 gutter icon column");
+        let blank = icon_point(&mut cx, 1).expect("row 1 gutter icon column");
+        let third = icon_point(&mut cx, 2).expect("row 2 gutter icon column");
+        cx.simulate_mouse_down(first, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_down(blank, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_down(third, MouseButton::Left, Modifiers::default());
+        assert_eq!(
+            clicked.borrow().as_slice(),
+            [0, sql.find("SELECT\n  2").unwrap()],
+            "row buttons run their own statement; a blank row does nothing"
+        );
     }
 
     #[gpui_kit::test]
