@@ -410,10 +410,15 @@ impl SqlEditor {
                 let lsp = state.lsp_mut();
                 if let Some(provider) = provider {
                     lsp.completion_provider = Some(provider);
+                    // Completion labels carry a leading kind glyph; highlight the typed prefix of
+                    // the name after it rather than the glyph.
+                    lsp.set_completion_highlighter(Rc::new(
+                        crate::app::sql_completion::highlight_completion,
+                    ));
                 }
-                // The app puts a table's type / comment in the completion detail, which the kit's
-                // 320px default would clip.
-                lsp.completion_menu.max_width = px(480.);
+                // The app puts a field's type, table and comment in the completion detail, which the
+                // kit's 320px default would clip.
+                lsp.completion_menu.max_width = px(560.);
                 state
             });
             self.subscriptions.push(cx.subscribe(
@@ -1003,7 +1008,7 @@ mod tests {
             assert!(menu.open, "space after WHERE should open completion");
             assert_eq!(
                 menu.items.first().map(|item| item.label.as_str()),
-                Some("order_no"),
+                Some("● order_no"),
                 "{:?}",
                 menu.items
                     .iter()
@@ -1012,19 +1017,31 @@ mod tests {
             );
             assert_eq!(
                 menu.items.get(1).map(|item| item.label.as_str()),
-                Some("status")
+                Some("● status")
             );
             let column = menu
                 .items
                 .iter()
-                .position(|item| item.label == "order_no")
+                .position(|item| item.label == "● order_no")
                 .unwrap();
             let keyword = menu
                 .items
                 .iter()
-                .position(|item| item.label == "SELECT")
+                .position(|item| item.label == "◇ SELECT")
                 .unwrap();
             assert!(column < keyword, "fields must lead keywords");
+            assert!(
+                menu.items
+                    .get(column)
+                    .and_then(|item| item.detail.as_deref())
+                    .is_some_and(|detail| detail.starts_with("int  orders"))
+            );
+            assert!(
+                menu.items
+                    .get(1)
+                    .and_then(|item| item.detail.as_deref())
+                    .is_some_and(|detail| detail.starts_with("varchar  orders"))
+            );
         });
         cx.update_window(handle, |_, window, cx| window.press("enter", cx))
             .unwrap();

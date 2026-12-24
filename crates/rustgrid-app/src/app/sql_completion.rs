@@ -19,6 +19,7 @@ use lsp_types::{
 };
 use ropey::Rope;
 use rustgrid_core::DriverDialect;
+use unicode_width::UnicodeWidthStr;
 
 use crate::sql;
 
@@ -264,12 +265,7 @@ impl CompletionProvider for SqlCompletionProvider {
         let range = replacement_range(text, &context, offset);
         let respond = move |source: &CompletionSource, context: &sql::SqlCompletionContext| {
             let mut items = build_items(source, context);
-            for item in &mut items {
-                item.text_edit = Some(CompletionTextEdit::Edit(TextEdit {
-                    range,
-                    new_text: item.label.clone(),
-                }));
-            }
+            prepare_items(&mut items, range);
             CompletionResponse::Array(items)
         };
 
@@ -435,11 +431,7 @@ fn build_items(
                     .get(&(connection, database.clone(), table.clone()))
             {
                 for (name, data_type, comment) in columns {
-                    let detail = if comment.is_empty() {
-                        format!("{table} [{data_type}]")
-                    } else {
-                        format!("{table} [{data_type}]  {comment}")
-                    };
+                    let detail = column_detail(table, data_type, comment);
                     items.push((GROUP_COLUMNS, completion_item(name, &detail, kind)));
                 }
             }
@@ -653,12 +645,7 @@ fn redis_completion(source: &CompletionSource, text: &Rope, offset: usize) -> Co
         text.offset_to_position(offset),
     );
     let mut items = redis_items(source, &prefix);
-    for item in &mut items {
-        item.text_edit = Some(CompletionTextEdit::Edit(TextEdit {
-            range,
-            new_text: item.label.clone(),
-        }));
-    }
+    prepare_items(&mut items, range);
     CompletionResponse::Array(items)
 }
 
@@ -797,10 +784,195 @@ fn match_quality(label: &str, fragment: &str) -> Option<Match> {
         .then_some(Match::Subsequence)
 }
 
+/// The leading glyphs that mark a completion's kind in the popup. gpui-component's completion row
+/// renders only a label and a detail, so the kind goes in front of the display label; the explicit
+/// `text_edit` still inserts the plain identifier. The simple monochrome shapes are RustGrid's own
+/// (a filled dot for fields, a hollow diamond for keywords, a grid for tables/keys, `ƒ` for
+/// functions and an arrow for aliases).
+const FIELD_ICON: &str = "●";
+const KEYWORD_ICON: &str = "◇";
+const TABLE_ICON: &str = "▦";
+const FUNCTION_ICON: &str = "ƒ";
+const ALIAS_ICON: &str = "↗";
+const ALL_ICONS: [&str; 5] = [
+    FIELD_ICON,
+    KEYWORD_ICON,
+    TABLE_ICON,
+    FUNCTION_ICON,
+    ALIAS_ICON,
+];
+
+fn completion_icon(kind: Option<CompletionItemKind>) -> Option<&'static str> {
+    match kind? {
+        CompletionItemKind::FIELD => Some(FIELD_ICON),
+        CompletionItemKind::KEYWORD => Some(KEYWORD_ICON),
+        CompletionItemKind::CLASS => Some(TABLE_ICON),
+        CompletionItemKind::FUNCTION => Some(FUNCTION_ICON),
+        CompletionItemKind::VARIABLE => Some(ALIAS_ICON),
+        _ => None,
+    }
+}
+
+/// Number of leading bytes the kind glyph and its trailing space occupy in a display label.
+fn icon_prefix_len(label: &str) -> usize {
+    ALL_ICONS
+        .iter()
+        .find_map(|icon| {
+            let rest = label.strip_prefix(icon)?;
+            rest.starts_with(' ').then_some(icon.len() + 1)
+        })
+        .unwrap_or(0)
+}
+
+/// Highlight the typed prefix of the completion's name after its kind glyph, so the glyph does not
+/// consume the highlight meant for the first letters of the name.
+pub(crate) fn highlight_completion(
+    query: &str,
+    item: &CompletionItem,
+) -> Vec<std::ops::Range<usize>> {
+    let prefix = icon_prefix_len(&item.label);
+    let name = &item.label[prefix..];
+    let matched_len = query.len().min(name.len());
+    let end = name.floor_char_boundary(matched_len);
+    if end == 0 {
+        Vec::new()
+    } else {
+        std::iter::once(prefix..prefix + end).collect()
+    }
+}
+
+/// Give each item its leading kind glyph, anchor the explicit `text_edit` on the plain identifier,
+/// and size the popup for the widest row.
+fn prepare_items(items: &mut [CompletionItem], range: Range) {
+    for item in items.iter_mut() {
+        let name = item.label.clone();
+        item.text_edit = Some(CompletionTextEdit::Edit(TextEdit {
+            range,
+            new_text: name.clone(),
+        }));
+        if let Some(icon) = completion_icon(item.kind) {
+            item.label = format!("{icon} {name}");
+        }
+    }
+    stabilize_completion_width(items);
+}
+
+/// gpui-component 0.13 sizes the completion popup by measuring only one item: the one with the
+/// longest `label.len() + detail.len()` in bytes, then draws every row at that width. CJK comments
+/// take three bytes per glyph but fewer glyph widths, so a comment-heavy row can win that contest
+/// while a longer ASCII row is rendered wider and gets clipped. Pick the visually widest row here
+/// and pad its detail with zero-width spaces (invisible, never inserted) until it wins the byte
+/// contest too, plus a couple of spaces of slack for proportional-font variance.
+fn stabilize_completion_width(items: &mut [CompletionItem]) {
+    if items.len() < 2 {
+        return;
+    }
+    let bytes =
+        |item: &CompletionItem| item.label.len() + item.detail.as_deref().map_or(0, str::len);
+    let widest = items
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, item)| {
+            let label = item.label.as_str();
+            let prefix = icon_prefix_len(label);
+            UnicodeWidthStr::width(&label[prefix..])
+                + item.detail.as_deref().map_or(0, UnicodeWidthStr::width)
+        })
+        .map(|(index, _)| index)
+        .unwrap_or(0);
+    let max_bytes = items.iter().map(bytes).max().unwrap_or(0);
+    let Some(item) = items.get_mut(widest) else {
+        return;
+    };
+    let padding = max_bytes.saturating_sub(bytes(item)) + 1;
+    let detail = item.detail.get_or_insert_with(String::new);
+    for _ in 0..padding {
+        detail.push('\u{200b}');
+    }
+    detail.push_str("  ");
+}
+
+/// The muted detail after a column's completion label: the short base type, the table and the
+/// column comment (`varchar  public.gen_table  表名称`). The type is reduced to its base name
+/// (`character varying(200)` -> `varchar`, `bigint(20)` -> `bigint`, `timestamp(6) without time
+/// zone` -> `timestamp`) and the comment is collapsed and shortened like a table comment.
+fn column_detail(table: &str, data_type: &str, comment: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let data_type = short_type(data_type);
+    if !data_type.is_empty() {
+        parts.push(data_type);
+    }
+    if !table.is_empty() {
+        parts.push(table.to_string());
+    }
+    let comment = one_line(comment, COLUMN_COMMENT_CHARS);
+    if !comment.is_empty() {
+        parts.push(comment);
+    }
+    parts.join("  ")
+}
+
+/// Reduce a catalog type string to the short lower-case base type shown in completion. Wrapper
+/// types (`Nullable(...)`, `LowCardinality(...)`) are unwrapped, argument lists are dropped, and
+/// SQL's multi-word aliases map to their everyday names.
+fn short_type(data_type: &str) -> String {
+    let mut current = data_type.trim();
+    loop {
+        let lower = current.to_ascii_lowercase();
+        let inner = ["nullable(", "lowcardinality("]
+            .into_iter()
+            .find_map(|wrapper| {
+                (lower.starts_with(wrapper) && lower.ends_with(')'))
+                    .then(|| current.get(wrapper.len()..current.len() - 1).map(str::trim))
+                    .flatten()
+            });
+        match inner {
+            Some(inner) if !inner.is_empty() => current = inner,
+            _ => break,
+        }
+    }
+    let mut stripped = String::with_capacity(current.len());
+    let mut depth = 0usize;
+    for character in current.chars() {
+        match character {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => stripped.push(character),
+            _ => {}
+        }
+    }
+    let normalized = stripped
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    let base = match normalized.as_str() {
+        "character varying" => "varchar",
+        "national character varying" | "nchar varying" => "nvarchar",
+        "national character" => "nchar",
+        "character" => "char",
+        "bit varying" => "varbit",
+        "double precision" => "double",
+        "timestamp without time zone" => "timestamp",
+        "timestamp with time zone" => "timestamptz",
+        "time without time zone" => "time",
+        "time with time zone" => "timetz",
+        other => other.split_whitespace().next().unwrap_or(""),
+    };
+    if base.ends_with("[]") {
+        "array".to_string()
+    } else {
+        base.to_string()
+    }
+}
+
 /// How many characters of a table comment the completion's detail line shows. The popup is sized
 /// from its longest label+detail and capped, and a comment can be a whole sentence: keep enough to
 /// identify the table without stretching (or clipping) the menu.
 const TABLE_COMMENT_CHARS: usize = 32;
+
+/// Same bound for a column comment in a field's completion detail.
+const COLUMN_COMMENT_CHARS: usize = 32;
 
 /// The muted detail after a table's completion label: the table's comment, or the database name
 /// when the table comes from another loaded database the caret did not qualify (the name is what
@@ -960,10 +1132,10 @@ mod tests {
         let CompletionResponse::Array(items) = response else {
             panic!("expected an array response");
         };
-        assert_eq!(items.first().map(|item| item.label.as_str()), Some("GET"));
+        assert_eq!(items.first().map(|item| item.label.as_str()), Some("◇ GET"));
         let edit = match items
             .iter()
-            .find(|item| item.label == "GET")
+            .find(|item| item.label == "◇ GET")
             .and_then(|item| item.text_edit.as_ref())
         {
             Some(CompletionTextEdit::Edit(edit)) => edit,
@@ -979,8 +1151,8 @@ mod tests {
             panic!("expected an array response");
         };
         let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
-        assert!(labels.contains(&"user:1"));
-        assert!(labels.contains(&"user:2"));
+        assert!(labels.contains(&"▦ user:1"));
+        assert!(labels.contains(&"▦ user:2"));
     }
 
     fn schema_scope(schema: Option<&str>) -> CompletionScope {
@@ -1255,6 +1427,91 @@ mod tests {
     fn a_long_or_multiline_comment_is_collapsed_and_shortened() {
         assert_eq!(one_line("  工单\n主表   20 ", 16), "工单 主表 20");
         assert_eq!(one_line("work\norder\tmaster table", 10), "work order…");
+    }
+
+    #[test]
+    fn a_field_detail_shows_the_short_type_table_and_comment() {
+        assert_eq!(
+            column_detail("public.gen_table", "character varying(200)", "表名称"),
+            "varchar  public.gen_table  表名称"
+        );
+        assert_eq!(column_detail("orders", "bigint(20)", ""), "bigint  orders");
+        let long = format!("{}\n{}", "字".repeat(40), "tail");
+        let detail = column_detail("orders", "varchar(10)", &long);
+        assert!(detail.ends_with('…'), "{detail}");
+        assert!(!detail.contains('\n'), "{detail}");
+        assert!(detail.starts_with("varchar  orders  "), "{detail}");
+    }
+
+    #[test]
+    fn short_types_keep_only_the_base_name() {
+        assert_eq!(short_type("character varying(200)"), "varchar");
+        assert_eq!(short_type("CHARACTER VARYING"), "varchar");
+        assert_eq!(short_type("varchar(255)"), "varchar");
+        assert_eq!(short_type("bigint(20)"), "bigint");
+        assert_eq!(short_type("double(10,2)"), "double");
+        assert_eq!(short_type("timestamp(6) without time zone"), "timestamp");
+        assert_eq!(short_type("timestamp(6) with time zone"), "timestamptz");
+        assert_eq!(short_type("timestamp without time zone"), "timestamp");
+        assert_eq!(short_type("Nullable(Decimal(18, 2))"), "decimal");
+        assert_eq!(short_type("INT UNSIGNED"), "int");
+        assert_eq!(short_type(""), "");
+    }
+
+    #[test]
+    fn fields_and_keywords_use_different_kind_icons_and_insert_plain_text() {
+        let field = completion_item("order_no", "int  orders", CompletionItemKind::FIELD);
+        let keyword = completion_item("ORDER", "keyword", CompletionItemKind::KEYWORD);
+        assert_ne!(completion_icon(field.kind), completion_icon(keyword.kind));
+        assert_eq!(completion_icon(field.kind), Some(FIELD_ICON));
+        assert_eq!(completion_icon(keyword.kind), Some(KEYWORD_ICON));
+
+        let mut items = vec![field, keyword];
+        let range = lsp_types::Range::new(
+            lsp_types::Position::new(0, 0),
+            lsp_types::Position::new(0, 2),
+        );
+        prepare_items(&mut items, range);
+        assert_eq!(items[0].label, "● order_no");
+        assert_eq!(items[1].label, "◇ ORDER");
+        for (item, plain) in items.iter().zip(["order_no", "ORDER"]) {
+            match item.text_edit.as_ref() {
+                Some(CompletionTextEdit::Edit(edit)) => assert_eq!(edit.new_text, plain),
+                other => panic!("expected explicit edit, got {other:?}"),
+            }
+        }
+        let matched = highlight_completion("ord", &items[0]);
+        assert_eq!(&items[0].label[matched[0].clone()], "ord");
+    }
+
+    #[test]
+    fn the_widest_row_wins_the_kit_measurement_contest() {
+        // A short row with Chinese comment bytes can out-measure a wider ASCII row in bytes; the
+        // widest visual row must still win the kit's byte-length pick so the popup fits it.
+        let mut narrow =
+            completion_item("id", "int  一二三四五六七八九十", CompletionItemKind::FIELD);
+        let mut wide = completion_item(
+            "very_long_column_name",
+            "varchar  t",
+            CompletionItemKind::FIELD,
+        );
+        narrow.label = format!("{FIELD_ICON} {}", narrow.label);
+        wide.label = format!("{FIELD_ICON} {}", wide.label);
+        let bytes =
+            |item: &CompletionItem| item.label.len() + item.detail.as_deref().map_or(0, str::len);
+        let mut items = vec![narrow, wide];
+        assert!(bytes(&items[0]) > bytes(&items[1]));
+        stabilize_completion_width(&mut items);
+        assert!(
+            bytes(&items[1]) > bytes(&items[0]),
+            "the widest visual row must win the kit's byte-length pick"
+        );
+        assert!(
+            items[1]
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.ends_with("  "))
+        );
     }
 
     #[test]
