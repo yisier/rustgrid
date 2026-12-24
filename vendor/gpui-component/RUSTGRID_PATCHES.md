@@ -15,17 +15,26 @@ panel instead of per-row hover help.
 
 1. `src/input/popovers/completion_menu.rs`:
    - Completion rows render a kind icon (`CompletionItemKind`: field/keyword/table/function/alias),
-     the highlighted label, and a compact `11px` muted detail in a 24px row.
-   - A per-row hover tooltip shows the item's `documentation` when present (RustGrid puts the full
-     untruncated comment there when a long comment was truncated); the side documentation panel is
-     removed. It uses a managed tooltip (rendered by the root's tooltip overlay at a higher popup
-     priority) instead of GPUI's native `.tooltip`, which paints in the main window underneath the
-     completion menu's beyond-window popup surface and would never be visible over it.
-   - The popup width is fitted to its current rows from the shaped widths of their label and
-     detail text (capped by `max_width` and the available room), instead of every list expanding to
-     the maximum width. Narrower manual widths ellipsize the label and detail.
+     the highlighted label, and a compact `11px` muted detail in a 24px row. The detail takes the
+     remaining space and ellipsizes first; the field name only ellipsizes when it alone does not
+     fit.
+   - A per-row hover tooltip shows the full comment when `documentation` carries one (RustGrid puts
+     the untruncated comment there when a long comment was truncated), and also the full field name
+     on its own line when the label was ellipsized. The side documentation panel is removed. It
+     uses a managed tooltip (rendered by the root's tooltip overlay at a higher popup priority)
+     instead of GPUI's native `.tooltip`, which paints in the main window underneath the completion
+     menu's beyond-window popup surface and would never be visible over it.
+   - Like DBX's completion list, the popup is content-fitted (`max-content`) between a 280px
+     minimum and `max_width` (760px in RustGrid) / the viewport less 24px, measuring the shaped
+     widths of every current row (label + detail + icon/gaps, with a text-width cache and a small
+     slack so rows never ellipsize at their natural width). The popup uses the theme font family
+     explicitly so the measured and rendered widths match even if an ancestor sets a panel font.
    - A thin right-edge handle (`Role::Splitter`) drags the popup width; the chosen width is kept
      app-wide for the session, and double-clicking the handle restores the content-fitted width.
+
+2. `src/input/popovers/caret_anchored.rs`:
+   - Clamps the popup horizontally into the visible room like CodeMirror's tooltip placement, so a
+     wide content-fitted completion popup slides left instead of being clipped at the right edge.
 
 ## Removing it
 

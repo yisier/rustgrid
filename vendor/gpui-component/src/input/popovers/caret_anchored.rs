@@ -128,7 +128,11 @@ impl Element for CaretAnchoredPopup {
             window,
             cx,
         );
-        let origin = fit_popup_origin(anchor, size.height, geometry, room);
+        let mut origin = fit_popup_origin(anchor, size.height, geometry, room);
+        // Like CodeMirror's tooltip placement, slide the popup left instead of shrinking or
+        // clipping it when the caret is near the right edge of the visible area.
+        let max_x = (room.right() - size.width).max(room.left());
+        origin.x = origin.x.min(max_x).max(room.left());
         content.prepaint_at(origin, window, cx);
         self.content = Some(content);
     }

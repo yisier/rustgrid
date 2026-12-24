@@ -1,4 +1,4 @@
-use std::{ops::Range, rc::Rc};
+use std::{cell::Cell, collections::HashMap, ops::Range, rc::Rc};
 
 use gpui::{
     Action, AnyElement, App, AppContext, Context, CursorStyle, DismissEvent, DragMoveEvent, Empty,
@@ -14,8 +14,12 @@ use unicode_width::UnicodeWidthStr;
 
 const MAX_MENU_HEIGHT: Pixels = px(240.);
 const POPOVER_GAP: Pixels = px(4.);
-const COMPLETION_MENU_MIN_WIDTH: Pixels = px(120.);
+/// DBX-style minimum and default maximum popup width: short lists never collapse below 280px, and
+/// the content-fitted width may grow up to `CompletionMenuOptions::max_width` (760px in RustGrid).
+const COMPLETION_MENU_MIN_WIDTH: Pixels = px(280.);
 const RESIZE_HANDLE_WIDTH: f32 = 6.;
+const COMPLETION_MENU_WIDTH_SLACK: Pixels = px(8.);
+const COMPLETION_MENU_WIDTH_CACHE_LIMIT: usize = 8192;
 
 /// Width chosen by dragging the completion popup's edge. `None` means the popup sizes itself to
 /// its widest row. Stored on the app so every completion menu and editor reuses the same width.
@@ -94,6 +98,9 @@ struct ContextMenuDelegate {
     items: Vec<Rc<CompletionItem>>,
     selected_ix: usize,
     highlight: Rc<CompletionHighlighter>,
+    /// Inner content width available to a row (popup width minus popover padding, resize strip
+    /// and row padding), updated while the popup resolves its current width.
+    row_content_width: Rc<Cell<Pixels>>,
 }
 
 impl ContextMenuDelegate {
@@ -115,6 +122,7 @@ struct CompletionMenuItem {
     selected: bool,
     query: SharedString,
     highlight: Rc<CompletionHighlighter>,
+    row_content_width: Pixels,
 }
 
 impl CompletionMenuItem {
@@ -123,6 +131,7 @@ impl CompletionMenuItem {
         item: Rc<CompletionItem>,
         query: SharedString,
         highlight: Rc<CompletionHighlighter>,
+        row_content_width: Pixels,
     ) -> Self {
         Self {
             ix,
@@ -131,6 +140,7 @@ impl CompletionMenuItem {
             selected: false,
             query,
             highlight,
+            row_content_width,
         }
     }
 }
@@ -151,7 +161,7 @@ impl ParentElement for CompletionMenuItem {
     }
 }
 impl RenderOnce for CompletionMenuItem {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let item = self.item;
 
         let deprecated = item.deprecated.unwrap_or(false);
@@ -172,22 +182,44 @@ impl RenderOnce for CompletionMenuItem {
         .collect::<Vec<_>>();
 
         // RustGrid completion rows: a quiet kind icon, the name, and a compact detail line in a
-        // smaller muted font. Long details are truncated in the data; a hover tooltip shows the
-        // full text carried in `documentation`.
+        // smaller muted font. Long comments are truncated in the data; the hover tooltip shows the
+        // full comment, and also the full field name when the label itself does not fit.
         let detail = item.detail.clone();
-        let tooltip = item.documentation.as_ref().map(|documentation| {
-            let text = match documentation {
-                Documentation::String(text) => text.clone(),
-                Documentation::MarkupContent(markup) => markup.value.clone(),
-            };
-            SharedString::from(text)
+        let comment = item.documentation.as_ref().map(|documentation| match documentation {
+            Documentation::String(text) => text.clone(),
+            Documentation::MarkupContent(markup) => markup.value.clone(),
         });
+        let has_icon = completion_kind_icon(item.kind).is_some();
+        let rem = window.rem_size();
+        let gap = rems(0.375).to_pixels(rem);
+        let label_natural = shape_text_width(
+            &item.label,
+            rems(0.875).to_pixels(rem),
+            &Font {
+                family: cx.theme().font_family.clone(),
+                ..Default::default()
+            },
+            cx.theme().foreground,
+            window,
+        );
+        let mut label_budget = self.row_content_width;
+        if has_icon {
+            label_budget -= px(13.) + gap;
+        }
+        if detail.is_some() {
+            label_budget -= gap;
+        }
+        let label_truncated = self.row_content_width > px(0.)
+            && label_natural > label_budget.max(px(0.)) + px(0.5);
+        let tooltip = completion_row_tooltip(&item.label, comment.as_deref(), label_truncated);
+
         let mut content = h_flex().w_full().gap_1p5().items_center();
         if let Some(path) = completion_kind_icon(item.kind) {
             content = content.child(
                 Icon::default()
                     .path(path)
                     .with_size(px(13.))
+                    .flex_none()
                     .text_color(cx.theme().muted_foreground),
             );
         }
@@ -200,15 +232,23 @@ impl RenderOnce for CompletionMenuItem {
                 .child(StyledText::new(item.label.clone()).with_highlights(highlights)),
         );
         if let Some(detail) = detail {
-            content = content.child(div().flex_1()).child(
-                Label::new(detail)
+            content = content.child(
+                div()
+                    .flex_1()
                     .min_w_0()
+                    .flex()
+                    .justify_end()
                     .overflow_hidden()
-                    .text_size(rems(11. / 16.))
-                    .text_color(cx.theme().muted_foreground)
-                    .when(deprecated, |this| this.line_through())
-                    .whitespace_nowrap()
-                    .text_ellipsis(),
+                    .child(
+                        Label::new(detail)
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_size(rems(11. / 16.))
+                            .text_color(cx.theme().muted_foreground)
+                            .when(deprecated, |this| this.line_through())
+                            .whitespace_nowrap()
+                            .text_ellipsis(),
+                    ),
             );
         }
         let content = div()
@@ -243,6 +283,23 @@ impl RenderOnce for CompletionMenuItem {
     }
 }
 
+/// The hover text for a completion row: the full field name when its label is ellipsized, plus
+/// the full comment when one was truncated (on its own line).
+fn completion_row_tooltip(
+    label: &str,
+    comment: Option<&str>,
+    label_truncated: bool,
+) -> Option<SharedString> {
+    let mut lines = Vec::new();
+    if label_truncated && !label.is_empty() {
+        lines.push(label);
+    }
+    if let Some(comment) = comment.filter(|comment| !comment.is_empty()) {
+        lines.push(comment);
+    }
+    (!lines.is_empty()).then(|| SharedString::from(lines.join("\n")))
+}
+
 /// The kind icon for a completion row. The paths are resolved through the host's asset source; a
 /// missing icon simply leaves the row without a leading glyph.
 fn completion_kind_icon(kind: Option<CompletionItemKind>) -> Option<&'static str> {
@@ -256,34 +313,28 @@ fn completion_kind_icon(kind: Option<CompletionItemKind>) -> Option<&'static str
     }
 }
 
+/// Space outside a row's inner content: the popover's horizontal padding (4px each side), the
+/// resize strip (6px) and the row's horizontal padding (8px each side).
+fn completion_menu_chrome_width(rem: Pixels) -> Pixels {
+    rems(0.5).to_pixels(rem) + rems(1.0).to_pixels(rem) + px(RESIZE_HANDLE_WIDTH)
+}
+
 /// Natural width of the widest completion row, using the real shaped widths of the label and
 /// detail at their rendered font sizes, so the popup fits its content instead of taking the
-/// configured maximum for every list.
-fn completion_menu_auto_width(items: &[CompletionItem], window: &Window, cx: &App) -> Pixels {
-    const CANDIDATES: usize = 12;
+/// configured maximum for every list. Text widths are cached across `show` calls.
+fn completion_menu_auto_width(
+    items: &[CompletionItem],
+    window: &Window,
+    cx: &App,
+    label_widths: &mut HashMap<String, Pixels>,
+    detail_widths: &mut HashMap<String, Pixels>,
+) -> Pixels {
     if items.is_empty() {
         return COMPLETION_MENU_MIN_WIDTH;
     }
 
-    let mut candidates: Vec<(usize, &CompletionItem)> = Vec::with_capacity(CANDIDATES + 1);
-    for item in items {
-        let has_icon = completion_kind_icon(item.kind).is_some();
-        let label_cols = UnicodeWidthStr::width(item.label.as_str());
-        let detail_cols = item.detail.as_deref().map_or(0, UnicodeWidthStr::width);
-        // Approximate the rendered pixel width to shortlist candidates; the widest rows shape
-        // their real text below.
-        let score = label_cols * 14 + detail_cols * 11 + usize::from(has_icon) * 13;
-        let position = candidates.partition_point(|(candidate, _)| *candidate >= score);
-        if position < CANDIDATES {
-            candidates.insert(position, (score, item));
-            candidates.truncate(CANDIDATES);
-        }
-    }
-
     let rem = window.rem_size();
     let gap = rems(0.375).to_pixels(rem);
-    let popover_padding = rems(0.5).to_pixels(rem);
-    let row_padding = rems(1.0).to_pixels(rem);
     let label_font_size = rems(0.875).to_pixels(rem);
     let detail_font_size = rems(11. / 16.).to_pixels(rem);
     let font = Font {
@@ -291,31 +342,65 @@ fn completion_menu_auto_width(items: &[CompletionItem], window: &Window, cx: &Ap
         ..Default::default()
     };
     let color = cx.theme().foreground;
-    let fixed = popover_padding + row_padding + px(RESIZE_HANDLE_WIDTH);
+    let fixed = completion_menu_chrome_width(rem) + COMPLETION_MENU_WIDTH_SLACK;
 
     let mut widest = px(0.);
-    for (_, item) in candidates {
-        let mut width = fixed;
+    for item in items {
         let has_icon = completion_kind_icon(item.kind).is_some();
+        let has_detail = item.detail.is_some();
+        let label_width = cached_text_width(
+            label_widths,
+            &item.label,
+            label_font_size,
+            &font,
+            color,
+            window,
+        );
+        let detail_width = item.detail.as_deref().map_or(px(0.), |detail| {
+            cached_text_width(
+                detail_widths,
+                detail,
+                detail_font_size,
+                &font,
+                color,
+                window,
+            )
+        });
+        let children = usize::from(has_icon) + 1 + usize::from(has_detail);
+        let gaps = children.saturating_sub(1);
+        let mut width = fixed + label_width + detail_width + gap * gaps as f32;
         if has_icon {
-            width += px(13.) + gap;
-        }
-        width += shape_text_width(&item.label, label_font_size, &font, color, window);
-        if let Some(detail) = item.detail.as_deref() {
-            // The flex spacer between label and detail contributes the gap on both of its sides.
-            width += gap + shape_text_width(detail, detail_font_size, &font, color, window) + gap;
+            width += px(13.);
         }
         widest = widest.max(width);
     }
 
-    // Layout rounds widths to device pixels; round up and leave a device pixel so the widest row
-    // does not ellipsize at its own natural width.
+    // Layout rounds widths to device pixels; round up so the widest row leaves its natural width.
     let scale = window.scale_factor();
     let mut device_width = (f32::from(widest) * scale).ceil() + 1.;
     if px(device_width / scale) < widest {
         device_width += 1.;
     }
     px(device_width / scale)
+}
+
+fn cached_text_width(
+    cache: &mut HashMap<String, Pixels>,
+    text: &str,
+    font_size: Pixels,
+    font: &Font,
+    color: gpui::Hsla,
+    window: &Window,
+) -> Pixels {
+    if let Some(&width) = cache.get(text) {
+        return width;
+    }
+    if cache.len() >= COMPLETION_MENU_WIDTH_CACHE_LIMIT {
+        cache.clear();
+    }
+    let width = shape_text_width(text, font_size, font, color, window);
+    cache.insert(text.to_string(), width);
+    width
 }
 
 fn shape_text_width(
@@ -376,6 +461,7 @@ impl ListDelegate for ContextMenuDelegate {
             item.clone(),
             self.query.clone(),
             self.highlight.clone(),
+            self.row_content_width.get(),
         ))
     }
 
@@ -413,6 +499,14 @@ pub struct CompletionMenu {
     /// Natural content width measured when `show` received the current items.
     auto_width: Pixels,
     resize_start: Option<CompletionMenuResizeStart>,
+    /// Text width cache for `auto_width`, keyed by text and reset when the rem size or font family
+    /// changes.
+    label_widths: HashMap<String, Pixels>,
+    detail_widths: HashMap<String, Pixels>,
+    width_cache_rem: Pixels,
+    width_cache_font: SharedString,
+    /// Shared with the row renderer so it can tell when a field label does not fit.
+    row_content_width: Rc<Cell<Pixels>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -427,12 +521,14 @@ impl CompletionMenu {
     ) -> Entity<Self> {
         cx.new(|cx| {
             let view = cx.entity();
+            let row_content_width = Rc::new(Cell::new(px(0.)));
             let menu = ContextMenuDelegate {
                 query: SharedString::default(),
                 menu: view,
                 items: vec![],
                 selected_ix: 0,
                 highlight: Rc::new(gpui_base::input::highlight_prefix),
+                row_content_width: row_content_width.clone(),
             };
 
             let list = cx.new(|cx| ListState::new(menu, window, cx));
@@ -459,6 +555,11 @@ impl CompletionMenu {
                 query: SharedString::default(),
                 auto_width: px(0.),
                 resize_start: None,
+                label_widths: HashMap::new(),
+                detail_widths: HashMap::new(),
+                width_cache_rem: px(0.),
+                width_cache_font: SharedString::default(),
+                row_content_width,
                 _subscriptions,
             }
         })
@@ -563,7 +664,21 @@ impl CompletionMenu {
         cx: &mut Context<Self>,
     ) {
         let items = items.into();
-        let auto_width = completion_menu_auto_width(&items, window, cx);
+        let rem = window.rem_size();
+        let font_family = cx.theme().font_family.clone();
+        if self.width_cache_rem != rem || self.width_cache_font != font_family {
+            self.label_widths.clear();
+            self.detail_widths.clear();
+            self.width_cache_rem = rem;
+            self.width_cache_font = font_family;
+        }
+        let auto_width = completion_menu_auto_width(
+            &items,
+            window,
+            cx,
+            &mut self.label_widths,
+            &mut self.detail_widths,
+        );
         self.offset = offset;
         self.open = true;
         self.auto_width = auto_width;
@@ -629,16 +744,20 @@ impl Render for CompletionMenu {
         let configured_max = editor.read(cx).lsp().completion_menu.max_width;
         let auto_width = self.auto_width;
         let resizing = self.resize_start.is_some();
+        let row_content_width = self.row_content_width.clone();
         let list = self.list.clone();
         let menu = cx.weak_entity();
 
         deferred(CaretAnchoredPopup::new(
             self.editor.clone(),
-            move |anchor, window, cx| {
-                // `anchor` is in window coordinates, from the current frame.
-                let right = beyond_window_area(window)
-                    .map_or(window.bounds().size.width, |area| area.right());
-                let available_width = (right - anchor.x).max(COMPLETION_MENU_MIN_WIDTH);
+            move |_anchor, window, cx| {
+                // Keep the content-fitted width within the visible area (DBX uses the viewport
+                // less 24px); `CaretAnchoredPopup` shifts the popup left when it would overflow.
+                let room_width = beyond_window_area(window)
+                    .map(|area| area.size.width)
+                    .unwrap_or(window.bounds().size.width);
+                let available_width =
+                    (room_width - px(24.)).max(COMPLETION_MENU_MIN_WIDTH);
                 let manual_width = cx
                     .try_global::<CompletionMenuWidth>()
                     .and_then(|preference| preference.0);
@@ -651,6 +770,10 @@ impl Render for CompletionMenu {
                         .max(COMPLETION_MENU_MIN_WIDTH)
                         .min(available_width),
                 };
+                row_content_width.set(
+                    (width - completion_menu_chrome_width(window.rem_size())).max(px(0.)),
+                );
+                let popup_font = cx.theme().font_family.clone();
 
                 let accent = cx.theme().accent;
                 let line_color = if resizing {
@@ -753,6 +876,7 @@ impl Render for CompletionMenu {
                     .child(
                         editor_popover("completion-menu", cx)
                             .popover_style(cx)
+                            .font_family(popup_font)
                             .text_sm()
                             // Each virtual row includes the menu's inter-item gap.
                             .pb_0p5()
@@ -815,6 +939,23 @@ mod tests {
         assert_eq!(field, Some("icons/completion_field.svg"));
         assert_eq!(keyword, Some("icons/code.svg"));
         assert_ne!(field, keyword);
+    }
+
+    #[test]
+    fn row_tooltip_shows_the_label_when_truncated_and_comment_when_present() {
+        assert_eq!(completion_row_tooltip("field", None, false), None);
+        assert_eq!(
+            completion_row_tooltip("field", None, true).as_deref(),
+            Some("field")
+        );
+        assert_eq!(
+            completion_row_tooltip("field", Some("comment"), false).as_deref(),
+            Some("comment")
+        );
+        assert_eq!(
+            completion_row_tooltip("field", Some("comment"), true).as_deref(),
+            Some("field\ncomment")
+        );
     }
 
     #[gpui::test]

@@ -530,10 +530,10 @@ impl SqlEditor {
                 if let Some(provider) = provider {
                     lsp.completion_provider = Some(provider);
                 }
-                // The app puts a field's type, table and comment in the completion detail, which
-                // the kit's 320px default would clip; the detail itself is compact and truncated
-                // with a hover tooltip.
-                lsp.completion_menu.max_width = px(560.);
+                // The app puts a field's type, table and comment in the completion detail. The
+                // popup fits its content dynamically; 760px is DBX's upper bound for very long
+                // rows, after which labels/details ellipsize with hover tooltips.
+                lsp.completion_menu.max_width = px(760.);
                 state
             });
             self.subscriptions.push(cx.subscribe(
@@ -1444,6 +1444,129 @@ mod tests {
             "restored auto width should fit the content again: {} vs {}",
             reset_row.size.width,
             row.size.width
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_long_field_name_is_ellipsized_and_shows_its_full_name_on_hover(cx: &mut TestAppContext) {
+        use crate::app::sql_completion::{
+            CompletionCatalog, CompletionSource, SqlCompletionProvider,
+        };
+        use gpui::{Background, point};
+        use gpui_kit::component::ActiveTheme as _;
+        use gpui_kit::test::TestQueryExt as _;
+        use std::time::Duration;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let long_name = "this_is_a_very_long_column_name_that_is_definitely_wider_than_the_completion_popup_maximum_width_and_must_be_ellipsized_inside_the_popup_with_the_full_name_shown_on_hover";
+        let mut catalog = CompletionCatalog::default();
+        catalog
+            .tables
+            .insert((0, "appdb".to_string()), vec!["orders".to_string()]);
+        catalog.columns.insert(
+            (0, "appdb".to_string(), "orders".to_string()),
+            vec![(long_name.to_string(), "varchar".to_string(), String::new())],
+        );
+        let source = CompletionSource::new(Arc::new(RwLock::new(catalog))).with_scope(
+            Some(0),
+            Some("appdb".to_string()),
+            None,
+            false,
+            DriverDialect::Mysql,
+            false,
+        );
+        let provider: Rc<dyn gpui_kit::component::input::CompletionProvider> =
+            Rc::new(SqlCompletionProvider::new(source));
+        let harness = cx.update(|cx| {
+            cx.new(|cx| QueryPageHarness {
+                editor: cx.new(|cx| {
+                    SqlEditor::new(cx)
+                        .options(SqlEditorOptions {
+                            language: "sql".into(),
+                            line_number: false,
+                            ..Default::default()
+                        })
+                        .provider(provider)
+                }),
+                result_panel: false,
+            })
+        });
+        let (handle, harness) =
+            crate::app::open_test_window(cx, size(px(1000.0), px(600.0)), harness);
+        let mut cx = VisualTestContext::from_window(handle, cx);
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let editor = harness.read(cx).editor.clone();
+            editor.update(cx, |editor, cx| {
+                editor.set_text("SELECT * FROM orders WHERE", cx);
+                assert!(editor.focus(window, cx));
+            });
+            let _ = window.draw(cx);
+            let inner = editor.read(cx).state.clone().expect("editor state");
+            inner.update(cx, |state, cx| {
+                let end = state.value().len();
+                state.set_selected_range(end..end, cx);
+            });
+        });
+        cx.simulate_keystrokes("space");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let editor = harness.read(cx).editor.clone();
+            let editor = editor.read(cx);
+            let state = editor.state.as_ref().expect("editor state").read(cx);
+            let menu = state.completion_menu_state();
+            assert!(menu.open, "completion should open");
+            let item = menu
+                .items
+                .iter()
+                .find(|item| item.label == long_name)
+                .expect("the long field is offered");
+            assert_eq!(item.documentation, None, "there is no comment to show");
+        });
+
+        let row = cx.update(|window, _| window.find_by_label(long_name).bounds());
+        assert!(
+            row.size.width > px(600.) && row.size.width <= px(760.),
+            "a too-long field caps the popup at 760px before ellipsizing: {}",
+            row.size.width
+        );
+        let popover: Background = cx.update(|_, cx| cx.theme().tokens.popover.into());
+        let count_popover_quads = |cx: &mut VisualTestContext| {
+            cx.update(|window, _| {
+                window
+                    .painted_quads()
+                    .iter()
+                    .filter(|quad| quad.background == popover)
+                    .count()
+            })
+        };
+        let baseline = count_popover_quads(&mut cx);
+        cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let _ = window.draw(cx);
+        });
+        assert!(
+            count_popover_quads(&mut cx) > baseline,
+            "hovering an ellipsized field name must paint its full-name tooltip"
+        );
+        cx.simulate_mouse_move(point(px(900.), px(520.)), None, Modifiers::default());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let _ = window.draw(cx);
+        });
+        assert_eq!(
+            count_popover_quads(&mut cx),
+            baseline,
+            "moving off the field hides its tooltip"
         );
     }
 
