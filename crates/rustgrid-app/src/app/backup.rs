@@ -130,8 +130,10 @@ impl AppView {
     pub(super) fn backup_scope(&self, cx: &App) -> Option<(usize, usize, Option<String>)> {
         let selected = self.tree_pane.read(cx).selected.clone()?;
         // A database, schema or category row scopes its database; backups are per database, and
-        // a schema row additionally narrows the object list to that schema.
-        let (connection_index, database_index, schema) = parse_tree_scope(&selected)?;
+        // a schema row additionally narrows the object list to that schema. Object leaves inherit
+        // the pane's schema when it is on the same database.
+        let (connection_index, database_index, _) = parse_tree_scope(&selected)?;
+        let schema = self.tree_selection_schema(connection_index, database_index, cx);
         let node = self.connections.get(connection_index)?;
         if !matches!(node.status, ConnectionStatus::Connected(_)) {
             return None;

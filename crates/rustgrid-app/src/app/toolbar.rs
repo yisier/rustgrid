@@ -536,7 +536,7 @@ impl AppView {
     /// The schema the tree's current selection belongs to, if it names one. Table/query/backup
     /// leaves inherit the pane's schema when that pane is already on the same database, so
     /// switching main tabs does not widen a schema-qualified engine back to every schema.
-    fn tree_selection_schema(
+    pub(super) fn tree_selection_schema(
         &self,
         connection_index: usize,
         database_index: usize,
@@ -574,14 +574,16 @@ impl AppView {
     /// Move the connection tree's cursor onto `category`'s node under the currently selected
     /// database, so switching main tabs also moves the tree highlight.
     ///
-    /// A database, schema or category selection belongs to the user: a main-tab switch must not
-    /// steal it (doing so also cleared the Queries/Backups scope, leaving those tabs empty until
-    /// the database was clicked again). Only a connection or leaf selection is moved.
+    /// Any database-level selection belongs to the user: a main-tab switch must not steal it
+    /// (doing so also cleared the Queries/Backups scope, left those tabs empty until the database
+    /// was clicked again, and made a selected table lose its highlight). Only a connection row
+    /// (or no selection at all) is moved onto the category node.
     fn select_tree_category(&mut self, category: Category, cx: &mut Context<'_, Self>) {
         let selected = self.tree_pane.read(cx).selected.clone();
-        if selected.as_deref().is_some_and(|id| {
-            id.starts_with("db-") || id.starts_with("schema-") || id.starts_with("cat-")
-        }) {
+        if selected
+            .as_deref()
+            .is_some_and(|id| !id.starts_with("conn-"))
+        {
             return;
         }
         let Some((connection_index, database_index)) = self.tree_selection_scope(cx) else {
@@ -724,9 +726,11 @@ impl AppView {
 /// Parse a connection-tree selection id (`db-` / `tbl-` / `cat-` / `qry-`) into its
 /// `(connection_index, database_index)` pair.
 fn parse_scope_id(id: &str) -> Option<(usize, usize)> {
-    let rest = ["db-", "tbl-", "cat-", "qry-", "bak-"]
-        .into_iter()
-        .find_map(|prefix| id.strip_prefix(prefix))?;
+    let rest = [
+        "db-", "schema-", "tbl-", "rtn-", "seq-", "cat-", "qry-", "bak-", "keys-",
+    ]
+    .into_iter()
+    .find_map(|prefix| id.strip_prefix(prefix))?;
     let mut parts = rest.splitn(3, '-');
     let connection_index = parts.next()?.parse().ok()?;
     let database_index = parts.next()?.parse().ok()?;
@@ -901,6 +905,59 @@ mod tests {
             assert!(!app.main_tab_usable(MainTab::Functions, cx));
             assert!(!app.main_tab_usable(MainTab::Sequences, cx));
             assert!(!app.main_tab_usable(MainTab::Backups, cx));
+        });
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    /// Switching a main tab from the toolbar must not steal a selected table leaf: the tree keeps
+    /// the table highlighted (and F2's table target), while the content pane shows the new
+    /// category scoped to the same database. A bare connection selection still follows the tab.
+    #[gpui_kit::test]
+    fn main_tab_switch_keeps_selected_table_leaf(cx: &mut gpui::TestAppContext) {
+        let path = std::env::temp_dir().join(format!(
+            "rustgrid-main-tab-leaf-{}-{}",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let config = Arc::new(ConfigStore::with_root(&path));
+        let mut registry = DriverRegistry::new();
+        registry.register(Arc::new(rustgrid_mysql::MysqlDriver::new()));
+        let app = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.new(|cx| AppView::new(Arc::new(registry), config, Arc::new(Runtime::new()), cx))
+        });
+        app.update(cx, |app, cx| {
+            app.connections = vec![node("mysql", "mysql")];
+            app.tree_pane.update(cx, |tree, _| {
+                tree.selected = Some("tbl-0-0-orders_10m".to_string());
+                tree.selected_table = Some((0, 0, "orders_10m".to_string(), false));
+            });
+
+            app.select_main_tab(MainTab::Queries, cx);
+            assert!(matches!(app.main_tab, MainTab::Queries));
+            let tree = app.tree_pane.read(cx);
+            assert_eq!(tree.selected.as_deref(), Some("tbl-0-0-orders_10m"));
+            assert_eq!(
+                tree.selected_table,
+                Some((0, 0, "orders_10m".to_string(), false))
+            );
+            assert!(
+                app.object_pane
+                    .as_ref()
+                    .is_some_and(|pane| { matches!(pane.read(cx).category, Category::Queries) })
+            );
+
+            // A connection row has no database scope of its own, so the cursor still moves onto
+            // the category node under the pane's database.
+            app.tree_pane.update(cx, |tree, _| {
+                tree.selected = Some("conn-0".to_string());
+                tree.selected_table = None;
+            });
+            app.select_main_tab(MainTab::Views, cx);
+            assert_eq!(
+                app.tree_pane.read(cx).selected.as_deref(),
+                Some("cat-0-0--v")
+            );
         });
         let _ = std::fs::remove_dir_all(path);
     }
