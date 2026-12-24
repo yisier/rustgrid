@@ -1,10 +1,11 @@
 use std::{ops::Range, rc::Rc};
 
 use gpui::{
-    Action, AnyElement, App, AppContext, Context, DismissEvent, Empty, Entity, EventEmitter,
-    HighlightStyle, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render,
-    RenderOnce, SharedString, Styled, StyledText, Subscription,
-    WeakEntity, Window, deferred, div, prelude::FluentBuilder, px, rems,
+    Action, AnyElement, App, AppContext, Context, CursorStyle, DismissEvent, DragMoveEvent, Empty,
+    Entity, EventEmitter, Font, Global, HighlightStyle, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement, Pixels, Render, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, Styled, StyledText, Subscription, TextRun, WeakEntity, Window,
+    deferred, div, prelude::FluentBuilder, px, rems,
 };
 use gpui_base::TestSupportExt as _;
 use gpui_base::input::CompletionHighlighter;
@@ -13,6 +14,31 @@ use unicode_width::UnicodeWidthStr;
 
 const MAX_MENU_HEIGHT: Pixels = px(240.);
 const POPOVER_GAP: Pixels = px(4.);
+const COMPLETION_MENU_MIN_WIDTH: Pixels = px(120.);
+const RESIZE_HANDLE_WIDTH: f32 = 6.;
+
+/// Width chosen by dragging the completion popup's edge. `None` means the popup sizes itself to
+/// its widest row. Stored on the app so every completion menu and editor reuses the same width.
+#[derive(Clone, Copy, Default)]
+struct CompletionMenuWidth(Option<Pixels>);
+
+impl Global for CompletionMenuWidth {}
+
+#[derive(Clone, Copy)]
+struct CompletionMenuResizeStart {
+    pointer_x: Pixels,
+    width: Pixels,
+}
+
+struct CompletionMenuResizeDrag;
+
+struct CompletionMenuResizeGhost;
+
+impl Render for CompletionMenuResizeGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
 
 /// Drop ranges a custom highlighter cannot safely paint, then order the rest.
 ///
@@ -156,34 +182,35 @@ impl RenderOnce for CompletionMenuItem {
             };
             SharedString::from(text)
         });
-        let content = h_flex()
-            .w_full()
-            .gap_1p5()
-            .items_center()
-            .when_some(completion_kind_icon(item.kind), |this, path| {
-                this.child(
-                    Icon::default()
-                        .path(path)
-                        .with_size(px(13.))
-                        .text_color(cx.theme().muted_foreground),
-                )
-            })
-            .child(
-                div()
+        let mut content = h_flex().w_full().gap_1p5().items_center();
+        if let Some(path) = completion_kind_icon(item.kind) {
+            content = content.child(
+                Icon::default()
+                    .path(path)
+                    .with_size(px(13.))
+                    .text_color(cx.theme().muted_foreground),
+            );
+        }
+        content = content.child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(StyledText::new(item.label.clone()).with_highlights(highlights)),
+        );
+        if let Some(detail) = detail {
+            content = content.child(div().flex_1()).child(
+                Label::new(detail)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_size(rems(11. / 16.))
+                    .text_color(cx.theme().muted_foreground)
+                    .when(deprecated, |this| this.line_through())
                     .whitespace_nowrap()
-                    .child(StyledText::new(item.label.clone()).with_highlights(highlights)),
-            )
-            .child(div().flex_1())
-            .when_some(detail, |this, detail| {
-                this.child(
-                    Label::new(detail)
-                        .text_size(rems(11. / 16.))
-                        .text_color(cx.theme().muted_foreground)
-                        .when(deprecated, |this| this.line_through())
-                        .whitespace_nowrap()
-                        .text_ellipsis(),
-                )
-            });
+                    .text_ellipsis(),
+            );
+        }
         let content = div()
             .id(("completion-tooltip", self.ix))
             .w_full()
@@ -227,6 +254,105 @@ fn completion_kind_icon(kind: Option<CompletionItemKind>) -> Option<&'static str
         CompletionItemKind::VARIABLE => Some("icons/at-sign.svg"),
         _ => None,
     }
+}
+
+/// Natural width of the widest completion row, using the real shaped widths of the label and
+/// detail at their rendered font sizes, so the popup fits its content instead of taking the
+/// configured maximum for every list.
+fn completion_menu_auto_width(items: &[CompletionItem], window: &Window, cx: &App) -> Pixels {
+    const CANDIDATES: usize = 12;
+    if items.is_empty() {
+        return COMPLETION_MENU_MIN_WIDTH;
+    }
+
+    let mut candidates: Vec<(usize, &CompletionItem)> = Vec::with_capacity(CANDIDATES + 1);
+    for item in items {
+        let has_icon = completion_kind_icon(item.kind).is_some();
+        let label_cols = UnicodeWidthStr::width(item.label.as_str());
+        let detail_cols = item.detail.as_deref().map_or(0, UnicodeWidthStr::width);
+        // Approximate the rendered pixel width to shortlist candidates; the widest rows shape
+        // their real text below.
+        let score = label_cols * 14 + detail_cols * 11 + usize::from(has_icon) * 13;
+        let position = candidates.partition_point(|(candidate, _)| *candidate >= score);
+        if position < CANDIDATES {
+            candidates.insert(position, (score, item));
+            candidates.truncate(CANDIDATES);
+        }
+    }
+
+    let rem = window.rem_size();
+    let gap = rems(0.375).to_pixels(rem);
+    let popover_padding = rems(0.5).to_pixels(rem);
+    let row_padding = rems(1.0).to_pixels(rem);
+    let label_font_size = rems(0.875).to_pixels(rem);
+    let detail_font_size = rems(11. / 16.).to_pixels(rem);
+    let font = Font {
+        family: cx.theme().font_family.clone(),
+        ..Default::default()
+    };
+    let color = cx.theme().foreground;
+    let fixed = popover_padding + row_padding + px(RESIZE_HANDLE_WIDTH);
+
+    let mut widest = px(0.);
+    for (_, item) in candidates {
+        let mut width = fixed;
+        let has_icon = completion_kind_icon(item.kind).is_some();
+        if has_icon {
+            width += px(13.) + gap;
+        }
+        width += shape_text_width(&item.label, label_font_size, &font, color, window);
+        if let Some(detail) = item.detail.as_deref() {
+            // The flex spacer between label and detail contributes the gap on both of its sides.
+            width += gap + shape_text_width(detail, detail_font_size, &font, color, window) + gap;
+        }
+        widest = widest.max(width);
+    }
+
+    // Layout rounds widths to device pixels; round up and leave a device pixel so the widest row
+    // does not ellipsize at its own natural width.
+    let scale = window.scale_factor();
+    let mut device_width = (f32::from(widest) * scale).ceil() + 1.;
+    if px(device_width / scale) < widest {
+        device_width += 1.;
+    }
+    px(device_width / scale)
+}
+
+fn shape_text_width(
+    text: &str,
+    font_size: Pixels,
+    font: &Font,
+    color: gpui::Hsla,
+    window: &Window,
+) -> Pixels {
+    if text.is_empty() {
+        return px(0.);
+    }
+    let text = SharedString::from(text.replace('\n', " "));
+    let run = TextRun {
+        len: text.len(),
+        font: font.clone(),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(text, font_size, &[run], None)
+        .width()
+}
+
+fn completion_menu_resize_width(
+    start: CompletionMenuResizeStart,
+    pointer_x: Pixels,
+    max_width: Pixels,
+) -> Pixels {
+    let requested = f32::from(start.width) + f32::from(pointer_x - start.pointer_x);
+    px(requested.clamp(
+        f32::from(COMPLETION_MENU_MIN_WIDTH),
+        f32::from(max_width),
+    ))
 }
 
 impl EventEmitter<DismissEvent> for ContextMenuDelegate {}
@@ -284,6 +410,9 @@ pub struct CompletionMenu {
     /// The offset of the first character that triggered the completion.
     pub(crate) trigger_start_offset: Option<usize>,
     query: SharedString,
+    /// Natural content width measured when `show` received the current items.
+    auto_width: Pixels,
+    resize_start: Option<CompletionMenuResizeStart>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -328,6 +457,8 @@ impl CompletionMenu {
                 open: false,
                 trigger_start_offset: None,
                 query: SharedString::default(),
+                auto_width: px(0.),
+                resize_start: None,
                 _subscriptions,
             }
         })
@@ -402,6 +533,7 @@ impl CompletionMenu {
     pub(crate) fn hide(&mut self, cx: &mut Context<Self>) {
         self.open = false;
         self.trigger_start_offset = None;
+        self.resize_start = None;
         cx.notify();
     }
 
@@ -431,8 +563,11 @@ impl CompletionMenu {
         cx: &mut Context<Self>,
     ) {
         let items = items.into();
+        let auto_width = completion_menu_auto_width(&items, window, cx);
         self.offset = offset;
         self.open = true;
+        self.auto_width = auto_width;
+        self.resize_start = None;
         self.list.update(cx, |this, cx| {
             let longest_ix = items
                 .iter()
@@ -492,6 +627,8 @@ impl Render for CompletionMenu {
         // The anchor is resolved in the popup's deferred prepaint from the
         // input's current-frame geometry; the content below is built there.
         let configured_max = editor.read(cx).lsp().completion_menu.max_width;
+        let auto_width = self.auto_width;
+        let resizing = self.resize_start.is_some();
         let list = self.list.clone();
         let menu = cx.weak_entity();
 
@@ -501,16 +638,118 @@ impl Render for CompletionMenu {
                 // `anchor` is in window coordinates, from the current frame.
                 let right = beyond_window_area(window)
                     .map_or(window.bounds().size.width, |area| area.right());
-                let max_width = configured_max.min(right - anchor.x);
-                let vertical_layout =
-                    anchor.x + configured_max + POPOVER_GAP + configured_max + POPOVER_GAP > right;
+                let available_width = (right - anchor.x).max(COMPLETION_MENU_MIN_WIDTH);
+                let manual_width = cx
+                    .try_global::<CompletionMenuWidth>()
+                    .and_then(|preference| preference.0);
+                let width = match manual_width {
+                    Some(width) => width
+                        .max(COMPLETION_MENU_MIN_WIDTH)
+                        .min(available_width),
+                    None => auto_width
+                        .min(configured_max)
+                        .max(COMPLETION_MENU_MIN_WIDTH)
+                        .min(available_width),
+                };
+
+                let accent = cx.theme().accent;
+                let line_color = if resizing {
+                    cx.theme().primary
+                } else {
+                    cx.theme().border
+                };
+                let menu_for_down = menu.clone();
+                let menu_for_drag = menu.clone();
+                let menu_for_up = menu.clone();
+                let menu_for_up_out = menu.clone();
+                let resize_handle = div()
+                    .id("completion-menu-resize")
+                    .debug_selector(|| "completion-menu-resize".into())
+                    .role(Role::Splitter)
+                    .test_support()
+                    .flex_none()
+                    .w(px(RESIZE_HANDLE_WIDTH))
+                    .self_stretch()
+                    .flex()
+                    .justify_center()
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .hover(move |this| this.bg(accent))
+                    .when(resizing, move |this| this.bg(accent))
+                    .on_mouse_down(MouseButton::Left, move |event, _window, cx| {
+                        let Some(menu) = menu_for_down.upgrade() else {
+                            return;
+                        };
+                        let reset = event.click_count >= 2;
+                        let start = CompletionMenuResizeStart {
+                            pointer_x: event.position.x,
+                            width,
+                        };
+                        menu.update(cx, |menu, cx| {
+                            if reset {
+                                cx.set_global(CompletionMenuWidth(None));
+                                menu.resize_start = None;
+                            } else {
+                                menu.resize_start = Some(start);
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .on_drag(CompletionMenuResizeDrag, |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.new(|_| CompletionMenuResizeGhost)
+                    })
+                    .on_drag_move(
+                        move |event: &DragMoveEvent<CompletionMenuResizeDrag>, _window, cx| {
+                            let Some(menu) = menu_for_drag.upgrade() else {
+                                return;
+                            };
+                            let pointer_x = event.event.position.x;
+                            menu.update(cx, |menu, cx| {
+                                let Some(start) = menu.resize_start else {
+                                    return;
+                                };
+                                let width = completion_menu_resize_width(
+                                    start,
+                                    pointer_x,
+                                    available_width,
+                                );
+                                let current = cx
+                                    .try_global::<CompletionMenuWidth>()
+                                    .and_then(|preference| preference.0);
+                                if current != Some(width) {
+                                    cx.set_global(CompletionMenuWidth(Some(width)));
+                                    cx.notify();
+                                }
+                            });
+                        },
+                    )
+                    .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                        let Some(menu) = menu_for_up.upgrade() else {
+                            return;
+                        };
+                        menu.update(cx, |menu, cx| {
+                            if menu.resize_start.take().is_some() {
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                        let Some(menu) = menu_for_up_out.upgrade() else {
+                            return;
+                        };
+                        menu.update(cx, |menu, cx| {
+                            if menu.resize_start.take().is_some() {
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .child(div().w(px(1.)).h_full().bg(line_color));
 
                 div()
                     .flex()
                     .flex_row()
                     .gap(POPOVER_GAP)
                     .items_start()
-                    .when(vertical_layout, |this| this.flex_col())
                     .child(
                         editor_popover("completion-menu", cx)
                             .popover_style(cx)
@@ -518,9 +757,21 @@ impl Render for CompletionMenu {
                             // Each virtual row includes the menu's inter-item gap.
                             .pb_0p5()
                             .test_support()
-                            .max_w(max_width)
-                            .min_w(px(120.))
-                            .child(List::new(&list).max_h(MAX_MENU_HEIGHT)),
+                            .relative()
+                            .w(width)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .w_full()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .child(List::new(&list).max_h(MAX_MENU_HEIGHT)),
+                                    )
+                                    .child(resize_handle),
+                            ),
                     )
                     .on_mouse_down_out({
                         let menu = menu.clone();

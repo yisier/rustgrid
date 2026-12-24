@@ -21,8 +21,11 @@ panel instead of per-row hover help.
      removed. It uses a managed tooltip (rendered by the root's tooltip overlay at a higher popup
      priority) instead of GPUI's native `.tooltip`, which paints in the main window underneath the
      completion menu's beyond-window popup surface and would never be visible over it.
-   - The item measured to size the popup is chosen by display width (`unicode-width`) rather than
-     UTF-8 byte length, so a CJK comment cannot make the popup narrower than an ASCII row.
+   - The popup width is fitted to its current rows from the shaped widths of their label and
+     detail text (capped by `max_width` and the available room), instead of every list expanding to
+     the maximum width. Narrower manual widths ellipsize the label and detail.
+   - A thin right-edge handle (`Role::Splitter`) drags the popup width; the chosen width is kept
+     app-wide for the session, and double-clicking the handle restores the content-fitted width.
 
 ## Removing it
 

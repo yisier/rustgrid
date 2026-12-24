@@ -1238,7 +1238,7 @@ mod tests {
         use crate::app::sql_completion::{
             CompletionCatalog, CompletionSource, SqlCompletionProvider,
         };
-        use gpui::{Background, point};
+        use gpui::{Background, MouseDownEvent, MouseUpEvent, point};
         use gpui_kit::component::ActiveTheme as _;
         use gpui_kit::test::TestQueryExt as _;
         use std::time::Duration;
@@ -1325,6 +1325,11 @@ mod tests {
 
         let row = cx.update(|window, _| window.find_by_label("order_no").bounds());
         assert!(row.size.width > px(0.) && row.size.height > px(0.));
+        assert!(
+            row.size.width < px(500.),
+            "the default width should fit the content instead of taking the 560px cap: {}",
+            row.size.width
+        );
         let popover: Background = cx.update(|_, cx| cx.theme().tokens.popover.into());
         let count_popover_quads = |cx: &mut VisualTestContext| {
             cx.update(|window, _| {
@@ -1362,6 +1367,83 @@ mod tests {
             count_popover_quads(&mut cx),
             baseline,
             "moving off the completion row hides its tooltip"
+        );
+
+        let draw = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        let handle = cx
+            .debug_bounds("completion-menu-resize")
+            .expect("completion resize handle");
+        let handle_center = handle.center();
+        cx.simulate_mouse_move(handle_center, None, Modifiers::default());
+        cx.simulate_mouse_down(handle_center, MouseButton::Left, Modifiers::default());
+        let drag_to = |dx| point(handle_center.x + dx, handle_center.y);
+        cx.simulate_mouse_move(
+            drag_to(px(20.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            drag_to(px(80.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_up(drag_to(px(80.)), MouseButton::Left, Modifiers::default());
+        draw(&mut cx);
+        let widened_row = cx.update(|window, _| window.find_by_label("order_no").bounds());
+        let delta = f32::from(widened_row.size.width) - f32::from(row.size.width);
+        assert!(
+            (delta - 80.0).abs() <= 2.0,
+            "dragging the right edge 80px should widen the popup by 80px, changed {delta}"
+        );
+
+        // The manual width is shared by later completions in the app until reset.
+        cx.simulate_keystrokes("escape o");
+        cx.run_until_parked();
+        draw(&mut cx);
+        let reopened = cx.update(|window, _| window.find_by_label("order_no").bounds());
+        assert!(
+            (f32::from(reopened.size.width) - f32::from(widened_row.size.width)).abs() <= 1.0,
+            "reopening completion should keep the dragged width: {} vs {}",
+            reopened.size.width,
+            widened_row.size.width
+        );
+
+        // Double-clicking the edge returns to the content-fitted width.
+        let handle = cx
+            .debug_bounds("completion-menu-resize")
+            .expect("completion resize handle");
+        let reset_at = handle.center();
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: reset_at,
+            modifiers: Modifiers::default(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position: reset_at,
+            modifiers: Modifiers::default(),
+            click_count: 2,
+        });
+        draw(&mut cx);
+        let reset_row = cx.update(|window, _| window.find_by_label("order_no").bounds());
+        let reset_delta = f32::from(widened_row.size.width) - f32::from(reset_row.size.width);
+        assert!(
+            reset_delta >= 60.0,
+            "double-clicking the resize handle should restore the auto width: {} vs widened {}",
+            reset_row.size.width,
+            widened_row.size.width
+        );
+        assert!(
+            (f32::from(reset_row.size.width) - f32::from(row.size.width)).abs() <= 16.0,
+            "restored auto width should fit the content again: {} vs {}",
+            reset_row.size.width,
+            row.size.width
         );
     }
 
