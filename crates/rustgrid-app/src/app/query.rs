@@ -2276,7 +2276,12 @@ impl AppView {
         table: &str,
     ) {
         let key = (connection_index, database.to_string(), table.to_string());
-        if self.query_column_cache.borrow().contains_key(&key) {
+        // A completed load is reused for the session; a failed attempt is retried on the next
+        // completion/edit instead of leaving the table without columns forever.
+        if matches!(
+            self.query_column_cache.borrow().get(&key),
+            Some(ColumnCacheEntry::Loading | ColumnCacheEntry::Loaded(_))
+        ) {
             return;
         }
         let Some(node) = self.connections.get(connection_index) else {

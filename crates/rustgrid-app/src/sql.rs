@@ -1,7 +1,9 @@
 //! SQL language helpers built on mature third-party crates: `sqlparser` for tokenizing /
 //! keyword metadata and `sqlformat` for beautifying, so the app does not hand-roll a SQL lexer.
 
-use sqlparser::dialect::{Dialect, GenericDialect, MySqlDialect, OracleDialect, PostgreSqlDialect};
+use sqlparser::dialect::{
+    Dialect, GenericDialect, MsSqlDialect, MySqlDialect, OracleDialect, PostgreSqlDialect,
+};
 use sqlparser::keywords::Keyword;
 use sqlparser::tokenizer::{Location, Token, TokenWithSpan, Tokenizer, Whitespace};
 
@@ -1308,7 +1310,22 @@ fn expects_table_name(sql: &str, before: usize) -> bool {
 /// Tokenized with the connection's dialect so quoted identifiers (`"schema"."table"`, `db.table`
 /// with backticks, ...) parse the way the engine sees them.
 pub fn referenced_tables(statement: &str, dialect: DriverDialect) -> Vec<SqlTableRef> {
-    let tokens = meaningful_tokens_for(statement, sqlparser_dialect(dialect).as_ref());
+    let tables = referenced_tables_with(statement, sqlparser_dialect(dialect).as_ref());
+    if !tables.is_empty() {
+        return tables;
+    }
+    // Pasted SQL may carry another engine's quote style (e.g. MySQL backticks on a PostgreSQL
+    // connection); the permissive dialect understands both `"..."` and `` `...` ``.
+    let tables = referenced_tables_with(statement, &GenericDialect {});
+    if !tables.is_empty() {
+        return tables;
+    }
+    // SQL Server (and SQLite) bracket-quoted identifiers.
+    referenced_tables_with(statement, &MsSqlDialect {})
+}
+
+fn referenced_tables_with(statement: &str, dialect: &dyn Dialect) -> Vec<SqlTableRef> {
+    let tokens = meaningful_tokens_for(statement, dialect);
     let mut tables: Vec<SqlTableRef> = Vec::new();
     let mut index = 0;
     while index < tokens.len() {
@@ -2025,6 +2042,49 @@ mod tests {
                     alias: Some("o".to_string()),
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn extracts_referenced_tables_with_dialect_quoting() {
+        // PostgreSQL's double-quoted schema/table separates cleanly in the PostgreSQL dialect.
+        let tables = referenced_tables(
+            "SELECT * FROM \"public\".\"sys_role\" r WHERE r.id = 1",
+            DriverDialect::Postgres,
+        );
+        assert_eq!(
+            tables,
+            vec![SqlTableRef {
+                database: Some("public".to_string()),
+                name: "sys_role".to_string(),
+                alias: Some("r".to_string()),
+            }]
+        );
+        // MySQL's backtick-qualified database/table.
+        let tables = referenced_tables(
+            "SELECT * FROM `test2`.`sys_role` WHERE id = 1",
+            DriverDialect::Mysql,
+        );
+        assert_eq!(
+            tables,
+            vec![SqlTableRef {
+                database: Some("test2".to_string()),
+                name: "sys_role".to_string(),
+                alias: None,
+            }]
+        );
+        // SQL Server's bracket-quoted schema/table.
+        let tables = referenced_tables(
+            "SELECT * FROM [dbo].[sys_role] WHERE id = 1",
+            DriverDialect::SqlServer,
+        );
+        assert_eq!(
+            tables,
+            vec![SqlTableRef {
+                database: Some("dbo".to_string()),
+                name: "sys_role".to_string(),
+                alias: None,
+            }]
         );
     }
 

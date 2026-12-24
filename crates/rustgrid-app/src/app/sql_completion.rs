@@ -15,11 +15,11 @@ use gpui_kit::component::input::CompletionProvider;
 use gpui_kit::component::input::RopeExt as _;
 use lsp_types::{
     CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit,
-    Range, TextEdit,
+    Documentation, Range, TextEdit,
 };
 use ropey::Rope;
 use rustgrid_core::DriverDialect;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::sql;
 
@@ -99,17 +99,17 @@ impl CompletionSource {
     /// The `(database, table)` catalog keys of the columns `context` would offer.
     fn column_targets(&self, context: &sql::SqlCompletionContext) -> Vec<(String, String)> {
         let scope = self.scope.read().expect("completion scope lock");
-        match context.qualifier.last() {
+        let catalog = self.catalog.read().expect("completion catalog lock");
+        let referenced: Vec<&sql::SqlTableRef> = match context.qualifier.last() {
             Some(qualifier) => resolve_qualified_table(context, qualifier)
-                .and_then(|table| catalog_target(&scope, table))
                 .into_iter()
                 .collect(),
-            None => context
-                .tables
-                .iter()
-                .filter_map(|table| catalog_target(&scope, table))
-                .collect(),
-        }
+            None => context.tables.iter().collect(),
+        };
+        referenced
+            .into_iter()
+            .flat_map(|table| table_target_candidates(&scope, table, &catalog))
+            .collect()
     }
 
     /// The column targets whose columns the catalog does not hold yet.
@@ -201,6 +201,105 @@ pub(crate) fn catalog_target(
             .or_else(|| scope.database.clone())?;
         Some((database, table.name.clone()))
     }
+}
+
+/// Candidate `(database, table-key)` catalog coordinates for `table`, best first.
+///
+/// The primary target is [`catalog_target`]. A qualifier that names something other than the
+/// catalog's schema/database (for example a MySQL-style database qualifier on a schema engine, or
+/// an attached-database alias) gets fallbacks: the selected schema's table, the bare table name
+/// the driver resolves through its default schema, and any catalog table whose bare name matches.
+/// The first candidate whose columns are loaded wins in [`build_items`]; the loader fetches every
+/// candidate so a miss in the primary key still leaves the popup with the field list.
+pub(crate) fn table_target_candidates(
+    scope: &CompletionScope,
+    table: &sql::SqlTableRef,
+    catalog: &CompletionCatalog,
+) -> Vec<(String, String)> {
+    let mut targets: Vec<(String, String)> = Vec::new();
+    let mut push = |target: (String, String)| {
+        if !targets.iter().any(|(database, key)| {
+            database.eq_ignore_ascii_case(&target.0) && key.eq_ignore_ascii_case(&target.1)
+        }) {
+            targets.push(target);
+        }
+    };
+    if let Some(primary) = catalog_target(scope, table) {
+        push(primary);
+    }
+    let Some(connection) = scope.connection_index else {
+        return targets;
+    };
+    let qualifier = table.database.as_deref().filter(|name| !name.is_empty());
+    let bare = table.name.as_str();
+    if scope.supports_schemas {
+        let Some(database) = scope.database.as_deref() else {
+            return targets;
+        };
+        if let Some(schema) = scope.schema.as_deref() {
+            push((database.to_string(), format!("{schema}.{bare}")));
+        }
+        if qualifier.is_some() {
+            // `Connection::columns` resolves a bare name through the connection's default schema.
+            push((database.to_string(), bare.to_string()));
+        }
+        let mut matches: Vec<String> = Vec::new();
+        for ((conn, db), names) in &catalog.tables {
+            if *conn != connection || !db.eq_ignore_ascii_case(database) {
+                continue;
+            }
+            for name in names {
+                if table_name_matches(name, bare) {
+                    matches.push(name.clone());
+                }
+            }
+        }
+        for ((conn, db, key), columns) in &catalog.columns {
+            if *conn != connection || !db.eq_ignore_ascii_case(database) || columns.is_empty() {
+                continue;
+            }
+            if table_name_matches(key, bare) {
+                matches.push(key.clone());
+            }
+        }
+        if let Some(schema) = scope.schema.as_deref() {
+            matches.sort_by_key(|key| !name_in_schema(key, schema));
+        }
+        for key in matches {
+            push((database.to_string(), key));
+        }
+    } else if let (Some(database), Some(own)) = (qualifier, scope.database.as_deref())
+        && !database.eq_ignore_ascii_case(own)
+    {
+        // A database/attached-alias qualifier the catalog does not know about. If the editor's
+        // own database holds the same table, use its columns as a fallback.
+        let known = catalog
+            .tables
+            .contains_key(&(connection, database.to_string()))
+            || catalog
+                .columns
+                .keys()
+                .any(|(conn, db, _)| *conn == connection && db.eq_ignore_ascii_case(database));
+        let own_has = catalog
+            .tables
+            .get(&(connection, own.to_string()))
+            .is_some_and(|names| names.iter().any(|name| table_name_matches(name, bare)))
+            || catalog
+                .columns
+                .contains_key(&(connection, own.to_string(), bare.to_string()));
+        if !known && own_has {
+            push((own.to_string(), bare.to_string()));
+        }
+    }
+    targets
+}
+
+/// Whether a catalog table key names `bare` directly or as `schema.bare`.
+fn table_name_matches(catalog_name: &str, bare: &str) -> bool {
+    catalog_name.eq_ignore_ascii_case(bare)
+        || catalog_name
+            .rsplit_once('.')
+            .is_some_and(|(_, name)| name.eq_ignore_ascii_case(bare))
 }
 
 /// The gpui-kit completion provider over a [`CompletionSource`].
@@ -411,28 +510,39 @@ fn build_items(
     let mut items: Vec<(u8, CompletionItem)> = Vec::new();
 
     // 1. Columns: from the statement's referenced tables, or the qualifier's table.
-    let column_targets: Vec<(String, String)> = if let Some(qualifier) = qualifier {
+    let referenced: Vec<&sql::SqlTableRef> = if let Some(qualifier) = qualifier {
         resolve_qualified_table(context, qualifier)
-            .and_then(|table| catalog_target(&scope, table))
             .into_iter()
             .collect()
     } else {
-        context
-            .tables
-            .iter()
-            .filter_map(|table| catalog_target(&scope, table))
-            .collect()
+        context.tables.iter().collect()
     };
     if let Some(connection) = connection {
-        for (database, table) in &column_targets {
-            if let Some(columns) =
+        let mut emitted: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for table in referenced {
+            let candidates = table_target_candidates(&scope, table, &catalog);
+            let Some((database, key)) = candidates.into_iter().find(|(database, key)| {
                 catalog
                     .columns
-                    .get(&(connection, database.clone(), table.clone()))
+                    .get(&(connection, database.clone(), key.clone()))
+                    .is_some_and(|columns| !columns.is_empty())
+            }) else {
+                continue;
+            };
+            if !emitted.insert(key.to_lowercase()) {
+                continue;
+            }
+            if let Some(columns) = catalog
+                .columns
+                .get(&(connection, database.clone(), key.clone()))
             {
                 for (name, data_type, comment) in columns {
-                    let detail = column_detail(table, data_type, comment);
-                    items.push((GROUP_COLUMNS, completion_item(name, &detail, kind)));
+                    let (detail, tooltip) = column_detail(&key, data_type, comment);
+                    let mut item = completion_item(name, &detail, kind);
+                    if let Some(tooltip) = tooltip {
+                        item.documentation = Some(Documentation::String(tooltip));
+                    }
+                    items.push((GROUP_COLUMNS, item));
                 }
             }
         }
@@ -503,8 +613,12 @@ fn build_items(
                 .table_comments
                 .get(&(connection, database.clone(), name.clone()))
                 .map(String::as_str);
-            let detail = table_detail(comment, &database, show_database);
-            items.push((tables_group, completion_item(&label, &detail, table_kind)));
+            let (detail, tooltip) = table_detail(comment, &database, show_database);
+            let mut item = completion_item(&label, &detail, table_kind);
+            if let Some(tooltip) = tooltip {
+                item.documentation = Some(Documentation::String(tooltip));
+            }
+            items.push((tables_group, item));
         }
     }
 
@@ -784,132 +898,47 @@ fn match_quality(label: &str, fragment: &str) -> Option<Match> {
         .then_some(Match::Subsequence)
 }
 
-/// The leading glyphs that mark a completion's kind in the popup. gpui-component's completion row
-/// renders only a label and a detail, so the kind goes in front of the display label; the explicit
-/// `text_edit` still inserts the plain identifier. The simple monochrome shapes are RustGrid's own
-/// (a filled dot for fields, a hollow diamond for keywords, a grid for tables/keys, `ƒ` for
-/// functions and an arrow for aliases).
-const FIELD_ICON: &str = "●";
-const KEYWORD_ICON: &str = "◇";
-const TABLE_ICON: &str = "▦";
-const FUNCTION_ICON: &str = "ƒ";
-const ALIAS_ICON: &str = "↗";
-const ALL_ICONS: [&str; 5] = [
-    FIELD_ICON,
-    KEYWORD_ICON,
-    TABLE_ICON,
-    FUNCTION_ICON,
-    ALIAS_ICON,
-];
-
-fn completion_icon(kind: Option<CompletionItemKind>) -> Option<&'static str> {
-    match kind? {
-        CompletionItemKind::FIELD => Some(FIELD_ICON),
-        CompletionItemKind::KEYWORD => Some(KEYWORD_ICON),
-        CompletionItemKind::CLASS => Some(TABLE_ICON),
-        CompletionItemKind::FUNCTION => Some(FUNCTION_ICON),
-        CompletionItemKind::VARIABLE => Some(ALIAS_ICON),
-        _ => None,
-    }
-}
-
-/// Number of leading bytes the kind glyph and its trailing space occupy in a display label.
-fn icon_prefix_len(label: &str) -> usize {
-    ALL_ICONS
-        .iter()
-        .find_map(|icon| {
-            let rest = label.strip_prefix(icon)?;
-            rest.starts_with(' ').then_some(icon.len() + 1)
-        })
-        .unwrap_or(0)
-}
-
-/// Highlight the typed prefix of the completion's name after its kind glyph, so the glyph does not
-/// consume the highlight meant for the first letters of the name.
-pub(crate) fn highlight_completion(
-    query: &str,
-    item: &CompletionItem,
-) -> Vec<std::ops::Range<usize>> {
-    let prefix = icon_prefix_len(&item.label);
-    let name = &item.label[prefix..];
-    let matched_len = query.len().min(name.len());
-    let end = name.floor_char_boundary(matched_len);
-    if end == 0 {
-        Vec::new()
-    } else {
-        std::iter::once(prefix..prefix + end).collect()
-    }
-}
-
-/// Give each item its leading kind glyph, anchor the explicit `text_edit` on the plain identifier,
-/// and size the popup for the widest row.
+/// Give each item an explicit `text_edit` anchored at the identifier fragment, so accepting a
+/// candidate replaces exactly what was typed regardless of when the menu opened.
 fn prepare_items(items: &mut [CompletionItem], range: Range) {
     for item in items.iter_mut() {
         let name = item.label.clone();
         item.text_edit = Some(CompletionTextEdit::Edit(TextEdit {
             range,
-            new_text: name.clone(),
+            new_text: name,
         }));
-        if let Some(icon) = completion_icon(item.kind) {
-            item.label = format!("{icon} {name}");
-        }
     }
-    stabilize_completion_width(items);
 }
 
-/// gpui-component 0.13 sizes the completion popup by measuring only one item: the one with the
-/// longest `label.len() + detail.len()` in bytes, then draws every row at that width. CJK comments
-/// take three bytes per glyph but fewer glyph widths, so a comment-heavy row can win that contest
-/// while a longer ASCII row is rendered wider and gets clipped. Pick the visually widest row here
-/// and pad its detail with zero-width spaces (invisible, never inserted) until it wins the byte
-/// contest too, plus a couple of spaces of slack for proportional-font variance.
-fn stabilize_completion_width(items: &mut [CompletionItem]) {
-    if items.len() < 2 {
-        return;
-    }
-    let bytes =
-        |item: &CompletionItem| item.label.len() + item.detail.as_deref().map_or(0, str::len);
-    let widest = items
-        .iter()
-        .enumerate()
-        .max_by_key(|(_, item)| {
-            let label = item.label.as_str();
-            let prefix = icon_prefix_len(label);
-            UnicodeWidthStr::width(&label[prefix..])
-                + item.detail.as_deref().map_or(0, UnicodeWidthStr::width)
-        })
-        .map(|(index, _)| index)
-        .unwrap_or(0);
-    let max_bytes = items.iter().map(bytes).max().unwrap_or(0);
-    let Some(item) = items.get_mut(widest) else {
-        return;
-    };
-    let padding = max_bytes.saturating_sub(bytes(item)) + 1;
-    let detail = item.detail.get_or_insert_with(String::new);
-    for _ in 0..padding {
-        detail.push('\u{200b}');
-    }
-    detail.push_str("  ");
-}
-
-/// The muted detail after a column's completion label: the short base type, the table and the
-/// column comment (`varchar  public.gen_table  表名称`). The type is reduced to its base name
-/// (`character varying(200)` -> `varchar`, `bigint(20)` -> `bigint`, `timestamp(6) without time
-/// zone` -> `timestamp`) and the comment is collapsed and shortened like a table comment.
-fn column_detail(table: &str, data_type: &str, comment: &str) -> String {
-    let mut parts: Vec<String> = Vec::new();
+/// The muted detail after a column's completion label, matching the compact editor style:
+/// `[type] table  #comment` (for example `[varchar] public.gen_table  #表名称`). The type is
+/// reduced to its base name (`character varying(200)` -> `varchar`, `bigint(20)` -> `bigint`,
+/// `timestamp(6) without time zone` -> `timestamp`); long comments are cut to
+/// [`COLUMN_COMMENT_WIDTH`] display columns with an ellipsis, and the full line is returned for a
+/// hover tooltip when that happened.
+fn column_detail(table: &str, data_type: &str, comment: &str) -> (String, Option<String>) {
     let data_type = short_type(data_type);
-    if !data_type.is_empty() {
-        parts.push(data_type);
-    }
-    if !table.is_empty() {
-        parts.push(table.to_string());
-    }
-    let comment = one_line(comment, COLUMN_COMMENT_CHARS);
-    if !comment.is_empty() {
-        parts.push(comment);
-    }
-    parts.join("  ")
+    let full_comment = collapse_whitespace(comment);
+    let (shown_comment, truncated) = match truncate_display(&full_comment, COLUMN_COMMENT_WIDTH) {
+        Some(short) => (short, true),
+        None => (full_comment.clone(), false),
+    };
+    let build = |comment: &str| {
+        let mut parts: Vec<String> = Vec::new();
+        if !data_type.is_empty() {
+            parts.push(format!("[{data_type}]"));
+        }
+        if !table.is_empty() {
+            parts.push(table.to_string());
+        }
+        if !comment.is_empty() {
+            parts.push(format!("#{comment}"));
+        }
+        parts.join(" ")
+    };
+    let detail = build(&shown_comment);
+    let tooltip = truncated.then(|| build(&full_comment));
+    (detail, tooltip)
 }
 
 /// Reduce a catalog type string to the short lower-case base type shown in completion. Wrapper
@@ -966,30 +995,36 @@ fn short_type(data_type: &str) -> String {
     }
 }
 
-/// How many characters of a table comment the completion's detail line shows. The popup is sized
-/// from its longest label+detail and capped, and a comment can be a whole sentence: keep enough to
-/// identify the table without stretching (or clipping) the menu.
-const TABLE_COMMENT_CHARS: usize = 32;
+/// How many display columns a table comment may occupy in the completion detail before it is cut
+/// with an ellipsis (the full comment is then shown on hover).
+const TABLE_COMMENT_WIDTH: usize = 28;
 
 /// Same bound for a column comment in a field's completion detail.
-const COLUMN_COMMENT_CHARS: usize = 32;
+const COLUMN_COMMENT_WIDTH: usize = 22;
 
 /// The muted detail after a table's completion label: the table's comment, or the database name
 /// when the table comes from another loaded database the caret did not qualify (the name is what
-/// tells those tables apart), when the comment is empty, or when the engine reports none.
-fn table_detail(comment: Option<&str>, database: &str, show_database: bool) -> String {
+/// tells those tables apart), when the comment is empty, or when the engine reports none. The
+/// full comment is returned as a hover tooltip when the shown text had to be shortened.
+fn table_detail(
+    comment: Option<&str>,
+    database: &str,
+    show_database: bool,
+) -> (String, Option<String>) {
     if !show_database && let Some(comment) = comment {
-        let comment = one_line(comment, TABLE_COMMENT_CHARS);
-        if !comment.is_empty() {
-            return comment;
+        let full = collapse_whitespace(comment);
+        if !full.is_empty() {
+            if let Some(short) = truncate_display(&full, TABLE_COMMENT_WIDTH) {
+                return (short, Some(full));
+            }
+            return (full, None);
         }
     }
-    database.to_string()
+    (database.to_string(), None)
 }
 
-/// `text` collapsed onto one line (a comment may hold newlines or tabs) and shortened to `limit`
-/// characters with an ellipsis.
-fn one_line(text: &str, limit: usize) -> String {
+/// `text` collapsed onto one line (a comment may hold newlines or tabs).
+fn collapse_whitespace(text: &str) -> String {
     let mut collapsed = String::with_capacity(text.len());
     for word in text.split_whitespace() {
         if !collapsed.is_empty() {
@@ -997,13 +1032,27 @@ fn one_line(text: &str, limit: usize) -> String {
         }
         collapsed.push_str(word);
     }
-    let mut characters = collapsed.chars();
-    let kept: String = characters.by_ref().take(limit).collect();
-    if characters.next().is_some() {
-        format!("{}…", kept.trim_end())
-    } else {
-        kept
+    collapsed
+}
+
+/// Shorten `text` to at most `limit` display columns with an ellipsis, or `None` when it already
+/// fits. Uses Unicode display width so a CJK glyph counts as two columns.
+fn truncate_display(text: &str, limit: usize) -> Option<String> {
+    if UnicodeWidthStr::width(text) <= limit {
+        return None;
     }
+    let mut out = String::new();
+    let mut width = 0usize;
+    for character in text.chars() {
+        let character_width = UnicodeWidthChar::width(character).unwrap_or(0);
+        if width + character_width >= limit {
+            break;
+        }
+        width += character_width;
+        out.push(character);
+    }
+    out.push('…');
+    Some(out)
 }
 
 /// The completion label for a possibly schema-qualified object name. Under a selected schema the
@@ -1132,10 +1181,10 @@ mod tests {
         let CompletionResponse::Array(items) = response else {
             panic!("expected an array response");
         };
-        assert_eq!(items.first().map(|item| item.label.as_str()), Some("◇ GET"));
+        assert_eq!(items.first().map(|item| item.label.as_str()), Some("GET"));
         let edit = match items
             .iter()
-            .find(|item| item.label == "◇ GET")
+            .find(|item| item.label == "GET")
             .and_then(|item| item.text_edit.as_ref())
         {
             Some(CompletionTextEdit::Edit(edit)) => edit,
@@ -1151,8 +1200,8 @@ mod tests {
             panic!("expected an array response");
         };
         let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
-        assert!(labels.contains(&"▦ user:1"));
-        assert!(labels.contains(&"▦ user:2"));
+        assert!(labels.contains(&"user:1"));
+        assert!(labels.contains(&"user:2"));
     }
 
     fn schema_scope(schema: Option<&str>) -> CompletionScope {
@@ -1387,7 +1436,7 @@ mod tests {
             Some("appdb")
         );
         // A blank comment is no comment at all.
-        assert_eq!(table_detail(Some("  "), "appdb", false), "appdb");
+        assert_eq!(table_detail(Some("  "), "appdb", false).0, "appdb");
     }
 
     #[test]
@@ -1424,23 +1473,75 @@ mod tests {
     }
 
     #[test]
+    fn a_long_column_comment_is_truncated_with_a_full_tooltip() {
+        let mut catalog = CompletionCatalog::default();
+        catalog
+            .tables
+            .insert((0, "appdb".to_string()), vec!["orders".to_string()]);
+        catalog.columns.insert(
+            (0, "appdb".to_string(), "orders".to_string()),
+            vec![(
+                "data_scope".to_string(),
+                "character varying(200)".to_string(),
+                "数据范围 (1: 全部数据权限 2: 自定义数据权限)".to_string(),
+            )],
+        );
+        let source = CompletionSource::new(Arc::new(std::sync::RwLock::new(catalog))).with_scope(
+            Some(0),
+            Some("appdb".into()),
+            None,
+            false,
+            DriverDialect::Mysql,
+            false,
+        );
+        let sql = "SELECT * FROM orders WHERE ";
+        let context = crate::sql::completion_context(sql, sql.len(), DriverDialect::Mysql);
+        let item = build_items(&source, &context)
+            .into_iter()
+            .find(|item| item.label == "data_scope")
+            .expect("the field is offered");
+        let detail = item.detail.expect("field detail");
+        assert_eq!(detail, "[varchar] orders #数据范围 (1: 全部数据…");
+        let Some(Documentation::String(tooltip)) = item.documentation else {
+            panic!("a truncated comment must carry the full detail for its tooltip");
+        };
+        assert_eq!(
+            tooltip,
+            "[varchar] orders #数据范围 (1: 全部数据权限 2: 自定义数据权限)"
+        );
+    }
+
+    #[test]
     fn a_long_or_multiline_comment_is_collapsed_and_shortened() {
-        assert_eq!(one_line("  工单\n主表   20 ", 16), "工单 主表 20");
-        assert_eq!(one_line("work\norder\tmaster table", 10), "work order…");
+        assert_eq!(collapse_whitespace("  工单\n主表   20 "), "工单 主表 20");
+        assert_eq!(truncate_display("short", 10), None);
+        assert_eq!(
+            truncate_display("12345678901", 6).as_deref(),
+            Some("12345…")
+        );
+        // A CJK glyph takes two display columns.
+        assert_eq!(truncate_display("中文注释", 7).as_deref(), Some("中文注…"));
     }
 
     #[test]
     fn a_field_detail_shows_the_short_type_table_and_comment() {
-        assert_eq!(
-            column_detail("public.gen_table", "character varying(200)", "表名称"),
-            "varchar  public.gen_table  表名称"
-        );
-        assert_eq!(column_detail("orders", "bigint(20)", ""), "bigint  orders");
+        let (detail, tooltip) =
+            column_detail("public.gen_table", "character varying(200)", "表名称");
+        assert_eq!(detail, "[varchar] public.gen_table #表名称");
+        assert_eq!(tooltip, None);
+        let (detail, tooltip) = column_detail("orders", "bigint(20)", "");
+        assert_eq!(detail, "[bigint] orders");
+        assert_eq!(tooltip, None);
+
         let long = format!("{}\n{}", "字".repeat(40), "tail");
-        let detail = column_detail("orders", "varchar(10)", &long);
+        let (detail, tooltip) = column_detail("orders", "varchar(10)", &long);
         assert!(detail.ends_with('…'), "{detail}");
         assert!(!detail.contains('\n'), "{detail}");
-        assert!(detail.starts_with("varchar  orders  "), "{detail}");
+        assert!(detail.starts_with("[varchar] orders #字字"), "{detail}");
+        let tooltip = tooltip.expect("a truncated comment carries the full detail");
+        assert!(tooltip.starts_with("[varchar] orders #字字"), "{tooltip}");
+        assert!(tooltip.ends_with("tail"), "{tooltip}");
+        assert!(!tooltip.contains('\n'), "{tooltip}");
     }
 
     #[test]
@@ -1459,59 +1560,23 @@ mod tests {
     }
 
     #[test]
-    fn fields_and_keywords_use_different_kind_icons_and_insert_plain_text() {
-        let field = completion_item("order_no", "int  orders", CompletionItemKind::FIELD);
+    fn prepare_items_keeps_labels_plain_and_anchors_the_edit() {
+        let field = completion_item("order_no", "[int] orders", CompletionItemKind::FIELD);
         let keyword = completion_item("ORDER", "keyword", CompletionItemKind::KEYWORD);
-        assert_ne!(completion_icon(field.kind), completion_icon(keyword.kind));
-        assert_eq!(completion_icon(field.kind), Some(FIELD_ICON));
-        assert_eq!(completion_icon(keyword.kind), Some(KEYWORD_ICON));
-
         let mut items = vec![field, keyword];
         let range = lsp_types::Range::new(
             lsp_types::Position::new(0, 0),
             lsp_types::Position::new(0, 2),
         );
         prepare_items(&mut items, range);
-        assert_eq!(items[0].label, "● order_no");
-        assert_eq!(items[1].label, "◇ ORDER");
+        assert_eq!(items[0].label, "order_no");
+        assert_eq!(items[1].label, "ORDER");
         for (item, plain) in items.iter().zip(["order_no", "ORDER"]) {
             match item.text_edit.as_ref() {
                 Some(CompletionTextEdit::Edit(edit)) => assert_eq!(edit.new_text, plain),
                 other => panic!("expected explicit edit, got {other:?}"),
             }
         }
-        let matched = highlight_completion("ord", &items[0]);
-        assert_eq!(&items[0].label[matched[0].clone()], "ord");
-    }
-
-    #[test]
-    fn the_widest_row_wins_the_kit_measurement_contest() {
-        // A short row with Chinese comment bytes can out-measure a wider ASCII row in bytes; the
-        // widest visual row must still win the kit's byte-length pick so the popup fits it.
-        let mut narrow =
-            completion_item("id", "int  一二三四五六七八九十", CompletionItemKind::FIELD);
-        let mut wide = completion_item(
-            "very_long_column_name",
-            "varchar  t",
-            CompletionItemKind::FIELD,
-        );
-        narrow.label = format!("{FIELD_ICON} {}", narrow.label);
-        wide.label = format!("{FIELD_ICON} {}", wide.label);
-        let bytes =
-            |item: &CompletionItem| item.label.len() + item.detail.as_deref().map_or(0, str::len);
-        let mut items = vec![narrow, wide];
-        assert!(bytes(&items[0]) > bytes(&items[1]));
-        stabilize_completion_width(&mut items);
-        assert!(
-            bytes(&items[1]) > bytes(&items[0]),
-            "the widest visual row must win the kit's byte-length pick"
-        );
-        assert!(
-            items[1]
-                .detail
-                .as_deref()
-                .is_some_and(|detail| detail.ends_with("  "))
-        );
     }
 
     #[test]
@@ -1610,6 +1675,88 @@ mod tests {
             labels.contains(&"ORDER SIBLINGS BY".to_string()),
             "{labels:?}"
         );
+    }
+
+    #[test]
+    fn a_backtick_qualified_table_offers_its_fields() {
+        let mut catalog = CompletionCatalog::default();
+        catalog
+            .tables
+            .insert((0, "appdb".to_string()), vec!["orders".to_string()]);
+        catalog
+            .tables
+            .insert((0, "test2".to_string()), vec!["sys_role".to_string()]);
+        catalog.columns.insert(
+            (0, "test2".to_string(), "sys_role".to_string()),
+            vec![(
+                "role_id".to_string(),
+                "bigint(20)".to_string(),
+                String::new(),
+            )],
+        );
+        let source = CompletionSource::new(Arc::new(std::sync::RwLock::new(catalog))).with_scope(
+            Some(0),
+            Some("appdb".into()),
+            None,
+            false,
+            DriverDialect::Mysql,
+            false,
+        );
+        let labels = labels_for(&source, "SELECT * FROM `test2`.`sys_role` WHERE ");
+        assert_eq!(
+            labels.first().map(String::as_str),
+            Some("role_id"),
+            "{labels:?}"
+        );
+    }
+
+    #[test]
+    fn a_qualified_table_falls_back_to_the_selected_schema() {
+        // A database/schema qualifier that does not exist (or a MySQL-style backtick qualifier on
+        // a PostgreSQL connection) should still find the table in the selected schema instead of
+        // leaving the popup without fields.
+        let source = schema_source_with_columns("public.sys_role", "role_id");
+        for sql in [
+            "SELECT * FROM \"test2\".\"sys_role\" WHERE ",
+            "SELECT * FROM `test2`.`sys_role` WHERE ",
+        ] {
+            let labels = labels_for_dialect_text(&source, sql, sql.len(), DriverDialect::Postgres);
+            assert_eq!(
+                labels.first().map(String::as_str),
+                Some("role_id"),
+                "{sql}: {labels:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_database_qualifier_falls_back_to_the_editors_database() {
+        let source = catalog_source(&["sys_role"], &[("sys_role", &["role_id"])]);
+        let labels = labels_for(&source, "SELECT * FROM `other`.`sys_role` WHERE ");
+        assert_eq!(
+            labels.first().map(String::as_str),
+            Some("role_id"),
+            "{labels:?}"
+        );
+    }
+
+    fn schema_source_with_columns(table_key: &str, column: &str) -> CompletionSource {
+        let mut catalog = CompletionCatalog::default();
+        catalog
+            .tables
+            .insert((0, "appdb".to_string()), vec![table_key.to_string()]);
+        catalog.columns.insert(
+            (0, "appdb".to_string(), table_key.to_string()),
+            vec![(column.to_string(), "bigint".to_string(), String::new())],
+        );
+        CompletionSource::new(Arc::new(std::sync::RwLock::new(catalog))).with_scope(
+            Some(0),
+            Some("appdb".into()),
+            Some("public".into()),
+            true,
+            DriverDialect::Postgres,
+            false,
+        )
     }
 
     #[test]

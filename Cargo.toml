@@ -28,6 +28,7 @@ exclude = [
     "vendor/tiberius",
     "vendor/image",
     "vendor/moxcms",
+    "vendor/gpui-component",
 ]
 
 [workspace.package]
@@ -202,6 +203,10 @@ windows = { version = "0.62", features = [
 # older than 5.5 accept the login. Drop this once an upstream sqlx release carries them.
 [patch.crates-io]
 sqlx-mysql = { path = "vendor/sqlx-mysql" }
+# gpui-component 0.13.0 with the completion-row fixes in
+# `vendor/gpui-component/RUSTGRID_PATCHES.md`: kind icons, a smaller detail font, per-row hover
+# tooltips, and display-width (not byte-length) popup sizing.
+gpui-component = { path = "vendor/gpui-component" }
 # oracledb 26.0.0-beta.4 and tiberius 0.13.0 enable rustls' aws-lc-rs crypto provider through
 # default features; both are patched to select the smaller ring provider the rest of the stack
 # already uses, so the aws-lc-rs/aws-lc-sys code is not linked into RustGrid. See their

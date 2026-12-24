@@ -1157,7 +1157,7 @@ mod tests {
             assert!(menu.open, "space after WHERE should open completion");
             assert_eq!(
                 menu.items.first().map(|item| item.label.as_str()),
-                Some("● order_no"),
+                Some("order_no"),
                 "{:?}",
                 menu.items
                     .iter()
@@ -1166,30 +1166,28 @@ mod tests {
             );
             assert_eq!(
                 menu.items.get(1).map(|item| item.label.as_str()),
-                Some("● status")
+                Some("status")
             );
             let column = menu
                 .items
                 .iter()
-                .position(|item| item.label == "● order_no")
+                .position(|item| item.label == "order_no")
                 .unwrap();
             let keyword = menu
                 .items
                 .iter()
-                .position(|item| item.label == "◇ SELECT")
+                .position(|item| item.label == "SELECT")
                 .unwrap();
             assert!(column < keyword, "fields must lead keywords");
-            assert!(
+            assert_eq!(
                 menu.items
                     .get(column)
-                    .and_then(|item| item.detail.as_deref())
-                    .is_some_and(|detail| detail.starts_with("int  orders"))
+                    .and_then(|item| item.detail.as_deref()),
+                Some("[int] orders")
             );
-            assert!(
-                menu.items
-                    .get(1)
-                    .and_then(|item| item.detail.as_deref())
-                    .is_some_and(|detail| detail.starts_with("varchar  orders"))
+            assert_eq!(
+                menu.items.get(1).and_then(|item| item.detail.as_deref()),
+                Some("[varchar] orders")
             );
         });
         cx.update_window(handle, |_, window, cx| window.press("enter", cx))
