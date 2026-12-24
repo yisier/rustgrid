@@ -2333,6 +2333,10 @@ impl AppView {
         let Some(tab) = self.queries.get(index) else {
             return;
         };
+        if !tab.is_dirty() {
+            self.toast(ToastKind::Info, t!("grid.no_changes").to_string(), cx);
+            return;
+        }
         let name = tab.name.clone().unwrap_or_default();
         let saved_path = tab.saved_path.clone();
         let tab_connection = tab.connection_index;
@@ -2424,6 +2428,15 @@ impl AppView {
         let Some(sql) = self.queries.get(tab_index).map(|tab| tab.sql.clone()) else {
             return;
         };
+        let saved_name = self
+            .queries
+            .get(tab_index)
+            .and_then(|tab| tab.name.clone())
+            .or_else(|| {
+                path.file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| t!("query.untitled").to_string());
         if let Some(dir) = path.parent()
             && let Err(error) = std::fs::create_dir_all(dir)
         {
@@ -2444,6 +2457,11 @@ impl AppView {
             self.select_query_one(index);
             self.sync_query_tree_cursor(cx);
         }
+        self.toast(
+            ToastKind::Success,
+            t!("query.saved", name = saved_name).to_string(),
+            cx,
+        );
         cx.notify();
     }
 
@@ -2637,6 +2655,7 @@ impl AppView {
             let Some(sql) = self.queries.get(tab_index).map(|tab| tab.sql.clone()) else {
                 return;
             };
+            let saved = t!("query.saved", name = name.clone()).to_string();
             let query = SavedQuery {
                 name: name.clone(),
                 sql,
@@ -2669,6 +2688,7 @@ impl AppView {
             self.save_query_dialog = None;
             self.query_name_input = None;
             self.main_tab = MainTab::Queries;
+            self.toast(ToastKind::Success, saved, cx);
             cx.notify();
             return;
         }
@@ -2688,6 +2708,7 @@ impl AppView {
             return;
         };
 
+        let saved = t!("query.saved", name = name.clone()).to_string();
         let query = SavedQuery {
             name: name.clone(),
             sql,
@@ -2738,6 +2759,7 @@ impl AppView {
         self.save_query_dialog = None;
         self.query_name_input = None;
         self.main_tab = MainTab::Queries;
+        self.toast(ToastKind::Success, saved, cx);
         cx.notify();
     }
 
@@ -2884,7 +2906,8 @@ impl AppView {
     /// the database is opened.
     pub(super) fn query_scope(&self, cx: &App) -> Option<(String, String, Option<String>)> {
         let selected = self.tree_pane.read(cx).selected.clone()?;
-        let (connection_index, database_index, schema) = parse_tree_scope(&selected)?;
+        let (connection_index, database_index, _) = parse_tree_scope(&selected)?;
+        let schema = self.tree_selection_schema(connection_index, database_index, cx);
         let node = self.connections.get(connection_index)?;
         if !matches!(node.status, ConnectionStatus::Connected(_)) {
             return None;

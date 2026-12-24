@@ -29,6 +29,10 @@ impl AppView {
         }
         self.sync_query_selection(query_index, cx);
         let theme = self.theme;
+        let dirty = self
+            .queries
+            .get(query_index)
+            .is_some_and(|query| query.is_dirty());
         let is_batch = self
             .queries
             .get(query_index)
@@ -70,7 +74,7 @@ impl AppView {
                     t!("query.save").to_string(),
                     theme.text,
                     theme.text,
-                    true,
+                    dirty,
                     cx.listener(|this, _event, window, cx| this.begin_save_query(window, cx)),
                 )
                 .tooltip(ui::action_tooltip(

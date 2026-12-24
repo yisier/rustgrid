@@ -7,16 +7,17 @@
 //! / `ui::ComboBox`, the inner state needs a `&mut Window`, so it is built on the first render and
 //! pending mutations are flushed there.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, RwLock};
 
 use gpui::{
-    App, AppContext, Context, DispatchPhase, Entity, HitboxBehavior, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement, Render, ScrollDelta, ScrollEvent,
-    SharedString, Styled, Subscription, Window, canvas, div, px, rgb,
+    App, AppContext, Context, CursorStyle, DispatchPhase, Entity, HitboxBehavior,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
+    Render, ScrollDelta, ScrollEvent, SharedString, Styled, Subscription, Window, canvas, div, px,
+    rgb,
 };
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::input::{
@@ -68,6 +69,26 @@ pub(crate) type SqlEditorRunStatement = Rc<dyn Fn(usize, &mut Window, &mut App)>
 /// Buffer row -> starting byte offset of the first statement that starts on that row.
 type RunRows = Rc<RefCell<BTreeMap<usize, usize>>>;
 
+/// The statement start byte offset whose gutter run button is under `position`, if any.
+fn run_offset_at(
+    state: &EditorState,
+    run_rows: &RunRows,
+    position: gpui::Point<gpui::Pixels>,
+) -> Option<usize> {
+    let hit = state.hit_test(position)?;
+    if !matches!(
+        hit.area,
+        InputHitArea::Gutter {
+            column: Some(GutterColumn::Icons),
+            ..
+        }
+    ) {
+        return None;
+    }
+    let row = hit.row?;
+    run_rows.borrow().get(&row).copied()
+}
+
 /// Paints a run icon in the gutter for each row in [`RunRows`]. Clicks are handled by the
 /// overlay in [`SqlEditor::render`] using the editor's own gutter hit-test.
 struct RunGutterProvider {
@@ -108,6 +129,8 @@ pub(crate) struct SqlEditor {
     run_buttons: bool,
     /// Buffer row -> statement start offset for the gutter run buttons.
     run_rows: RunRows,
+    /// Gutter run-button offset currently under the pointer, for cursor repaint tracking.
+    run_hover: Rc<Cell<Option<usize>>>,
     /// Gutter icon collection created with the inner state once `run_buttons` is on.
     run_marks: Option<LineDecorationCollection>,
     /// Called with the statement's starting byte offset for a gutter run-button click.
@@ -148,6 +171,7 @@ impl SqlEditor {
             dialect: DriverDialect::default(),
             run_buttons: false,
             run_rows: Rc::new(RefCell::new(BTreeMap::new())),
+            run_hover: Rc::new(Cell::new(None)),
             run_marks: None,
             on_run_statement: None,
             provider: None,
@@ -670,39 +694,47 @@ impl Render for SqlEditor {
         {
             let state = state.clone();
             let run_rows = self.run_rows.clone();
+            let run_hover = self.run_hover.clone();
+            let entity_id = cx.entity_id();
             frame = frame.child(
                 canvas(
                     |bounds, window, _cx| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-                    move |_bounds, _hitbox, window, _cx| {
-                        let state = state.clone();
-                        let run_rows = run_rows.clone();
+                    move |_bounds, hitbox, window, cx| {
+                        // The gutter run icons live inside the editor's own gutter; the overlay
+                        // only switches the pointer to a hand while it is over one of them.
+                        if run_offset_at(state.read(cx), &run_rows, window.mouse_position())
+                            .is_some()
+                        {
+                            window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
+                        }
+                        let down_state = state.clone();
+                        let down_rows = run_rows.clone();
                         let on_run = on_run.clone();
                         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                             if phase != DispatchPhase::Capture || event.button != MouseButton::Left
                             {
                                 return;
                             }
-                            let hit = state.read(cx).hit_test(event.position);
-                            let Some(hit) = hit else {
-                                return;
-                            };
-                            if !matches!(
-                                hit.area,
-                                InputHitArea::Gutter {
-                                    column: Some(GutterColumn::Icons),
-                                    ..
-                                }
-                            ) {
-                                return;
-                            }
-                            let Some(row) = hit.row else {
-                                return;
-                            };
-                            let Some(offset) = run_rows.borrow().get(&row).copied() else {
+                            let Some(offset) =
+                                run_offset_at(down_state.read(cx), &down_rows, event.position)
+                            else {
                                 return;
                             };
                             cx.stop_propagation();
                             on_run(offset, window, cx);
+                        });
+                        let move_state = state.clone();
+                        let move_rows = run_rows.clone();
+                        let hover = run_hover.clone();
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
+                            if phase != DispatchPhase::Capture {
+                                return;
+                            }
+                            let hovered =
+                                run_offset_at(move_state.read(cx), &move_rows, event.position);
+                            if hover.replace(hovered) != hovered {
+                                cx.notify(entity_id);
+                            }
                         });
                     },
                 )
@@ -1351,6 +1383,19 @@ mod tests {
         let first = icon_point(&mut cx, 0).expect("row 0 gutter icon column");
         let blank = icon_point(&mut cx, 1).expect("row 1 gutter icon column");
         let third = icon_point(&mut cx, 2).expect("row 2 gutter icon column");
+        cx.simulate_mouse_move(first, None, Modifiers::default());
+        let hovered = cx.update(|_window, cx| harness.read(cx).editor.read(cx).run_hover.get());
+        assert_eq!(hovered, Some(0), "pointer over a run icon must be tracked");
+        cx.simulate_mouse_move(
+            point(first.x + px(160.0), first.y),
+            None,
+            Modifiers::default(),
+        );
+        let hovered = cx.update(|_window, cx| harness.read(cx).editor.read(cx).run_hover.get());
+        assert_eq!(
+            hovered, None,
+            "moving off the icon clears the pointer state"
+        );
         cx.simulate_mouse_down(first, MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_down(blank, MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_down(third, MouseButton::Left, Modifiers::default());
