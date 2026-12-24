@@ -28,6 +28,7 @@ impl AssetSource for Assets {
             "icons/add_field.svg" => Some(include_bytes!("../assets/icons/add_field.svg")),
             "icons/insert_field.svg" => Some(include_bytes!("../assets/icons/insert_field.svg")),
             "icons/delete_field.svg" => Some(include_bytes!("../assets/icons/delete_field.svg")),
+            "icons/copy.svg" => Some(include_bytes!("../assets/icons/copy.svg")),
             "icons/primary_key.svg" => Some(include_bytes!("../assets/icons/primary_key.svg")),
             "icons/new_table.svg" => Some(include_bytes!("../assets/icons/new_table.svg")),
             "icons/delete_table.svg" => Some(include_bytes!("../assets/icons/delete_table.svg")),
