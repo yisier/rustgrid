@@ -484,7 +484,9 @@ fn keeps_build_order(group: u8) -> bool {
 /// it or as a loose subsequence ([`match_quality`]) — so `as` finds the table `wms_asn` and `wsn`
 /// still does. The closest matches lead; at equal quality the order above holds, which is Navicat's:
 /// the everyday keyword the caret is most likely asking for (`SELECT` for `se`) leads the user's
-/// table names, unless a field of the statement's own tables matches.
+/// table names. Where a column is expected, every matching field of the statement leads the
+/// keywords even when the fragment appears inside the field name (`WHERE tab` lists
+/// `sub_table_name` above `TABLE`).
 ///
 /// Under a selected schema a table/function is offered by its bare name, so the typed fragment
 /// matches and accepting it does not append the schema.
@@ -719,11 +721,25 @@ fn rank_items(
         })
         .collect();
     filtered.sort_by(|a, b| {
-        // The closest match leads (a whole-word or prefix match before a match inside the name),
-        // and at equal closeness the group decides — the everyday keyword before the table names
-        // (Navicat's order), and where a column is expected the statement's columns first.
-        a.0.tier()
-            .cmp(&b.0.tier())
+        // Where a column is expected, every matching field of the statement comes first (its own
+        // columns, then the statement's tables/aliases), even when the typed fragment is inside
+        // the field name rather than its prefix: `WHERE tab` lists `sub_table_name` before the
+        // `TABLE` keyword. Within the fields the closest match still leads; elsewhere the group
+        // decides at equal closeness — the everyday keyword before the table names (Navicat's
+        // order).
+        let section = |group: u8| {
+            if column_position {
+                match group_rank(group, true) {
+                    0 | 1 => group_rank(group, true),
+                    _ => 2,
+                }
+            } else {
+                0
+            }
+        };
+        section(a.1)
+            .cmp(&section(b.1))
+            .then_with(|| a.0.tier().cmp(&b.0.tier()))
             .then_with(|| group_rank(a.1, column_position).cmp(&group_rank(b.1, column_position)))
             .then_with(|| a.0.cmp(&b.0))
             // Within a group the candidate closest to what was typed leads: `fr` offers `FREE`
@@ -1566,6 +1582,51 @@ mod tests {
             matches!((column, keyword), (Some(column), Some(keyword)) if column < keyword),
             "the statement's own fields lead the keywords: {labels:?}"
         );
+    }
+
+    #[test]
+    fn every_matching_field_leads_keywords_even_when_the_fragment_is_inside_the_name() {
+        let source = catalog_source(
+            &["gen_table"],
+            &[(
+                "gen_table",
+                &[
+                    "table_id",
+                    "table_name",
+                    "table_comment",
+                    "sub_table_name",
+                    "sub_table_fk_name",
+                    "class_name",
+                ],
+            )],
+        );
+        let labels = labels_for(&source, "SELECT * FROM gen_table WHERE tab");
+        for field in [
+            "table_id",
+            "table_name",
+            "table_comment",
+            "sub_table_name",
+            "sub_table_fk_name",
+        ] {
+            assert!(labels.iter().any(|label| label == field), "{labels:?}");
+        }
+        let keyword = labels
+            .iter()
+            .position(|label| label == "TABLE")
+            .expect("TABLE keyword");
+        for field in [
+            "table_id",
+            "table_name",
+            "table_comment",
+            "sub_table_name",
+            "sub_table_fk_name",
+        ] {
+            let field = labels
+                .iter()
+                .position(|label| label == field)
+                .expect("field offered");
+            assert!(field < keyword, "{field} < {keyword}: {labels:?}");
+        }
     }
 
     #[test]
