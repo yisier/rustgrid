@@ -5,9 +5,9 @@ use std::collections::BTreeSet;
 use gpui_kit::component::Size;
 use rustgrid_core::{
     CheckDef, ColumnDef, DesignerColumnOption, DesignerFieldColumn, DesignerIndexColumn,
-    DesignerOptionField, DesignerTab, ExcludeDef, ForeignKeyDef, IndexColumnDef, IndexDef, RuleDef,
-    TableDesignerSpec, TableSchema, TriggerDef, UniqueKeyDef, format_member_list,
-    is_member_list_type, parse_member_list,
+    DesignerOptionField, DesignerTab, ForeignKeyDef, IndexColumnDef, IndexDef, TableDesignerSpec,
+    TableSchema, TriggerDef, UniqueKeyDef, format_member_list, is_member_list_type,
+    parse_member_list,
 };
 
 /// A row of the field grid, shared by the header and every row.
@@ -60,13 +60,6 @@ pub(super) const CHECK_EXPRESSION_WIDTH: f32 = 520.0;
 pub(super) const TRIGGER_NAME_WIDTH: f32 = 240.0;
 pub(super) const TRIGGER_TIMING_WIDTH: f32 = 110.0;
 pub(super) const TRIGGER_EVENT_WIDTH: f32 = 110.0;
-
-// The PostgreSQL exclusion-constraint and rule grids' columns.
-pub(super) const EXCLUDE_NAME_WIDTH: f32 = 220.0;
-pub(super) const EXCLUDE_DEFINITION_WIDTH: f32 = 560.0;
-pub(super) const EXCLUDE_COMMENT_WIDTH: f32 = 200.0;
-pub(super) const RULE_NAME_WIDTH: f32 = 220.0;
-pub(super) const RULE_DEFINITION_WIDTH: f32 = 760.0;
 
 // The index grid's columns.
 pub(super) const INDEX_NAME_WIDTH: f32 = 200.0;
@@ -558,21 +551,6 @@ pub(super) struct TriggerEdit {
     pub(super) input: Entity<TextInput>,
 }
 
-/// The editable text columns of the PostgreSQL exclusion-constraint grid.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ExcludeColumn {
-    Name,
-    Definition,
-    Comment,
-}
-
-/// A live in-place editor over one text cell of the exclusion-constraint grid.
-pub(super) struct ExcludeEdit {
-    pub(super) row: usize,
-    pub(super) column: ExcludeColumn,
-    pub(super) input: Entity<TextInput>,
-}
-
 /// The rows selected via a designer grid's left gutter, plus the Shift-range anchor. Plain click
 /// selects one row, Ctrl/Cmd toggles a row, Shift extends from the anchor — the same scheme the
 /// table view uses.
@@ -885,8 +863,6 @@ pub(super) enum DesignGrid {
     ForeignKeys,
     UniqueKeys,
     Checks,
-    Excludes,
-    Rules,
     Triggers,
 }
 
@@ -899,8 +875,6 @@ impl DesignGrid {
             DesignGrid::ForeignKeys => "fks",
             DesignGrid::UniqueKeys => "unique-keys",
             DesignGrid::Checks => "checks",
-            DesignGrid::Excludes => "excludes",
-            DesignGrid::Rules => "rules",
             DesignGrid::Triggers => "triggers",
         }
     }
@@ -993,16 +967,6 @@ pub(super) struct TableDesignView {
     pub(super) check_rows: RowSelection,
     pub(super) check_edit: Option<CheckEdit>,
     check_edit_blur: Option<Subscription>,
-    /// PostgreSQL exclusion constraints: selection and in-place name/definition/comment editors.
-    pub(super) selected_exclude: Option<usize>,
-    pub(super) exclude_rows: RowSelection,
-    pub(super) exclude_edit: Option<ExcludeEdit>,
-    exclude_edit_blur: Option<Subscription>,
-    /// PostgreSQL rewrite rules: selection and the shared definition editor of the selected row.
-    pub(super) selected_rule: Option<usize>,
-    pub(super) rule_rows: RowSelection,
-    pub(super) rule_editor: Option<Entity<ui::SqlEditor>>,
-    pub(super) rule_editor_row: Option<usize>,
     /// The trigger grid and its body editor. The body editor is one shared SQL editor that shows
     /// the selected trigger; `trigger_editor_row` remembers which trigger it currently holds, so a
     /// render does not reset the caret while the user types.
@@ -1012,8 +976,6 @@ pub(super) struct TableDesignView {
     trigger_edit_blur: Option<Subscription>,
     pub(super) trigger_editor: Option<Entity<ui::SqlEditor>>,
     pub(super) trigger_editor_row: Option<usize>,
-    /// The MySQL/MariaDB partition clause editor. Recreated after a schema reload.
-    pub(super) partition_editor: Option<Entity<ui::SqlEditor>>,
     pub(super) selected_fk: Option<usize>,
     pub(super) fk_edit: Option<FkEdit>,
     fk_edit_blur: Option<Subscription>,
@@ -1389,21 +1351,12 @@ impl TableDesignView {
             check_rows: RowSelection::default(),
             check_edit: None,
             check_edit_blur: None,
-            selected_exclude: None,
-            exclude_rows: RowSelection::default(),
-            exclude_edit: None,
-            exclude_edit_blur: None,
-            selected_rule: None,
-            rule_rows: RowSelection::default(),
-            rule_editor: None,
-            rule_editor_row: None,
             selected_trigger: None,
             trigger_rows: RowSelection::default(),
             trigger_edit: None,
             trigger_edit_blur: None,
             trigger_editor: None,
             trigger_editor_row: None,
-            partition_editor: None,
             selected_fk: None,
             fk_edit: None,
             fk_edit_blur: None,
@@ -1503,8 +1456,6 @@ impl TableDesignView {
                         view.undo_stack.clear();
                         view.detail_undo_tag = None;
                         view.undo_join_row = None;
-                        view.partition_editor = None;
-                        view.rule_editor_row = None;
                         view.trigger_editor_row = None;
                         view.selected_field = if view.schema.columns.is_empty() {
                             None
@@ -1945,16 +1896,6 @@ impl TableDesignView {
             .update(cx, |input, cx| input.set_text(options.comment, cx));
     }
 
-    pub(super) fn set_partition_clause(&mut self, text: &str, cx: &mut Context<'_, Self>) {
-        if self.schema.partitioning != text {
-            self.remember_undo();
-            self.schema.partitioning = text.to_string();
-            self.dirty = true;
-            cx.notify();
-        }
-    }
-
-    /// Load the Options tab's character-set/collation catalogues (storage engines are static).
     pub(super) fn load_option_catalogs(&mut self, cx: &mut Context<'_, Self>) {
         let connection = self.connection.clone();
         let runtime = self.runtime.clone();
@@ -2117,9 +2058,6 @@ impl TableDesignView {
         self.clear_editors(cx);
         self.detail_undo_tag = None;
         self.undo_join_row = None;
-        // The partition editor only reads the clause when it is created; drop it so the restored
-        // clause is what its next render shows.
-        self.partition_editor = None;
         self.schema = previous;
         self.dirty = self
             .original
@@ -2943,9 +2881,6 @@ impl TableDesignView {
         self.unique_key_fields_row = None;
         self.check_edit = None;
         self.check_edit_blur = None;
-        self.exclude_edit = None;
-        self.exclude_edit_blur = None;
-        self.rule_editor_row = None;
         self.trigger_edit = None;
         self.trigger_edit_blur = None;
         self.trigger_editor_row = None;
@@ -3425,7 +3360,7 @@ impl TableDesignView {
     }
 
     /// The keys of the designer's other grids (indexes, foreign keys, unique keys, checks,
-    /// exclusions, triggers): Up / Down / Home / End / Page Up / Page Down select a row, Enter or F2
+    /// triggers): Up / Down / Home / End / Page Up / Page Down select a row, Enter or F2
     /// edit its name. Returns whether the key was used.
     fn designer_list_key(
         &mut self,
@@ -3438,7 +3373,6 @@ impl TableDesignView {
             DesignerTab::ForeignKeys => (self.selected_fk, self.schema.foreign_keys.len()),
             DesignerTab::UniqueKeys => (self.selected_unique_key, self.schema.unique_keys.len()),
             DesignerTab::Checks => (self.selected_check, self.schema.checks.len()),
-            DesignerTab::Excludes => (self.selected_exclude, self.schema.excludes.len()),
             DesignerTab::Triggers => (self.selected_trigger, self.schema.triggers.len()),
             _ => return false,
         };
@@ -3472,9 +3406,6 @@ impl TableDesignView {
                     DesignerTab::Checks => {
                         self.begin_check_edit(row, CheckColumn::Name, window, cx)
                     }
-                    DesignerTab::Excludes => {
-                        self.begin_exclude_edit(row, ExcludeColumn::Name, window, cx)
-                    }
                     DesignerTab::Triggers => {
                         self.begin_trigger_edit(row, TriggerColumn::Name, window, cx)
                     }
@@ -3491,7 +3422,6 @@ impl TableDesignView {
             DesignerTab::ForeignKeys => self.select_fk_row(row, &modifiers, cx),
             DesignerTab::UniqueKeys => self.select_unique_key_row(row, &modifiers, cx),
             DesignerTab::Checks => self.select_check_row(row, &modifiers, cx),
-            DesignerTab::Excludes => self.select_exclude_row(row, &modifiers, cx),
             DesignerTab::Triggers => self.select_trigger_row(row, &modifiers, cx),
             _ => {}
         }
@@ -3512,8 +3442,6 @@ impl TableDesignView {
             DesignerTab::ForeignKeys => self.begin_empty_foreign_key(window, cx),
             DesignerTab::UniqueKeys => self.begin_empty_unique_key(window, cx),
             DesignerTab::Checks => self.begin_empty_check(window, cx),
-            DesignerTab::Excludes => self.begin_empty_exclude(window, cx),
-            DesignerTab::Rules => self.begin_empty_rule(window, cx),
             DesignerTab::Triggers => self.begin_empty_trigger(window, cx),
             _ => {}
         }
@@ -3530,8 +3458,6 @@ impl TableDesignView {
             DesignerTab::ForeignKeys => DesignDeleteKind::ForeignKeys,
             DesignerTab::UniqueKeys => DesignDeleteKind::UniqueKeys,
             DesignerTab::Checks => DesignDeleteKind::Checks,
-            DesignerTab::Excludes => DesignDeleteKind::Excludes,
-            DesignerTab::Rules => DesignDeleteKind::Rules,
             DesignerTab::Triggers => DesignDeleteKind::Triggers,
             _ => return,
         };
@@ -4763,243 +4689,6 @@ impl TableDesignView {
         }
     }
 
-    // -- PostgreSQL exclusion constraints -------------------------------------------------------
-
-    pub(super) fn add_exclude(&mut self, cx: &mut Context<'_, Self>) {
-        self.remember_undo();
-        self.schema.excludes.push(ExcludeDef::default());
-        let row = self.schema.excludes.len() - 1;
-        self.selected_exclude = Some(row);
-        self.exclude_rows.rows.clear();
-        self.exclude_rows.rows.insert(row);
-        self.exclude_rows.anchor = Some(row);
-        self.reveal_design_row(row);
-        self.mark_dirty(cx);
-    }
-
-    pub(super) fn begin_empty_exclude(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let row = self.schema.excludes.len();
-        self.add_exclude(cx);
-        self.begin_exclude_edit(row, ExcludeColumn::Name, window, cx);
-    }
-
-    pub(super) fn delete_exclude(&mut self, cx: &mut Context<'_, Self>) {
-        self.remember_undo();
-        let mut targets: BTreeSet<usize> = self.exclude_rows.rows.clone();
-        if let Some(active) = self.selected_exclude {
-            targets.insert(active);
-        }
-        targets.retain(|row| *row < self.schema.excludes.len());
-        if targets.is_empty() {
-            return;
-        }
-        let first = *targets.iter().next().unwrap();
-        for row in targets.iter().rev() {
-            self.schema.excludes.remove(*row);
-        }
-        self.selected_exclude = if self.schema.excludes.is_empty() {
-            None
-        } else {
-            Some(first.min(self.schema.excludes.len() - 1))
-        };
-        self.exclude_rows.rows.clear();
-        if let Some(active) = self.selected_exclude {
-            self.exclude_rows.rows.insert(active);
-            self.exclude_rows.anchor = Some(active);
-        }
-        self.exclude_edit = None;
-        self.exclude_edit_blur = None;
-        self.mark_dirty(cx);
-    }
-
-    pub(super) fn select_exclude(&mut self, row: usize, cx: &mut Context<'_, Self>) {
-        self.selected_exclude = Some(row);
-        self.exclude_rows.rows.clear();
-        self.exclude_rows.rows.insert(row);
-        self.exclude_rows.anchor = Some(row);
-        cx.notify();
-    }
-
-    pub(super) fn select_exclude_row(
-        &mut self,
-        row: usize,
-        modifiers: &Modifiers,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.exclude_edit = None;
-        self.exclude_edit_blur = None;
-        apply_row_selection(
-            &mut self.exclude_rows,
-            &mut self.selected_exclude,
-            row,
-            modifiers,
-        );
-        cx.notify();
-    }
-
-    fn set_exclude_value(
-        &mut self,
-        row: usize,
-        column: ExcludeColumn,
-        text: &str,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.remember_undo();
-        if let Some(exclude) = self.schema.excludes.get_mut(row) {
-            match column {
-                ExcludeColumn::Name => exclude.name = text.to_string(),
-                ExcludeColumn::Definition => exclude.definition = text.to_string(),
-                ExcludeColumn::Comment => exclude.comment = text.to_string(),
-            }
-            self.dirty = true;
-        }
-        cx.notify();
-    }
-
-    pub(super) fn begin_exclude_edit(
-        &mut self,
-        row: usize,
-        column: ExcludeColumn,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(exclude) = self.schema.excludes.get(row) else {
-            return;
-        };
-        let value = match column {
-            ExcludeColumn::Name => exclude.name.clone(),
-            ExcludeColumn::Definition => exclude.definition.clone(),
-            ExcludeColumn::Comment => exclude.comment.clone(),
-        };
-        let weak = self.self_weak.clone();
-        let theme = self.theme;
-        let input = cx.new(move |cx| {
-            TextInput::new(
-                theme,
-                value,
-                TextInputOptions {
-                    bare: true,
-                    text_size: Some(12.0),
-                    ..Default::default()
-                },
-                cx,
-            )
-            .on_change(Rc::new(move |text, _window, cx| {
-                let _ = weak.update(cx, |view, cx| view.set_exclude_value(row, column, text, cx));
-            }))
-        });
-        let focus = input.read(cx).focus_handle();
-        input.update(cx, |input, cx| input.set_padding_left(0.0, cx));
-        self.exclude_edit = None;
-        self.exclude_edit_blur = None;
-        self.select_exclude(row, cx);
-        self.exclude_edit_blur = Some(cx.on_blur(&focus, window, |this, _window, cx| {
-            this.finish_exclude_edit(cx)
-        }));
-        self.exclude_edit = Some(ExcludeEdit { row, column, input });
-        window.focus(&focus, cx);
-        cx.notify();
-    }
-
-    fn finish_exclude_edit(&mut self, cx: &mut Context<'_, Self>) {
-        if self.exclude_edit.take().is_some() {
-            cx.notify();
-        }
-    }
-
-    // -- PostgreSQL rewrite rules ---------------------------------------------------------------
-
-    pub(super) fn add_rule(&mut self, cx: &mut Context<'_, Self>) {
-        self.remember_undo();
-        self.schema.rules.push(RuleDef::default());
-        let row = self.schema.rules.len() - 1;
-        self.selected_rule = Some(row);
-        self.rule_rows.rows.clear();
-        self.rule_rows.rows.insert(row);
-        self.rule_rows.anchor = Some(row);
-        self.reveal_design_row(row);
-        self.mark_dirty(cx);
-    }
-
-    pub(super) fn begin_empty_rule(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.add_rule(cx);
-    }
-
-    pub(super) fn delete_rule(&mut self, cx: &mut Context<'_, Self>) {
-        self.remember_undo();
-        let mut targets: BTreeSet<usize> = self.rule_rows.rows.clone();
-        if let Some(active) = self.selected_rule {
-            targets.insert(active);
-        }
-        targets.retain(|row| *row < self.schema.rules.len());
-        if targets.is_empty() {
-            return;
-        }
-        let first = *targets.iter().next().unwrap();
-        for row in targets.iter().rev() {
-            self.schema.rules.remove(*row);
-        }
-        self.selected_rule = if self.schema.rules.is_empty() {
-            None
-        } else {
-            Some(first.min(self.schema.rules.len() - 1))
-        };
-        self.rule_rows.rows.clear();
-        if let Some(active) = self.selected_rule {
-            self.rule_rows.rows.insert(active);
-            self.rule_rows.anchor = Some(active);
-        }
-        self.mark_dirty(cx);
-    }
-
-    pub(super) fn select_rule(&mut self, row: usize, cx: &mut Context<'_, Self>) {
-        self.selected_rule = Some(row);
-        self.rule_rows.rows.clear();
-        self.rule_rows.rows.insert(row);
-        self.rule_rows.anchor = Some(row);
-        cx.notify();
-    }
-
-    pub(super) fn select_rule_row(
-        &mut self,
-        row: usize,
-        modifiers: &Modifiers,
-        cx: &mut Context<'_, Self>,
-    ) {
-        apply_row_selection(&mut self.rule_rows, &mut self.selected_rule, row, modifiers);
-        cx.notify();
-    }
-
-    pub(super) fn set_rule_definition(
-        &mut self,
-        row: usize,
-        text: &str,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self
-            .schema
-            .rules
-            .get(row)
-            .is_none_or(|rule| rule.definition == text)
-        {
-            return;
-        }
-        self.remember_undo();
-        if let Some(rule) = self.schema.rules.get_mut(row) {
-            rule.definition = text.to_string();
-            self.dirty = true;
-        }
-        cx.notify();
-    }
-
-    /// The rule editor is reused as the selection moves, so its callback must resolve the row when
-    /// the text arrives rather than capturing the row it was created for.
-    pub(super) fn set_selected_rule_definition(&mut self, text: &str, cx: &mut Context<'_, Self>) {
-        if let Some(row) = self.selected_rule {
-            self.set_rule_definition(row, text, cx);
-        }
-    }
-
     /// Append a check constraint (toolbar's 添加检查 or the grid's blank placeholder row), then edit
     /// its name.
     pub(super) fn begin_empty_check(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -6179,12 +5868,6 @@ impl TableDesignView {
             DesignDeleteKind::Checks => {
                 !self.check_rows.rows.is_empty() || self.selected_check.is_some()
             }
-            DesignDeleteKind::Excludes => {
-                !self.exclude_rows.rows.is_empty() || self.selected_exclude.is_some()
-            }
-            DesignDeleteKind::Rules => {
-                !self.rule_rows.rows.is_empty() || self.selected_rule.is_some()
-            }
             DesignDeleteKind::Triggers => {
                 !self.trigger_rows.rows.is_empty() || self.selected_trigger.is_some()
             }
@@ -6209,8 +5892,6 @@ impl TableDesignView {
             DesignDeleteKind::ForeignKeys => self.delete_foreign_key(cx),
             DesignDeleteKind::UniqueKeys => self.delete_unique_key(cx),
             DesignDeleteKind::Checks => self.delete_check(cx),
-            DesignDeleteKind::Excludes => self.delete_exclude(cx),
-            DesignDeleteKind::Rules => self.delete_rule(cx),
             DesignDeleteKind::Triggers => self.delete_trigger(cx),
         }
     }

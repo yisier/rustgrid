@@ -293,17 +293,11 @@ pub enum DesignerTab {
     UniqueKeys,
     /// Check constraints.
     Checks,
-    /// PostgreSQL exclusion constraints.
-    Excludes,
-    /// PostgreSQL rewrite rules.
-    Rules,
     /// Table triggers.
     Triggers,
-    /// Table-level storage options.
+    /// Table-level storage options and the table comment.
     Options,
-    /// MySQL/MariaDB partitioning.
-    Partition,
-    /// The table's comment.
+    /// The table's comment, for engines that do not show the Options tab.
     Comment,
     /// The table's current definition from the server, shown read-only.
     Ddl,
@@ -313,17 +307,14 @@ pub enum DesignerTab {
 
 impl DesignerTab {
     /// Every tab, in the designer's default order.
-    pub const ALL: [DesignerTab; 13] = [
+    pub const ALL: [DesignerTab; 10] = [
         DesignerTab::Fields,
         DesignerTab::Indexes,
         DesignerTab::ForeignKeys,
         DesignerTab::UniqueKeys,
         DesignerTab::Checks,
-        DesignerTab::Excludes,
-        DesignerTab::Rules,
         DesignerTab::Triggers,
         DesignerTab::Options,
-        DesignerTab::Partition,
         DesignerTab::Comment,
         DesignerTab::Ddl,
         DesignerTab::Sql,
@@ -337,11 +328,8 @@ impl DesignerTab {
             DesignerTab::ForeignKeys => "design.tab.foreign_keys",
             DesignerTab::UniqueKeys => "design.tab.unique_keys",
             DesignerTab::Checks => "design.tab.checks",
-            DesignerTab::Excludes => "design.tab.excludes",
-            DesignerTab::Rules => "design.tab.rules",
             DesignerTab::Triggers => "design.tab.triggers",
             DesignerTab::Options => "design.tab.options",
-            DesignerTab::Partition => "design.tab.partition",
             DesignerTab::Comment => "design.tab.comment",
             DesignerTab::Ddl => "design.tab.ddl",
             DesignerTab::Sql => "design.tab.sql",
@@ -356,11 +344,8 @@ impl DesignerTab {
             DesignerTab::ForeignKeys => "design-tab-foreign-keys",
             DesignerTab::UniqueKeys => "design-tab-unique-keys",
             DesignerTab::Checks => "design-tab-checks",
-            DesignerTab::Excludes => "design-tab-excludes",
-            DesignerTab::Rules => "design-tab-rules",
             DesignerTab::Triggers => "design-tab-triggers",
             DesignerTab::Options => "design-tab-options",
-            DesignerTab::Partition => "design-tab-partition",
             DesignerTab::Comment => "design-tab-comment",
             DesignerTab::Ddl => "design-tab-ddl",
             DesignerTab::Sql => "design-tab-sql",
@@ -794,15 +779,15 @@ pub struct TableDesignerSpec {
 }
 
 impl TableDesignerSpec {
-    /// Every tab except the ones no engine but SQL Server has (唯一键 / 检查), which a driver adds
-    /// back when it has them. Handy for engines that keep 选项/注释 but take no column extras.
+    /// Every base tab: engines with storage options (MySQL/MariaDB) show 选项, which already
+    /// carries the table comment; engines without storage options list 注释 instead (and SQL
+    /// Server, Oracle and Dameng add back 唯一键 / 检查).
     pub fn standard_tabs() -> Vec<DesignerTab> {
         vec![
             DesignerTab::Fields,
             DesignerTab::Indexes,
             DesignerTab::ForeignKeys,
             DesignerTab::Options,
-            DesignerTab::Comment,
             DesignerTab::Ddl,
             DesignerTab::Sql,
         ]
@@ -876,8 +861,9 @@ impl TableDesignerSpec {
 }
 
 impl Default for TableDesignerSpec {
-    /// MySQL/MariaDB's base shape: every standard tab, no unique-constraint tab (MySQL reports
-    /// uniqueness through 索引), MySQL's column extras (including the `ON UPDATE` clause), and
+    /// MySQL/MariaDB's base shape: every standard tab (选项 carries the table comment), no
+    /// unique-constraint tab (MySQL reports uniqueness through 索引), MySQL's column extras
+    /// (including the `ON UPDATE` clause), and
     /// MySQL's field-list columns. MySQL/MariaDB also have a 检查 tab since MySQL 8.0.16 /
     /// MariaDB 10.2, which those two drivers add themselves; the generic ODBC driver keeps this
     /// base unchanged.
@@ -1380,6 +1366,8 @@ mod tests {
     fn the_default_designer_offers_mysqls_shape() {
         let spec = TableDesignerSpec::default();
         assert!(spec.tabs.contains(&DesignerTab::Fields));
+        assert!(spec.tabs.contains(&DesignerTab::Options));
+        assert!(!spec.tabs.contains(&DesignerTab::Comment));
         assert!(!spec.tabs.contains(&DesignerTab::UniqueKeys));
         assert!(
             spec.column_options

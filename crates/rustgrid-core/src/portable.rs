@@ -5,8 +5,7 @@
 //! across engines needs a target definition whose types the target driver can render. This module
 //! classifies a source column into a small logical type, then renders that logical type in the
 //! target dialect. It is deliberately conservative: expressions that cannot be translated
-//! (generated columns, check constraints, rules, partitioning, triggers) are dropped rather than
-//! copied as invalid SQL.
+//! (generated columns, check constraints, triggers) are dropped rather than copied as invalid SQL.
 
 use crate::dialect::DriverDialect;
 use crate::model::{ColumnDef, ForeignKeyDef, IndexDef, TableOptions, TableSchema, UniqueKeyDef};
@@ -45,8 +44,8 @@ pub enum LogicalType {
 /// Map a source table definition into a target dialect's definition.
 ///
 /// Columns, primary keys, secondary indexes, unique keys and foreign keys are kept. Generated
-/// expressions, checks, exclusion constraints, rules, partitioning and triggers are cleared
-/// because their SQL is dialect-specific. The target driver still generates the final DDL, so a
+/// expressions, checks and triggers are cleared because their SQL is dialect-specific. The target
+/// driver still generates the final DDL, so a
 /// target-specific default (e.g. `IDENTITY(1,1)`) comes from the mapped `ColumnDef` flags.
 pub fn map_schema(
     schema: &TableSchema,
@@ -99,11 +98,8 @@ pub fn map_schema(
         indexes,
         unique_keys,
         checks: Vec::new(),
-        excludes: Vec::new(),
-        rules: Vec::new(),
         foreign_keys,
         triggers: Vec::new(),
-        partitioning: String::new(),
         options: TableOptions {
             engine: if matches!(target, DriverDialect::Mysql) {
                 schema.options.engine.clone()
@@ -1001,7 +997,6 @@ mod tests {
                 name: "ck".to_string(),
                 expression: "value <> ''".to_string(),
             }],
-            partitioning: "PARTITION BY HASH(id)".to_string(),
             triggers: vec![crate::model::TriggerDef {
                 name: "trg".to_string(),
                 timing: "BEFORE".to_string(),
@@ -1013,6 +1008,5 @@ mod tests {
         let mapped = map_schema(&schema, DriverDialect::Mysql, DriverDialect::Oracle);
         assert!(mapped.checks.is_empty());
         assert!(mapped.triggers.is_empty());
-        assert!(mapped.partitioning.is_empty());
     }
 }

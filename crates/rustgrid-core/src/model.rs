@@ -704,24 +704,6 @@ pub struct ForeignKeyDef {
     pub on_update: String,
 }
 
-/// One PostgreSQL exclusion constraint.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ExcludeDef {
-    pub name: String,
-    /// The constraint body returned by `pg_get_constraintdef`, e.g.
-    /// `EXCLUDE USING gist (room WITH =, during WITH &&)`.
-    pub definition: String,
-    pub comment: String,
-}
-
-/// One PostgreSQL rewrite rule.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct RuleDef {
-    pub name: String,
-    /// The complete `CREATE RULE` statement returned by `pg_get_ruledef`.
-    pub definition: String,
-}
-
 /// One trigger of a table.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TriggerDef {
@@ -752,13 +734,8 @@ pub struct TableSchema {
     pub indexes: Vec<IndexDef>,
     pub unique_keys: Vec<UniqueKeyDef>,
     pub checks: Vec<CheckDef>,
-    pub excludes: Vec<ExcludeDef>,
-    pub rules: Vec<RuleDef>,
     pub foreign_keys: Vec<ForeignKeyDef>,
     pub triggers: Vec<TriggerDef>,
-    /// MySQL/MariaDB's complete `PARTITION BY …` clause, empty when the table is not partitioned.
-    /// Kept as one string so the designer can preserve methods and options it does not model.
-    pub partitioning: String,
     pub options: TableOptions,
 }
 

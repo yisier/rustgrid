@@ -1007,11 +1007,8 @@ impl Connection for SqliteConnection {
             indexes,
             unique_keys: Vec::new(),
             checks: Vec::new(),
-            excludes: Vec::new(),
-            rules: Vec::new(),
             foreign_keys,
             triggers,
-            partitioning: String::new(),
             options: TableOptions {
                 engine: "SQLite".to_string(),
                 charset: "UTF-8".to_string(),

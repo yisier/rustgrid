@@ -2387,10 +2387,6 @@ enum DesignDeleteKind {
     UniqueKeys,
     /// The check-constraint grid.
     Checks,
-    /// PostgreSQL's exclusion-constraint grid.
-    Excludes,
-    /// PostgreSQL's rewrite-rule grid.
-    Rules,
     /// The trigger grid.
     Triggers,
 }

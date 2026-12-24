@@ -285,11 +285,8 @@ impl MysqlConnection {
             indexes,
             unique_keys: Vec::new(),
             checks: Vec::new(),
-            excludes: Vec::new(),
-            rules: Vec::new(),
             foreign_keys: Vec::new(),
             triggers: Vec::new(),
-            partitioning: String::new(),
             options,
         })
     }
@@ -2399,32 +2396,13 @@ impl Connection for MysqlConnection {
             })
             .collect();
 
-        let partition_rows = self
-            .metadata_rows(
-                &mut connection,
-                database,
-                "SELECT partition_name, partition_method, partition_expression, \
-                        partition_description, subpartition_name, subpartition_method, \
-                        subpartition_expression \
-                 FROM information_schema.partitions \
-                 WHERE table_schema = ? AND table_name = ? AND partition_name IS NOT NULL \
-                 ORDER BY partition_ordinal_position, subpartition_ordinal_position",
-                &[database, table],
-            )
-            .await
-            .unwrap_or_default();
-        let partitioning = partition_clause(&partition_rows);
-
         Ok(TableSchema {
             columns,
             indexes,
             unique_keys: Vec::new(),
             checks,
-            excludes: Vec::new(),
-            rules: Vec::new(),
             foreign_keys,
             triggers,
-            partitioning,
             options,
         })
     }
@@ -2666,75 +2644,6 @@ fn trigger_sql(
     statements
 }
 
-/// Rebuild the `PARTITION BY …` clause from `information_schema.partitions`.
-///
-/// Subpartitioned tables are deliberately left as an empty clause: the top-level rows alone cannot
-/// describe the subpartition values, and writing a partial clause would repartition (and could lose)
-/// the table when some unrelated property is saved. An empty clause means "leave partitioning
-/// alone" — an existing partitioned table keeps its partitioning under a normal `ALTER TABLE`.
-fn partition_clause(rows: &[MySqlRow]) -> String {
-    let mut method = String::new();
-    let mut expression = String::new();
-    let mut subpartitioned = false;
-    let mut partitions: Vec<(String, String)> = Vec::new();
-    for row in rows {
-        let name: Option<String> = row.try_get(0).unwrap_or(None);
-        let Some(name) = name else { continue };
-        if method.is_empty() {
-            method = row
-                .try_get::<Option<String>, _>(1)
-                .unwrap_or(None)
-                .unwrap_or_default();
-            expression = row
-                .try_get::<Option<String>, _>(2)
-                .unwrap_or(None)
-                .unwrap_or_default();
-        }
-        if row
-            .try_get::<Option<String>, _>(4)
-            .unwrap_or(None)
-            .is_some()
-        {
-            subpartitioned = true;
-        }
-        if !partitions.iter().any(|(candidate, _)| candidate == &name) {
-            let description: Option<String> = row.try_get(3).unwrap_or(None);
-            partitions.push((name, description.unwrap_or_default()));
-        }
-    }
-    if method.is_empty() || subpartitioned {
-        return String::new();
-    }
-    let mut clause = format!("PARTITION BY {method} ({})", expression.trim());
-    if method.contains("RANGE") || method.contains("LIST") {
-        let definitions = partitions
-            .iter()
-            .map(|(name, description)| {
-                let values = if method.contains("LIST") {
-                    format!("IN ({description})")
-                } else {
-                    format!("LESS THAN ({description})")
-                };
-                format!("PARTITION {} VALUES {values}", quote_identifier(name))
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        clause.push_str(&format!(" ({definitions})"));
-    } else {
-        clause.push_str(&format!(" PARTITIONS {}", partitions.len()));
-    }
-    clause
-}
-
-fn partition_by_sql(clause: &str) -> String {
-    let clause = clause.trim().trim_end_matches(';').trim();
-    if clause.to_ascii_uppercase().starts_with("PARTITION BY") {
-        clause.to_string()
-    } else {
-        format!("PARTITION BY {clause}")
-    }
-}
-
 /// Build the DDL that turns `original` into `modified`; exposed free so it can be unit tested
 /// without a live pool.
 fn schema_sql(
@@ -2773,10 +2682,6 @@ fn schema_sql(
         if !options.is_empty() {
             sql.push(' ');
             sql.push_str(&options);
-        }
-        if !modified.partitioning.trim().is_empty() {
-            sql.push(' ');
-            sql.push_str(&partition_by_sql(&modified.partitioning));
         }
         sql.push(';');
         return sql;
@@ -2910,14 +2815,6 @@ fn schema_sql(
         let options = table_options_sql(&modified.options);
         if !options.is_empty() {
             clauses.push(options);
-        }
-    }
-
-    if original.partitioning != modified.partitioning {
-        if modified.partitioning.trim().is_empty() {
-            clauses.push("REMOVE PARTITIONING".to_string());
-        } else {
-            clauses.push(partition_by_sql(&modified.partitioning));
         }
     }
 
@@ -5371,48 +5268,6 @@ mod tests {
         let added = trigger_sql("db", "t", None, &modified);
         assert_eq!(added.len(), 1);
         assert!(added[0].starts_with("CREATE TRIGGER"));
-    }
-
-    #[test]
-    fn creates_alters_and_removes_partitioning() {
-        let mut schema = TableSchema {
-            columns: vec![ColumnDef {
-                name: "id".to_string(),
-                data_type: "int".to_string(),
-                nullable: false,
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        schema.partitioning =
-            "PARTITION BY RANGE (`id`) (PARTITION p0 VALUES LESS THAN (10))".to_string();
-
-        let sql = schema_sql(Engine::MySql, "db", "t", None, &schema);
-        assert!(
-            sql.contains("PARTITION BY RANGE (`id`) (PARTITION p0 VALUES LESS THAN (10))"),
-            "{sql}"
-        );
-
-        let original = schema.clone();
-        let mut modified = original.clone();
-        modified.partitioning = "PARTITION BY HASH (`id`) PARTITIONS 4".to_string();
-        let sql = schema_sql(Engine::MySql, "db", "t", Some(&original), &modified);
-        assert!(
-            sql.contains("PARTITION BY HASH (`id`) PARTITIONS 4"),
-            "{sql}"
-        );
-
-        modified.partitioning.clear();
-        let sql = schema_sql(Engine::MySql, "db", "t", Some(&original), &modified);
-        assert!(sql.contains("REMOVE PARTITIONING"), "{sql}");
-
-        // A clause typed without the leading PARTITION BY still renders correctly.
-        modified.partitioning = "HASH (`id`) PARTITIONS 2".to_string();
-        let sql = schema_sql(Engine::MySql, "db", "t", Some(&original), &modified);
-        assert!(
-            sql.contains("PARTITION BY HASH (`id`) PARTITIONS 2"),
-            "{sql}"
-        );
     }
 
     #[test]

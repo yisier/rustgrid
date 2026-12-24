@@ -4,9 +4,9 @@ use async_trait::async_trait;
 use rustgrid_core::{
     AccountKind, AutoIncrementRule, Connection, ConnectionConfig, DatabaseEditorSpec,
     DefaultSuggestion, DesignerColumnOption, DesignerFieldColumn, DesignerIndexColumn,
-    DesignerIndexKind, DesignerOptionField, DesignerTab, Driver, DriverCapabilities,
-    DriverCapability, DriverDescriptor, DriverDialect, DriverIconStyle, DriverId, Error, Result,
-    TableDesignerSpec, TlsMode, TriggerDefinition, UserEditorSpec,
+    DesignerIndexKind, DesignerTab, Driver, DriverCapabilities, DriverCapability, DriverDescriptor,
+    DriverDialect, DriverIconStyle, DriverId, Error, Result, TableDesignerSpec, TlsMode,
+    TriggerDefinition, UserEditorSpec,
 };
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{PgPool, Row};
@@ -91,10 +91,10 @@ impl Driver for PostgresDriver {
     fn descriptor(&self) -> DriverDescriptor {
         DriverDescriptor {
             // PostgreSQL's designer writes columns, indexes, foreign keys and comments; its table
-            // charset/collation/auto-increment are not applied, so 选项 shows the comment only. A
-            // column carries no collation or generated-column control, but 自动递增 opens the
-            // identity sequence's generation mode, start and increment (serial is read into the
-            // same flag without an identity).
+            // charset/collation/auto-increment are not applied, so the table comment lives on its
+            // own 注释 tab. A column carries no collation or generated-column control, but 自动递增
+            // opens the identity sequence's generation mode, start and increment (serial is read
+            // into the same flag without an identity).
             table_designer: TableDesignerSpec {
                 tabs: vec![
                     DesignerTab::Fields,
@@ -102,10 +102,7 @@ impl Driver for PostgresDriver {
                     DesignerTab::ForeignKeys,
                     DesignerTab::UniqueKeys,
                     DesignerTab::Checks,
-                    DesignerTab::Excludes,
-                    DesignerTab::Rules,
                     DesignerTab::Triggers,
-                    DesignerTab::Options,
                     DesignerTab::Comment,
                     DesignerTab::Ddl,
                     DesignerTab::Sql,
@@ -125,7 +122,7 @@ impl Driver for PostgresDriver {
                     DesignerFieldColumn::Key,
                     DesignerFieldColumn::Comment,
                 ],
-                option_fields: vec![DesignerOptionField::Comment],
+                option_fields: Vec::new(),
                 default_suggestions: vec![
                     DefaultSuggestion::for_types(
                         "CURRENT_TIMESTAMP",
@@ -355,4 +352,19 @@ fn map_connect_error(error: sqlx::Error) -> Error {
         return Error::Authentication(error.to_string());
     }
     Error::Connection(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn designer_keeps_a_comment_tab_without_the_removed_tabs() {
+        let designer = PostgresDriver::new().descriptor().table_designer;
+        assert!(designer.tabs.contains(&DesignerTab::Comment));
+        assert!(!designer.tabs.contains(&DesignerTab::Options));
+        assert!(designer.tabs.contains(&DesignerTab::UniqueKeys));
+        assert!(designer.tabs.contains(&DesignerTab::Checks));
+        assert!(designer.tabs.contains(&DesignerTab::Triggers));
+    }
 }

@@ -1617,11 +1617,8 @@ impl Connection for SqlServerConnection {
             indexes,
             unique_keys,
             checks,
-            excludes: Vec::new(),
-            rules: Vec::new(),
             foreign_keys,
             triggers,
-            partitioning: String::new(),
             options: TableOptions {
                 engine: String::new(),
                 charset: String::new(),

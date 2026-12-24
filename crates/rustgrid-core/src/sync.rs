@@ -270,8 +270,8 @@ pub fn diff_columns(source: &[ColumnDef], target: &[ColumnDef]) -> Vec<SchemaCha
 }
 
 /// Compare two complete table definitions: the columns (see [`diff_columns`]) plus everything the
-/// driver's `table_schema_sql` also applies — indexes, unique keys, checks, foreign keys,
-/// exclusion constraints, rules, partitioning and the table options. An object-level entry names
+/// driver's `table_schema_sql` also applies — indexes, unique keys, checks, foreign keys and the
+/// table options. An object-level entry names
 /// the object in `column` (`INDEX \`idx\``) and carries no type text.
 ///
 /// Without this, a table whose only difference was an index or a collation reported "no changes",
@@ -311,30 +311,6 @@ pub fn diff_schema(source: &TableSchema, target: &TableSchema) -> Vec<SchemaChan
         "FOREIGN KEY",
         &mut changes,
     );
-    diff_named(
-        &source.excludes,
-        &target.excludes,
-        |exclude| exclude.name.clone(),
-        |_| true,
-        "EXCLUDE",
-        &mut changes,
-    );
-    diff_named(
-        &source.rules,
-        &target.rules,
-        |rule| rule.name.clone(),
-        |_| true,
-        "RULE",
-        &mut changes,
-    );
-    if source.partitioning.trim() != target.partitioning.trim() {
-        changes.push(SchemaChange {
-            kind: SchemaChangeKind::Modified,
-            column: "PARTITIONING".to_string(),
-            source_type: String::new(),
-            target_type: String::new(),
-        });
-    }
     // `AUTO_INCREMENT` is a counter, not a definition: the server may report a different next
     // value on each side without the tables differing, and lowering it is impossible once the rows
     // exist. Comparing it made such a table look different forever.

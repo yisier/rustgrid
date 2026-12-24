@@ -20,8 +20,9 @@ use crate::engine::Engine;
 use rustgrid_tunnel::Tunnel;
 
 /// The MySQL-protocol designer shape: MySQL/MariaDB's default (indexes carry uniqueness, so no
-/// 唯一键 tab) plus the 检查 tab both engines support since MySQL 8.0.16 / MariaDB 10.2 and the
-/// 触发器 tab (the shared trigger model plus the MySQL `DROP`/`CREATE TRIGGER` diff).
+/// 唯一键 tab; 选项 already includes the table comment, so no separate 注释 tab) plus the 检查 tab
+/// both engines support since MySQL 8.0.16 / MariaDB 10.2 and the 触发器 tab (the shared trigger
+/// model plus the MySQL `DROP`/`CREATE TRIGGER` diff).
 fn mysql_table_designer() -> TableDesignerSpec {
     let mut spec = TableDesignerSpec::default();
     let position = spec
@@ -31,7 +32,6 @@ fn mysql_table_designer() -> TableDesignerSpec {
         .unwrap_or(spec.tabs.len());
     spec.tabs.insert(position, DesignerTab::Checks);
     spec.tabs.insert(position + 1, DesignerTab::Triggers);
-    spec.tabs.insert(position + 2, DesignerTab::Partition);
     // MySQL rejects a `varchar` without a size; picking one from the type list fills the 长度
     // cell with 255 (Navicat's default) instead of leaving an invalid definition behind.
     spec.length_default = Some(ColumnLengthDefault {
@@ -481,6 +481,20 @@ mod tests {
         );
         assert!(driver.supports_table_designer(&mysql));
         assert!(driver.supports_backup(&mysql));
+    }
+
+    #[test]
+    fn the_designer_merges_options_and_comment() {
+        let designer = MysqlDriver::new().descriptor().table_designer;
+        assert!(designer.tabs.contains(&DesignerTab::Options));
+        assert!(designer.tabs.contains(&DesignerTab::Checks));
+        assert!(designer.tabs.contains(&DesignerTab::Triggers));
+        assert!(!designer.tabs.contains(&DesignerTab::Comment));
+        assert!(
+            designer
+                .option_fields
+                .contains(&rustgrid_core::DesignerOptionField::Comment)
+        );
     }
 
     #[test]

@@ -570,6 +570,71 @@ async fn live_designer_round_trips_a_table() {
         .expect("drop the scratch table");
 }
 
+/// The designer no longer edits partitioning. Loading a partitioned table must still work, and an
+/// option/comment-only save must leave its partitioning untouched on the server.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires a live MySQL server (set RUSTGRID_MYSQL_PASSWORD)"]
+async fn live_designer_preserves_existing_partitioning() {
+    let driver = rustgrid_mysql::MysqlDriver::new();
+    let connection = driver
+        .connect(&config())
+        .await
+        .expect("connect to the live server");
+    let database = "rustgrid_live";
+    connection
+        .execute_query(None, &format!("CREATE DATABASE IF NOT EXISTS `{database}`"))
+        .await
+        .expect("create the scratch database");
+    let _ = connection.list_tables(database).await;
+    let table = "rustgrid_partitioned";
+    let _ = connection.drop_table(database, table).await;
+    connection
+        .execute_query(
+            Some(database),
+            &format!(
+                "CREATE TABLE `{table}` (\
+                 `id` int NOT NULL, `name` varchar(32) DEFAULT NULL, PRIMARY KEY (`id`)) \
+                 ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='before' \
+                 PARTITION BY RANGE (`id`) (\
+                 PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN (100))"
+            ),
+        )
+        .await
+        .expect("create the partitioned table");
+
+    let loaded = connection
+        .table_schema(database, table)
+        .await
+        .expect("load the partitioned table");
+    assert_eq!(loaded.options.comment, "before");
+    let mut modified = loaded.clone();
+    modified.options.comment = "after".to_string();
+    connection
+        .save_table_schema(database, table, Some(&loaded), &modified)
+        .await
+        .expect("save the table comment");
+
+    let reloaded = connection
+        .table_schema(database, table)
+        .await
+        .expect("reload the partitioned table");
+    assert_eq!(reloaded.options.comment, "after");
+    let ddl = connection
+        .object_ddl(database, table, false)
+        .await
+        .expect("read object DDL")
+        .unwrap_or_default();
+    assert!(
+        ddl.contains("PARTITION BY RANGE"),
+        "partitioning must survive an option-only save: {ddl}"
+    );
+    connection
+        .drop_table(database, table)
+        .await
+        .expect("drop the scratch table");
+    connection.close().await.expect("close");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires a live MySQL server"]
 async fn live_auth_failure_maps_to_authentication() {

@@ -526,6 +526,100 @@ async fn designer_round_trips_a_table() {
     connection.close().await.unwrap();
 }
 
+/// The designer no longer models PostgreSQL rules or exclusion constraints. A table carrying both
+/// must still load, and saving another property must leave the rule and constraint untouched.
+#[tokio::test]
+#[ignore = "requires a live PostgreSQL (RUSTGRID_PG_*)"]
+async fn designer_preserves_existing_rules_and_exclusions() {
+    let config = config();
+    let database = config
+        .database
+        .clone()
+        .unwrap_or_else(|| "postgres".to_string());
+    let connection = PostgresDriver::new()
+        .connect(&config)
+        .await
+        .expect("connect");
+    let table = "public.rustgrid_legacy_objects";
+    let _ = connection
+        .execute_query(
+            Some(&database),
+            &format!("DROP TABLE IF EXISTS {table} CASCADE"),
+        )
+        .await;
+    connection
+        .execute_query(
+            Some(&database),
+            &format!(
+                "CREATE TABLE {table} (\
+                 id integer PRIMARY KEY, code text NOT NULL, during tsrange NOT NULL, \
+                 CONSTRAINT ex_no_overlap EXCLUDE USING gist (during WITH &&))"
+            ),
+        )
+        .await
+        .expect("create table with an exclusion constraint");
+    connection
+        .execute_query(
+            Some(&database),
+            &format!("CREATE RULE r_no_delete AS ON DELETE TO {table} DO INSTEAD NOTHING"),
+        )
+        .await
+        .expect("create a rewrite rule");
+
+    let loaded = connection
+        .table_schema(&database, table)
+        .await
+        .expect("load a table with a rule and exclusion constraint");
+    assert!(loaded.columns.iter().any(|column| column.name == "code"));
+    let mut modified = loaded.clone();
+    modified.options.comment = "edited".to_string();
+    connection
+        .save_table_schema(&database, table, Some(&loaded), &modified)
+        .await
+        .expect("save the table comment");
+
+    let reloaded = connection
+        .table_schema(&database, table)
+        .await
+        .expect("reload the table");
+    assert_eq!(reloaded.options.comment, "edited");
+    let exclusions: i64 = connection
+        .execute_query(
+            Some(&database),
+            &format!(
+                "SELECT count(*) FROM pg_constraint \
+                 WHERE conrelid = '{table}'::regclass \
+                   AND conname = 'ex_no_overlap' AND contype = 'x'"
+            ),
+        )
+        .await
+        .expect("query the exclusion constraint")
+        .rows[0][0]
+        .as_display()
+        .parse()
+        .expect("count");
+    assert_eq!(exclusions, 1, "the exclusion constraint must be preserved");
+    let rules: i64 = connection
+        .execute_query(
+            Some(&database),
+            &format!(
+                "SELECT count(*) FROM pg_rewrite r JOIN pg_class c ON c.oid = r.ev_class \
+                 WHERE c.oid = '{table}'::regclass AND r.rulename = 'r_no_delete'"
+            ),
+        )
+        .await
+        .expect("query the rewrite rule")
+        .rows[0][0]
+        .as_display()
+        .parse()
+        .expect("count");
+    assert_eq!(rules, 1, "the rewrite rule must be preserved");
+    let _ = connection
+        .execute_query(Some(&database), &format!("DROP TABLE {table} CASCADE"))
+        .await;
+    connection.close().await.unwrap();
+}
+
 /// Regression for the query editor showing no result grid on PostgreSQL: the pinned script
 /// session must report result sets, not only row counts.
 #[tokio::test]

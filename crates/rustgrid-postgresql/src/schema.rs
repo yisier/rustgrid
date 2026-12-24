@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use rustgrid_core::{
-    CheckDef, ColumnDef, ExcludeDef, ForeignKeyDef, IndexColumnDef, IndexDef, Result, RuleDef,
-    TableOptions, TableSchema, TriggerDef, UniqueKeyDef,
+    CheckDef, ColumnDef, ForeignKeyDef, IndexColumnDef, IndexDef, Result, TableOptions,
+    TableSchema, TriggerDef, UniqueKeyDef,
 };
 use sqlx::{AssertSqlSafe, Row};
 
@@ -310,31 +310,6 @@ fn check_sql(check: &CheckDef) -> String {
     }
 }
 
-fn exclude_sql(exclude: &ExcludeDef) -> String {
-    let body = exclude.definition.trim();
-    if exclude.name.trim().is_empty() {
-        body.to_string()
-    } else {
-        format!("CONSTRAINT {} {body}", quote_identifier(&exclude.name))
-    }
-}
-
-fn exclude_comment_sql(schema_name: &str, table: &str, exclude: &ExcludeDef) -> Option<String> {
-    (!exclude.comment.trim().is_empty()).then(|| {
-        format!(
-            "COMMENT ON CONSTRAINT {} ON {} IS {}",
-            quote_identifier(&exclude.name),
-            qualify(schema_name, table),
-            quote_literal(exclude.comment.trim())
-        )
-    })
-}
-
-fn rule_statement(rule: &RuleDef) -> Option<String> {
-    let statement = rule.definition.trim().trim_end_matches(';').trim_end();
-    (!statement.is_empty()).then(|| statement.to_string())
-}
-
 pub(crate) async fn table_schema(
     connection: &PostgresConnection,
     database: &str,
@@ -592,54 +567,6 @@ pub(crate) async fn table_schema(
         })
         .collect();
 
-    let exclude_rows = sqlx::query(
-        "SELECT con.conname, pg_get_constraintdef(con.oid, true), \
-                obj_description(con.oid, 'pg_constraint') \
-         FROM pg_constraint con \
-         JOIN pg_class c ON c.oid = con.conrelid \
-         JOIN pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = $1 AND c.relname = $2 AND con.contype = 'x' \
-         ORDER BY con.conname",
-    )
-    .bind(&schema_name)
-    .bind(&bare)
-    .fetch_all(&pool)
-    .await
-    .map_err(map_query_error)?;
-    let excludes = exclude_rows
-        .iter()
-        .map(|row| ExcludeDef {
-            name: row.try_get(0).unwrap_or_default(),
-            definition: row.try_get(1).unwrap_or_default(),
-            comment: row
-                .try_get::<Option<String>, _>(2)
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-        })
-        .collect();
-
-    let rule_rows = sqlx::query(
-        "SELECT r.rulename, pg_get_ruledef(r.oid, true) \
-         FROM pg_rewrite r \
-         JOIN pg_class c ON c.oid = r.ev_class \
-         JOIN pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = $1 AND c.relname = $2 AND r.rulename <> '_RETURN' \
-         ORDER BY r.rulename",
-    )
-    .bind(&schema_name)
-    .bind(&bare)
-    .fetch_all(&pool)
-    .await
-    .map_err(map_query_error)?;
-    let rules = rule_rows
-        .iter()
-        .map(|row| RuleDef {
-            name: row.try_get(0).unwrap_or_default(),
-            definition: row.try_get(1).unwrap_or_default(),
-        })
-        .collect();
-
     let trigger_rows = sqlx::query(
         "SELECT t.tgname, pg_get_triggerdef(t.oid) \
          FROM pg_trigger t \
@@ -681,11 +608,8 @@ pub(crate) async fn table_schema(
         indexes,
         unique_keys,
         checks,
-        excludes,
-        rules,
         foreign_keys,
         triggers,
-        partitioning: String::new(),
         options: TableOptions {
             comment,
             ..Default::default()
@@ -778,11 +702,6 @@ fn comment_statements(schema_name: &str, table: &str, schema: &TableSchema) -> V
                 quote_identifier(&column.name),
                 quote_literal(column.comment.trim())
             ));
-        }
-    }
-    for exclude in &schema.excludes {
-        if let Some(statement) = exclude_comment_sql(schema_name, table, exclude) {
-            statements.push(statement);
         }
     }
     statements
@@ -879,11 +798,6 @@ pub(crate) fn table_schema_sql(
                 definitions.push(check_sql(check));
             }
         }
-        for exclude in &modified.excludes {
-            if !exclude.definition.trim().is_empty() {
-                definitions.push(exclude_sql(exclude));
-            }
-        }
         for foreign_key in &modified.foreign_keys {
             definitions.push(foreign_key_sql(foreign_key));
         }
@@ -905,7 +819,6 @@ pub(crate) fn table_schema_sql(
             }
         }
         statements.extend(comment_statements(schema_name, table, modified));
-        statements.extend(modified.rules.iter().filter_map(rule_statement));
         return statements.join(";\n");
     };
 
@@ -967,30 +880,6 @@ pub(crate) fn table_schema_sql(
         .filter(|check| !check.name.trim().is_empty())
         .map(|check| (check.name.as_str(), check))
         .collect();
-    let original_excludes: HashMap<&str, &ExcludeDef> = original
-        .excludes
-        .iter()
-        .filter(|exclude| !exclude.name.trim().is_empty())
-        .map(|exclude| (exclude.name.as_str(), exclude))
-        .collect();
-    let modified_excludes: HashMap<&str, &ExcludeDef> = modified
-        .excludes
-        .iter()
-        .filter(|exclude| !exclude.name.trim().is_empty())
-        .map(|exclude| (exclude.name.as_str(), exclude))
-        .collect();
-    let original_rules: HashMap<&str, &RuleDef> = original
-        .rules
-        .iter()
-        .filter(|rule| !rule.name.trim().is_empty())
-        .map(|rule| (rule.name.as_str(), rule))
-        .collect();
-    let modified_rules: HashMap<&str, &RuleDef> = modified
-        .rules
-        .iter()
-        .filter(|rule| !rule.name.trim().is_empty())
-        .map(|rule| (rule.name.as_str(), rule))
-        .collect();
 
     // Constraints and indexes are dropped before columns and re-added at the end: PostgreSQL
     // refuses to drop a column a constraint still uses, and `DROP COLUMN` would already remove an
@@ -1034,34 +923,6 @@ pub(crate) fn table_schema_sql(
             statements.push(format!(
                 "ALTER TABLE {qualified} DROP CONSTRAINT {}",
                 quote_identifier(&check.name)
-            ));
-        }
-    }
-    for exclude in &original.excludes {
-        if exclude.name.trim().is_empty() {
-            continue;
-        }
-        let unchanged = modified_excludes
-            .get(exclude.name.as_str())
-            .is_some_and(|candidate| *candidate == exclude);
-        if !unchanged {
-            statements.push(format!(
-                "ALTER TABLE {qualified} DROP CONSTRAINT {}",
-                quote_identifier(&exclude.name)
-            ));
-        }
-    }
-    for rule in &original.rules {
-        if rule.name.trim().is_empty() {
-            continue;
-        }
-        let unchanged = modified_rules
-            .get(rule.name.as_str())
-            .is_some_and(|candidate| *candidate == rule);
-        if !unchanged {
-            statements.push(format!(
-                "DROP RULE IF EXISTS {} ON {qualified}",
-                quote_identifier(&rule.name)
             ));
         }
     }
@@ -1293,35 +1154,6 @@ pub(crate) fn table_schema_sql(
         }
     }
 
-    for exclude in &modified.excludes {
-        if exclude.name.trim().is_empty() || exclude.definition.trim().is_empty() {
-            continue;
-        }
-        let unchanged = original_excludes
-            .get(exclude.name.as_str())
-            .is_some_and(|candidate| *candidate == exclude);
-        if !unchanged {
-            statements.push(format!(
-                "ALTER TABLE {qualified} ADD {}",
-                exclude_sql(exclude)
-            ));
-        }
-        let comment_changed = !unchanged
-            || original_excludes
-                .get(exclude.name.as_str())
-                .is_none_or(|previous| previous.comment != exclude.comment);
-        if comment_changed {
-            statements.push(if exclude.comment.trim().is_empty() {
-                format!(
-                    "COMMENT ON CONSTRAINT {} ON {qualified} IS NULL",
-                    quote_identifier(&exclude.name)
-                )
-            } else {
-                exclude_comment_sql(schema_name, table, exclude).unwrap_or_default()
-            });
-        }
-    }
-
     for foreign_key in &modified.foreign_keys {
         if foreign_key.name.trim().is_empty() {
             continue;
@@ -1334,18 +1166,6 @@ pub(crate) fn table_schema_sql(
                 "ALTER TABLE {qualified} ADD {}",
                 foreign_key_sql(foreign_key)
             ));
-        }
-    }
-
-    for rule in &modified.rules {
-        if rule.definition.trim().is_empty() {
-            continue;
-        }
-        let unchanged = original_rules
-            .get(rule.name.as_str())
-            .is_some_and(|candidate| *candidate == rule);
-        if !unchanged && let Some(statement) = rule_statement(rule) {
-            statements.push(statement);
         }
     }
 
@@ -1505,73 +1325,6 @@ mod tests {
         let sql = trigger_sql("public", "t", Some(&original), &modified);
         assert_eq!(sql[0], "DROP TRIGGER IF EXISTS \"trg\" ON \"public\".\"t\"");
         assert!(sql[1].contains("AFTER UPDATE"), "{sql:?}");
-    }
-
-    #[test]
-    fn builds_exclusion_constraints_and_rules() {
-        let mut schema = TableSchema {
-            columns: vec![ColumnDef {
-                name: "room".to_string(),
-                data_type: "integer".to_string(),
-                nullable: false,
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        schema.excludes.push(ExcludeDef {
-            name: "ex_room".to_string(),
-            definition: "EXCLUDE USING gist (room WITH =)".to_string(),
-            comment: "one booking per room".to_string(),
-        });
-        schema.rules.push(RuleDef {
-            name: "r_ignore".to_string(),
-            definition: "CREATE RULE r_ignore AS ON INSERT TO public.t DO INSTEAD NOTHING;"
-                .to_string(),
-        });
-
-        let sql = table_schema_sql("public", "t", None, &schema, true);
-        assert!(
-            sql.contains("CONSTRAINT \"ex_room\" EXCLUDE USING gist (room WITH =)"),
-            "{sql}"
-        );
-        assert!(
-            sql.contains(
-                "COMMENT ON CONSTRAINT \"ex_room\" ON \"public\".\"t\" IS 'one booking per room'"
-            ),
-            "{sql}"
-        );
-        assert!(
-            sql.contains("CREATE RULE r_ignore AS ON INSERT TO public.t DO INSTEAD NOTHING"),
-            "{sql}"
-        );
-
-        let original = schema.clone();
-        let mut modified = original.clone();
-        modified.excludes[0].definition =
-            "EXCLUDE USING gist (room WITH =, during WITH &&)".to_string();
-        modified.rules.clear();
-        let sql = table_schema_sql("public", "t", Some(&original), &modified, true);
-        assert!(
-            sql.contains("ALTER TABLE \"public\".\"t\" DROP CONSTRAINT \"ex_room\""),
-            "{sql}"
-        );
-        assert!(
-            sql.contains(
-                "ADD CONSTRAINT \"ex_room\" EXCLUDE USING gist (room WITH =, during WITH &&)"
-            ),
-            "{sql}"
-        );
-        // Dropping and recreating the constraint loses its comment, so the comment is re-applied.
-        assert!(
-            sql.contains(
-                "COMMENT ON CONSTRAINT \"ex_room\" ON \"public\".\"t\" IS 'one booking per room'"
-            ),
-            "{sql}"
-        );
-        assert!(
-            sql.contains("DROP RULE IF EXISTS \"r_ignore\" ON \"public\".\"t\""),
-            "{sql}"
-        );
     }
 
     #[test]

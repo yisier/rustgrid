@@ -460,11 +460,8 @@ pub(crate) async fn table_schema(
                 indexes,
                 unique_keys,
                 checks,
-                excludes: Vec::new(),
-                rules: Vec::new(),
                 foreign_keys,
                 triggers,
-                partitioning: String::new(),
                 options: TableOptions {
                     comment,
                     ..Default::default()

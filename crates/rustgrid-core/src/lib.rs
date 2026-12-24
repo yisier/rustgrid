@@ -38,12 +38,12 @@ pub use error::{Error, Result};
 pub use extension::{ExtensionChange, ExtensionInfo, ExtensionVersionInfo};
 pub use model::{
     BackupObjectKind, CellValue, CheckDef, CollectionDefinition, ColumnDef, ColumnInfo,
-    ConnectionConfig, ConnectionProfile, DatabaseInfo, DatabaseOptions, DriverId, ExcludeDef,
-    FilterCondition, FilterConjunction, FilterGroup, FilterNode, FilterOperator, ForeignKeyDef,
-    IndexColumnDef, IndexDef, ObjectCreate, ObjectDump, ObjectKind, ObjectNamespace, PageRequest,
-    QueryResult, RowInsert, RowUpdate, RuleDef, SavedBackup, SavedBackupSelection, SavedQuery,
-    SavedTransfer, SortColumn, TableInfo, TableOptions, TablePage, TableSchema, TableStatus,
-    TransferMode, TriggerDef, UniqueKeyDef, reference_order,
+    ConnectionConfig, ConnectionProfile, DatabaseInfo, DatabaseOptions, DriverId, FilterCondition,
+    FilterConjunction, FilterGroup, FilterNode, FilterOperator, ForeignKeyDef, IndexColumnDef,
+    IndexDef, ObjectCreate, ObjectDump, ObjectKind, ObjectNamespace, PageRequest, QueryResult,
+    RowInsert, RowUpdate, SavedBackup, SavedBackupSelection, SavedQuery, SavedTransfer, SortColumn,
+    TableInfo, TableOptions, TablePage, TableSchema, TableStatus, TransferMode, TriggerDef,
+    UniqueKeyDef, reference_order,
 };
 pub use options::{ConnectionOptions, TlsMode, TlsOptions, TunnelAuth, TunnelKind, TunnelLayer};
 pub use portable::{LogicalType, map_schema, map_table_name};
