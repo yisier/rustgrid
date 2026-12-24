@@ -1234,6 +1234,140 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn hovering_a_truncated_completion_shows_its_full_comment_tooltip(cx: &mut TestAppContext) {
+        use crate::app::sql_completion::{
+            CompletionCatalog, CompletionSource, SqlCompletionProvider,
+        };
+        use gpui::{Background, point};
+        use gpui_kit::component::ActiveTheme as _;
+        use gpui_kit::test::TestQueryExt as _;
+        use std::time::Duration;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let full_comment = "客户订单编号，用于仓库每日对账和财务结算的完整说明文本";
+        let mut catalog = CompletionCatalog::default();
+        catalog
+            .tables
+            .insert((0, "appdb".to_string()), vec!["orders".to_string()]);
+        catalog.columns.insert(
+            (0, "appdb".to_string(), "orders".to_string()),
+            vec![(
+                "order_no".to_string(),
+                "int".to_string(),
+                full_comment.to_string(),
+            )],
+        );
+        let source = CompletionSource::new(Arc::new(RwLock::new(catalog))).with_scope(
+            Some(0),
+            Some("appdb".to_string()),
+            None,
+            false,
+            DriverDialect::Mysql,
+            false,
+        );
+        let provider: Rc<dyn gpui_kit::component::input::CompletionProvider> =
+            Rc::new(SqlCompletionProvider::new(source));
+        let harness = cx.update(|cx| {
+            cx.new(|cx| QueryPageHarness {
+                editor: cx.new(|cx| {
+                    SqlEditor::new(cx)
+                        .options(SqlEditorOptions {
+                            language: "sql".into(),
+                            line_number: false,
+                            ..Default::default()
+                        })
+                        .provider(provider)
+                }),
+                result_panel: false,
+            })
+        });
+        let (handle, harness) =
+            crate::app::open_test_window(cx, size(px(1000.0), px(600.0)), harness);
+        let mut cx = VisualTestContext::from_window(handle, cx);
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let editor = harness.read(cx).editor.clone();
+            editor.update(cx, |editor, cx| {
+                editor.set_text("SELECT * FROM orders WHERE", cx);
+                assert!(editor.focus(window, cx));
+            });
+            let _ = window.draw(cx);
+            let inner = editor.read(cx).state.clone().expect("editor state");
+            inner.update(cx, |state, cx| {
+                let end = state.value().len();
+                state.set_selected_range(end..end, cx);
+            });
+        });
+        cx.simulate_keystrokes("space");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let editor = harness.read(cx).editor.clone();
+            let editor = editor.read(cx);
+            let state = editor.state.as_ref().expect("editor state").read(cx);
+            let menu = state.completion_menu_state();
+            assert!(menu.open, "space after WHERE should open completion");
+            let item = &menu.items[0];
+            let detail = item.detail.as_deref().expect("column detail");
+            assert!(
+                detail.ends_with('…'),
+                "a long comment must be truncated in the row: {detail}"
+            );
+            assert_eq!(
+                item.documentation,
+                Some(lsp_types::Documentation::String(format!(
+                    "[int] orders #{full_comment}"
+                ))),
+                "the full comment must be carried for the hover tooltip"
+            );
+        });
+
+        let row = cx.update(|window, _| window.find_by_label("order_no").bounds());
+        assert!(row.size.width > px(0.) && row.size.height > px(0.));
+        let popover: Background = cx.update(|_, cx| cx.theme().tokens.popover.into());
+        let count_popover_quads = |cx: &mut VisualTestContext| {
+            cx.update(|window, _| {
+                window
+                    .painted_quads()
+                    .iter()
+                    .filter(|quad| quad.background == popover)
+                    .count()
+            })
+        };
+        let baseline = count_popover_quads(&mut cx);
+
+        cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let _ = window.draw(cx);
+        });
+        let shown = count_popover_quads(&mut cx);
+        assert!(
+            shown > baseline,
+            "hovering a truncated completion row must paint its tooltip \
+             (popover quads {baseline} -> {shown})"
+        );
+
+        cx.simulate_mouse_move(point(px(900.), px(520.)), None, Modifiers::default());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let _ = window.draw(cx);
+        });
+        assert_eq!(
+            count_popover_quads(&mut cx),
+            baseline,
+            "moving off the completion row hides its tooltip"
+        );
+    }
+
+    #[gpui_kit::test]
     fn editor_fills_its_slot_and_shrinks_when_the_result_panel_opens(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let harness = cx.update(|cx| {

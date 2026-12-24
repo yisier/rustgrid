@@ -3,7 +3,7 @@ use std::{ops::Range, rc::Rc};
 use gpui::{
     Action, AnyElement, App, AppContext, Context, DismissEvent, Empty, Entity, EventEmitter,
     HighlightStyle, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled, StyledText, Subscription,
+    RenderOnce, SharedString, Styled, StyledText, Subscription,
     WeakEntity, Window, deferred, div, prelude::FluentBuilder, px, rems,
 };
 use gpui_base::TestSupportExt as _;
@@ -59,7 +59,7 @@ use crate::{
     label::Label,
     list::{List, ListDelegate, ListEvent, ListState},
     menu::MenuItemElement,
-    tooltip::Tooltip,
+    tooltip::{ManagedTooltipExt as _, Tooltip},
 };
 
 struct ContextMenuDelegate {
@@ -187,10 +187,17 @@ impl RenderOnce for CompletionMenuItem {
         let content = div()
             .id(("completion-tooltip", self.ix))
             .w_full()
+            .h_full()
+            .flex()
+            .items_center()
             .child(content);
         let content = match tooltip {
-            Some(text) => content
-                .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx)),
+            // Managed tooltips render in the root's own above-popup layer. GPUI's native
+            // `.tooltip` paints in the main window, underneath the completion menu's
+            // beyond-window popup surface, so it would never be visible over this menu.
+            Some(text) => content.managed_tooltip(move |window, cx| {
+                Tooltip::new(text.clone()).build(window, cx)
+            }),
             None => content,
         };
 
