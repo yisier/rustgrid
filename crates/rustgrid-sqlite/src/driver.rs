@@ -76,6 +76,7 @@ impl Driver for SqliteDriver {
                     DesignerTab::Fields,
                     DesignerTab::Indexes,
                     DesignerTab::ForeignKeys,
+                    DesignerTab::Ddl,
                     DesignerTab::Sql,
                 ],
                 column_options: vec![

@@ -149,6 +149,7 @@ impl Driver for SqlServerDriver {
                     DesignerTab::Checks,
                     DesignerTab::Triggers,
                     DesignerTab::Comment,
+                    DesignerTab::Ddl,
                     DesignerTab::Sql,
                 ],
                 column_options: vec![

@@ -62,6 +62,7 @@ pub(crate) fn table_designer_spec() -> TableDesignerSpec {
             DesignerTab::Checks,
             DesignerTab::Triggers,
             DesignerTab::Comment,
+            DesignerTab::Ddl,
             DesignerTab::Sql,
         ],
         column_options: vec![

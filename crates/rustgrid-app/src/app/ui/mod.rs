@@ -14,7 +14,7 @@ use gpui::{
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::stepper::{Stepper, StepperItem};
-use gpui_kit::component::{Disableable, Sizable, Size};
+use gpui_kit::component::{Disableable, Selectable, Sizable, Size};
 
 use crate::theme::Theme;
 
@@ -191,6 +191,53 @@ pub(super) fn toolbar_item(
         .ghost()
         .compact()
         .small()
+        .disabled(!enabled)
+        .on_click(on_click)
+        .tooltip(tooltip)
+        .child(
+            svg()
+                .path(icon)
+                .w(px(16.0))
+                .h(px(16.0))
+                .flex_none()
+                .text_color(rgb(color)),
+        )
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(rgb(color))
+                .child(label),
+        )
+}
+
+/// [`toolbar_item`] that stays selected while `active`, for view toggles such as the DDL tab's
+/// Format switch. The selected state paints the kit's accent background and tints the icon/label
+/// with the theme's brand colour.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn toolbar_toggle(
+    id: impl Into<SharedString>,
+    icon: &'static str,
+    label: String,
+    active: bool,
+    enabled: bool,
+    theme: Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let tooltip = label.clone();
+    let selected = active && enabled;
+    let color = if !enabled {
+        theme.text_muted
+    } else if selected {
+        theme.brand
+    } else {
+        theme.text
+    };
+    Button::new(id.into())
+        .ghost()
+        .compact()
+        .small()
+        .selected(selected)
+        .toggled(selected)
         .disabled(!enabled)
         .on_click(on_click)
         .tooltip(tooltip)

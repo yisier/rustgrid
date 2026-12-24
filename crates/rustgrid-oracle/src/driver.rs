@@ -117,6 +117,7 @@ impl Driver for OracleDriver {
                     DesignerTab::Checks,
                     DesignerTab::Triggers,
                     DesignerTab::Comment,
+                    DesignerTab::Ddl,
                     DesignerTab::Sql,
                 ],
                 column_options: vec![

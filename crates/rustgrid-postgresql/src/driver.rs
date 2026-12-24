@@ -107,6 +107,7 @@ impl Driver for PostgresDriver {
                     DesignerTab::Triggers,
                     DesignerTab::Options,
                     DesignerTab::Comment,
+                    DesignerTab::Ddl,
                     DesignerTab::Sql,
                 ],
                 column_options: vec![

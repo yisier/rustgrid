@@ -1114,6 +1114,19 @@ pub(super) struct TableDesignView {
     /// The 预览 tab's read-only, syntax-highlighted editor. Kept across renders so its scroll
     /// position and selection survive.
     pub(super) preview_editor: Option<Entity<ui::SqlEditor>>,
+    /// The DDL tab's read-only, syntax-highlighted editor, kept across renders like
+    /// [`Self::preview_editor`].
+    pub(super) ddl_editor: Option<Entity<ui::SqlEditor>>,
+    /// The table's current definition loaded for the DDL tab, lazily when the tab opens.
+    pub(super) ddl: Loadable<Option<String>>,
+    /// The formatted form of [`Self::ddl`]'s script, computed once when it arrives.
+    pub(super) ddl_pretty: String,
+    /// Whether the DDL tab displays the formatted script rather than the server's raw text.
+    pub(super) ddl_formatted: bool,
+    /// Guards an in-flight `object_ddl` response against a save/reload that started after it.
+    ddl_request_id: u64,
+    /// Whether the DDL tab's copy button is showing its transient confirmation.
+    pub(super) ddl_copied: bool,
     pub(super) self_weak: WeakEntity<TableDesignView>,
 }
 
@@ -1455,6 +1468,12 @@ impl TableDesignView {
             field_find: None,
             field_find_query: String::new(),
             preview_editor: None,
+            ddl_editor: None,
+            ddl: Loadable::Idle,
+            ddl_pretty: String::new(),
+            ddl_formatted: true,
+            ddl_request_id: 0,
+            ddl_copied: false,
             self_weak: cx.weak_entity(),
         }
     }
@@ -1504,6 +1523,9 @@ impl TableDesignView {
                         view.field_cell_press = None;
                         view.sync_selected_input(cx);
                         view.sync_option_inputs(cx);
+                        // The schema was just reloaded (initial open or after Save), so any
+                        // loaded DDL is stale; reload it when the DDL tab is the one showing.
+                        view.invalidate_ddl(cx);
                     }
                     Err(error) => view.report_error(error.to_string(), cx),
                 }
@@ -2958,6 +2980,12 @@ impl TableDesignView {
         }
         if tab == DesignerTab::Fields {
             self.sync_selected_input(cx);
+        }
+        if tab == DesignerTab::Ddl
+            && !self.is_new
+            && matches!(self.ddl, Loadable::Idle | Loadable::Failed(_))
+        {
+            self.load_ddl(cx);
         }
         cx.notify();
     }
@@ -6220,6 +6248,87 @@ impl TableDesignView {
         self.begin_fk_edit(row, FkColumn::Name, window, cx);
     }
 
+    /// The DDL tab's text: the formatted or raw current definition, when it is loaded.
+    pub(super) fn ddl_display_text(&self) -> Option<&str> {
+        display_ddl_text(&self.ddl, &self.ddl_pretty, self.ddl_formatted)
+    }
+
+    /// Drop the cached DDL after a save/reload; if the DDL tab is showing, load the new script.
+    pub(super) fn invalidate_ddl(&mut self, cx: &mut Context<'_, Self>) {
+        self.ddl = Loadable::Idle;
+        self.ddl_pretty.clear();
+        self.ddl_request_id = self.ddl_request_id.wrapping_add(1);
+        self.ddl_copied = false;
+        if self.tab == DesignerTab::Ddl {
+            self.load_ddl(cx);
+        }
+    }
+
+    /// Load the table's current DDL for the DDL tab (lazily on first open or after a save). A
+    /// brand-new table has no definition until Save requests its name and creates it.
+    pub(super) fn load_ddl(&mut self, cx: &mut Context<'_, Self>) {
+        if self.is_new || !matches!(self.ddl, Loadable::Idle | Loadable::Failed(_)) {
+            return;
+        }
+        self.ddl_request_id = self.ddl_request_id.wrapping_add(1);
+        let request_id = self.ddl_request_id;
+        self.ddl = Loadable::Loading;
+        self.ddl_pretty.clear();
+        self.ddl_copied = false;
+        cx.notify();
+
+        let connection = self.connection.clone();
+        let database = self.database.clone();
+        let table = self.table.clone();
+        let is_view = self.is_view;
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let result = match runtime
+                .spawn(async move { connection.object_ddl(&database, &table, is_view).await })
+                .await
+            {
+                Ok(inner) => inner,
+                Err(error) => Err(Error::other(error)),
+            };
+            let _ = this.update(cx, |view, cx| {
+                if view.ddl_request_id != request_id {
+                    return;
+                }
+                match result {
+                    Ok(ddl) => {
+                        view.ddl_pretty = ddl.as_deref().map(pretty_ddl).unwrap_or_default();
+                        view.ddl = Loadable::Loaded(ddl);
+                    }
+                    Err(error) => view.ddl = Loadable::Failed(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Copy the DDL currently displayed and briefly confirm it on the toolbar button.
+    pub(super) fn copy_ddl(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(text) = self.ddl_display_text().map(str::to_string) else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.ddl_copied = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1500))
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.ddl_copied {
+                    view.ddl_copied = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn preview_sql(&self) -> String {
         // A brand-new table has no name until the app asks for one on save, but the columns and
         // indexes the user is already defining are worth previewing, so the statement is built
@@ -6715,9 +6824,272 @@ impl AppView {
     }
 }
 
+/// The DDL text the DDL tab shows for `ddl`: the formatted form when formatting is on and it
+/// produced something, otherwise the raw server script. `None` when there is no usable DDL.
+fn display_ddl_text<'a>(
+    ddl: &'a Loadable<Option<String>>,
+    pretty: &'a str,
+    show_formatted: bool,
+) -> Option<&'a str> {
+    match ddl {
+        Loadable::Loaded(Some(raw)) if !raw.trim().is_empty() => {
+            Some(if show_formatted && !pretty.trim().is_empty() {
+                pretty
+            } else {
+                raw.as_str()
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Format a table's DDL for read-only display. Falls back to the raw script when the formatter
+/// returns nothing, so a valid script is never blanked by a dialect it cannot parse.
+fn pretty_ddl(raw: &str) -> String {
+    let formatted = sql::format(raw);
+    if formatted.trim().is_empty() {
+        raw.to_string()
+    } else {
+        formatted
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ddl_display_prefers_formatting_and_falls_back_to_the_raw_script() {
+        let raw = "CREATE TABLE `t` (`id` int NOT NULL, `name` varchar(32) DEFAULT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";
+        let pretty = pretty_ddl(raw);
+        assert_ne!(pretty, raw, "the formatter breaks the one-line MySQL DDL");
+        assert!(pretty.contains("CREATE TABLE"), "{pretty}");
+        assert!(pretty.contains("`name`"), "{pretty}");
+        assert!(pretty.contains("PRIMARY KEY"), "{pretty}");
+        assert!(pretty.contains("InnoDB"), "{pretty}");
+
+        let loaded = Loadable::Loaded(Some(raw.to_string()));
+        assert_eq!(
+            display_ddl_text(&loaded, &pretty, true),
+            Some(pretty.as_str())
+        );
+        assert_eq!(display_ddl_text(&loaded, &pretty, false), Some(raw));
+        // An unavailable or blank definition has nothing to show or copy.
+        assert_eq!(
+            display_ddl_text(&Loadable::Loaded(None), &pretty, true),
+            None
+        );
+        let blank = Loadable::Loaded(Some("  \n".to_string()));
+        assert_eq!(display_ddl_text(&blank, &pretty, true), None);
+        assert_eq!(display_ddl_text(&Loadable::Idle, &pretty, true), None);
+        assert_eq!(display_ddl_text(&Loadable::Loading, &pretty, true), None);
+        let failed = Loadable::Failed("boom".to_string());
+        assert_eq!(display_ddl_text(&failed, &pretty, true), None);
+        // A formatter that produced nothing still shows the raw script.
+        assert_eq!(display_ddl_text(&loaded, "", true), Some(raw));
+    }
+
+    #[test]
+    fn ddl_formatting_keeps_postgres_scripts_whole() {
+        let raw = "CREATE TABLE \"public\".\"t\" (\n    \"id\" integer NOT NULL,\n    \"name\" text DEFAULT 'a;b',\n    PRIMARY KEY (\"id\")\n);\nCOMMENT ON TABLE \"public\".\"t\" IS 'hello';";
+        let pretty = pretty_ddl(raw);
+        assert!(pretty.contains("CREATE TABLE"), "{pretty}");
+        assert!(pretty.contains("PRIMARY KEY"), "{pretty}");
+        assert!(pretty.contains("'a;b'"), "{pretty}");
+        assert!(pretty.contains("COMMENT ON TABLE"), "{pretty}");
+        assert!(pretty.contains("'hello'"), "{pretty}");
+        // Blank input falls back to the original instead of an empty display.
+        assert_eq!(pretty_ddl("   "), "   ");
+    }
+
+    #[gpui_kit::test]
+    fn the_ddl_tab_loads_lazily_and_toggles_formatting(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        use gpui_kit::test::TestWindowExt as _;
+        use rustgrid_core::{ConnectionConfig, Driver, DriverId};
+        use std::sync::Arc;
+
+        // The DDL load crosses the app's tokio runtime like every database call; allow the test
+        // scheduler to park while the worker thread wakes the foreground task.
+        cx.executor().allow_parking();
+        let db_path = std::env::temp_dir().join(format!(
+            "rustgrid-designer-ddl-{}-{}.db",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let _ = std::fs::remove_file(&db_path);
+        std::fs::File::create(&db_path).expect("create test database file");
+        let config_path = std::env::temp_dir().join(format!(
+            "rustgrid-designer-ddl-config-{}-{}",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let config = ConnectionConfig {
+            driver: DriverId::new("sqlite"),
+            host: String::new(),
+            port: 0,
+            username: String::new(),
+            password: None,
+            database: Some(db_path.to_string_lossy().into_owned()),
+            options: Default::default(),
+            settings: Default::default(),
+        };
+        // Keep the tokio runtime that built the SQLite pool alive for the duration of the test.
+        let tokio = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let connection: Arc<dyn Connection> = Arc::from(
+            tokio
+                .block_on(async {
+                    let connection = rustgrid_sqlite::SqliteDriver::new()
+                        .connect(&config)
+                        .await
+                        .expect("connect sqlite");
+                    connection
+                        .execute_query(
+                            None,
+                            "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)",
+                        )
+                        .await
+                        .expect("create table");
+                    Ok::<_, rustgrid_core::Error>(connection)
+                })
+                .expect("sqlite connection"),
+        );
+        let app = cx.update(|cx| {
+            gpui_kit::init(cx);
+            let config = Arc::new(ConfigStore::with_root(&config_path));
+            let registry = Arc::new(DriverRegistry::new());
+            cx.new(|cx| AppView::new(registry, config, Arc::new(Runtime::new()), cx))
+        });
+        let view = cx.update(|cx| {
+            cx.new(|cx| {
+                TableDesignView::new(
+                    1,
+                    connection.clone(),
+                    "sqlite".to_string(),
+                    "main".to_string(),
+                    "users".to_string(),
+                    false,
+                    false,
+                    TableDesignerSpec::default(),
+                    app.downgrade(),
+                    Arc::new(Runtime::new()),
+                    Theme::light(),
+                    cx,
+                )
+            })
+        });
+        let wait_loaded = |cx: &mut gpui::TestAppContext| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                cx.run_until_parked();
+                let loaded = view.update(cx, |view, _| {
+                    matches!(view.ddl, Loadable::Loaded(_) | Loadable::Failed(_))
+                });
+                if loaded {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for the DDL load"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+
+        // Opening the designer on Fields leaves DDL unrequested until its tab is opened.
+        view.update(cx, |view, _| {
+            assert!(matches!(view.ddl, Loadable::Idle));
+        });
+        view.update(cx, |view, cx| view.select_tab(DesignerTab::Ddl, cx));
+        wait_loaded(cx);
+        let (raw, formatted, shown) = view.update(cx, |view, _| {
+            let Loadable::Loaded(Some(raw)) = &view.ddl else {
+                panic!(
+                    "expected the table DDL, got {:?}",
+                    std::mem::discriminant(&view.ddl)
+                );
+            };
+            (
+                raw.clone(),
+                view.ddl_pretty.clone(),
+                view.ddl_display_text().map(str::to_string),
+            )
+        });
+        assert!(raw.contains("CREATE TABLE users"), "{raw}");
+        assert!(formatted.contains("CREATE TABLE"), "{formatted}");
+        assert!(formatted.contains("users"), "{formatted}");
+        assert_eq!(shown.as_deref(), Some(formatted.as_str()));
+
+        // Rendering the designer really paints the DDL tab (and its read-only SqlEditor).
+        let (handle, _) =
+            crate::app::open_test_window(cx, gpui::size(px(900.0), px(600.0)), view.clone());
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .expect("render the DDL tab");
+
+        // Turning formatting off shows the server's raw script unchanged.
+        view.update(cx, |view, cx| {
+            view.ddl_formatted = false;
+            assert_eq!(view.ddl_display_text(), Some(raw.as_str()));
+            cx.notify();
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .expect("render the raw DDL");
+
+        // Leaving the tab and invalidating after a save drops the cache without refetching;
+        // opening the tab again loads the fresh script.
+        let request_before = view.update(cx, |view, _| view.ddl_request_id);
+        view.update(cx, |view, cx| {
+            view.select_tab(DesignerTab::Fields, cx);
+            view.invalidate_ddl(cx);
+        });
+        view.update(cx, |view, _| {
+            assert!(matches!(view.ddl, Loadable::Idle));
+        });
+        view.update(cx, |view, cx| view.select_tab(DesignerTab::Ddl, cx));
+        wait_loaded(cx);
+        view.update(cx, |view, _| {
+            assert!(view.ddl_request_id > request_before);
+            assert!(matches!(view.ddl, Loadable::Loaded(Some(_))));
+        });
+
+        // A brand-new table has no DDL until it has been saved and created.
+        let new_view = cx.update(|cx| {
+            cx.new(|cx| {
+                TableDesignView::new(
+                    2,
+                    connection.clone(),
+                    "sqlite".to_string(),
+                    "main".to_string(),
+                    String::new(),
+                    false,
+                    true,
+                    TableDesignerSpec::default(),
+                    app.downgrade(),
+                    Arc::new(Runtime::new()),
+                    Theme::light(),
+                    cx,
+                )
+            })
+        });
+        new_view.update(cx, |view, cx| {
+            view.select_tab(DesignerTab::Ddl, cx);
+            assert!(matches!(view.ddl, Loadable::Idle));
+            assert_eq!(view.ddl_display_text(), None);
+        });
+
+        drop(view);
+        drop(new_view);
+        drop(connection);
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_dir_all(&config_path);
+    }
 
     /// The MySQL field grid's chain: 列名 → 类型 → 长度 → 小数位 → 备注.
     fn chain() -> Vec<FieldCell> {

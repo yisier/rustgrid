@@ -305,13 +305,15 @@ pub enum DesignerTab {
     Partition,
     /// The table's comment.
     Comment,
+    /// The table's current definition from the server, shown read-only.
+    Ddl,
     /// The statement Save would run.
     Sql,
 }
 
 impl DesignerTab {
     /// Every tab, in the designer's default order.
-    pub const ALL: [DesignerTab; 12] = [
+    pub const ALL: [DesignerTab; 13] = [
         DesignerTab::Fields,
         DesignerTab::Indexes,
         DesignerTab::ForeignKeys,
@@ -323,6 +325,7 @@ impl DesignerTab {
         DesignerTab::Options,
         DesignerTab::Partition,
         DesignerTab::Comment,
+        DesignerTab::Ddl,
         DesignerTab::Sql,
     ];
 
@@ -340,6 +343,7 @@ impl DesignerTab {
             DesignerTab::Options => "design.tab.options",
             DesignerTab::Partition => "design.tab.partition",
             DesignerTab::Comment => "design.tab.comment",
+            DesignerTab::Ddl => "design.tab.ddl",
             DesignerTab::Sql => "design.tab.sql",
         }
     }
@@ -358,6 +362,7 @@ impl DesignerTab {
             DesignerTab::Options => "design-tab-options",
             DesignerTab::Partition => "design-tab-partition",
             DesignerTab::Comment => "design-tab-comment",
+            DesignerTab::Ddl => "design-tab-ddl",
             DesignerTab::Sql => "design-tab-sql",
         }
     }
@@ -798,6 +803,7 @@ impl TableDesignerSpec {
             DesignerTab::ForeignKeys,
             DesignerTab::Options,
             DesignerTab::Comment,
+            DesignerTab::Ddl,
             DesignerTab::Sql,
         ]
     }
@@ -1345,6 +1351,29 @@ mod tests {
         // A qualifier does not hide the type, exactly like the default suggestions.
         assert_eq!(spec.default_length("varchar(50)"), Some("255"));
         assert_eq!(spec.default_length("text"), None);
+    }
+
+    #[test]
+    fn the_designer_offers_ddl_before_the_pending_change_preview() {
+        let ddl = DesignerTab::ALL
+            .iter()
+            .position(|tab| *tab == DesignerTab::Ddl)
+            .expect("DDL is a standard designer tab");
+        let sql = DesignerTab::ALL
+            .iter()
+            .position(|tab| *tab == DesignerTab::Sql)
+            .expect("SQL preview is a standard designer tab");
+        assert!(ddl < sql);
+        assert!(TableDesignerSpec::standard_tabs().contains(&DesignerTab::Ddl));
+        assert_eq!(DesignerTab::Ddl.label_key(), "design.tab.ddl");
+        for (index, tab) in DesignerTab::ALL.iter().enumerate() {
+            assert!(
+                !DesignerTab::ALL[..index]
+                    .iter()
+                    .any(|other| other.id() == tab.id()),
+                "duplicate designer tab id for {tab:?}"
+            );
+        }
     }
 
     #[test]

@@ -460,6 +460,38 @@ impl TableDesignView {
                         this.request_delete(DesignDeleteKind::Triggers, cx)
                     }),
                 ));
+        } else if self.tab == DesignerTab::Ddl && !self.loading {
+            let has_ddl = self.ddl_display_text().is_some();
+            let copied = self.ddl_copied;
+            bar = bar
+                .child(ui::toolbar_toggle(
+                    "design-ddl-format",
+                    "icons/format_sql.svg",
+                    t!("design.ddl_format").to_string(),
+                    self.ddl_formatted,
+                    has_ddl,
+                    theme,
+                    cx.listener(|this, _event, _window, cx| {
+                        this.ddl_formatted = !this.ddl_formatted;
+                        cx.notify();
+                    }),
+                ))
+                .child(ui::toolbar_item(
+                    "design-ddl-copy",
+                    if copied {
+                        "icons/check.svg"
+                    } else {
+                        "icons/copy.svg"
+                    },
+                    if copied {
+                        t!("info.ddl_copied").to_string()
+                    } else {
+                        t!("query.copy").to_string()
+                    },
+                    has_ddl,
+                    theme,
+                    cx.listener(|this, _event, _window, cx| this.copy_ddl(cx)),
+                ));
         }
 
         bar
@@ -521,6 +553,7 @@ impl TableDesignView {
                 DesignerTab::Options => self.render_options(cx),
                 DesignerTab::Partition => self.render_partition(cx),
                 DesignerTab::Comment => self.render_comment(),
+                DesignerTab::Ddl => self.render_ddl(cx),
                 DesignerTab::Sql => self.render_sql(cx),
             }
         };
@@ -582,6 +615,66 @@ impl TableDesignView {
 
         div()
             .id("design-sql")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_hidden()
+            .bg(rgb(theme.editor_bg))
+            .child(editor)
+            .into_any_element()
+    }
+
+    /// The DDL tab: the table's current definition from the server, shown read-only and formatted
+    /// by default. Formatting only changes the display; the raw script stays available via the
+    /// toolbar's Format toggle.
+    fn render_ddl(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
+        let theme = self.theme;
+        if self.is_new {
+            return div()
+                .p_3()
+                .text_size(px(12.0))
+                .text_color(rgb(theme.text_muted))
+                .child(t!("design.ddl_new").to_string())
+                .into_any_element();
+        }
+        let Some(text) = self.ddl_display_text().map(str::to_string) else {
+            let (message, color) = match &self.ddl {
+                Loadable::Failed(error) => (error.clone(), theme.danger),
+                Loadable::Loaded(Some(_)) | Loadable::Loaded(None) => {
+                    (t!("info.ddl_unavailable").to_string(), theme.text_muted)
+                }
+                Loadable::Idle | Loadable::Loading => {
+                    (t!("design.loading").to_string(), theme.text_muted)
+                }
+            };
+            return div()
+                .p_3()
+                .text_size(px(12.0))
+                .text_color(rgb(color))
+                .child(message)
+                .into_any_element();
+        };
+        let editor = self
+            .ddl_editor
+            .get_or_insert_with(|| {
+                cx.new(|cx| {
+                    ui::SqlEditor::new(cx).options(ui::SqlEditorOptions {
+                        language: "sql".into(),
+                        font_family: "Consolas".into(),
+                        font_size: 12.0,
+                        line_number: false,
+                        readonly: true,
+                    })
+                })
+            })
+            .clone();
+        if editor.read(cx).text() != text.as_str() {
+            editor.update(cx, |editor, cx| editor.set_text(text, cx));
+        }
+
+        div()
+            .id("design-ddl")
             .flex()
             .flex_col()
             .flex_1()
@@ -4010,6 +4103,7 @@ impl TableDesignView {
             DesignerTab::Options
             | DesignerTab::Partition
             | DesignerTab::Comment
+            | DesignerTab::Ddl
             | DesignerTab::Sql => None,
         }
     }
@@ -4028,6 +4122,7 @@ impl TableDesignView {
             DesignerTab::Options
             | DesignerTab::Partition
             | DesignerTab::Comment
+            | DesignerTab::Ddl
             | DesignerTab::Sql => {}
         }
     }
@@ -4081,6 +4176,7 @@ impl TableDesignView {
             DesignerTab::Options
             | DesignerTab::Partition
             | DesignerTab::Comment
+            | DesignerTab::Ddl
             | DesignerTab::Sql => 0,
         }
     }

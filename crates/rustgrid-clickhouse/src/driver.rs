@@ -49,7 +49,12 @@ impl Driver for ClickHouseDriver {
             // designer does not edit MergeTree's engine/sorting key/partition clauses. It does
             // cover the fields, their types/defaults/nullability/comments and the table comment.
             table_designer: TableDesignerSpec {
-                tabs: vec![DesignerTab::Fields, DesignerTab::Comment, DesignerTab::Sql],
+                tabs: vec![
+                    DesignerTab::Fields,
+                    DesignerTab::Comment,
+                    DesignerTab::Ddl,
+                    DesignerTab::Sql,
+                ],
                 column_options: vec![DesignerColumnOption::Default],
                 field_columns: vec![
                     DesignerFieldColumn::NotNull,
