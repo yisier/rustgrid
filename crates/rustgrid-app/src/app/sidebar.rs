@@ -2251,6 +2251,8 @@ impl TreePane {
         let click_id = cat_id.clone();
         let click_schema = schema.map(str::to_string);
         let app = self.app.clone();
+        let chevron_app = self.app.clone();
+        let chevron_schema = schema.map(str::to_string);
         let menu_app = self.app.clone();
         let menu_schema = schema.map(str::to_string);
         // 函数 loads its routines when the category expands; its own row spins while they arrive.
@@ -2281,14 +2283,20 @@ impl TreePane {
             .when(!selected, move |style| {
                 style.hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
             })
-            .on_click(cx.listener(move |this, _event, window, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.commit_pending_rename(cx);
                 this.selected_table = None;
                 window.focus(&this.focus, cx);
                 this.selected = Some(click_id.clone());
                 let schema = click_schema.clone();
+                let click_count = event.click_count();
+                let modifiers = event.modifiers();
                 let _ = app.update(cx, |app, cx| {
-                    app.toggle_category(connection_index, database_index, schema, category, cx);
+                    // Double-click expands/collapses the category unless 单击模式 is on; a plain
+                    // click only highlights it. The chevron still toggles on one click.
+                    if app.click_opens(click_count, modifiers) {
+                        app.toggle_category(connection_index, database_index, schema, category, cx);
+                    }
                 });
             }))
             .on_mouse_down(
@@ -2327,7 +2335,32 @@ impl TreePane {
                     cx.notify();
                 }),
             )
-            .child(tree_chevron(expanded, theme.chevron))
+            .child(
+                div()
+                    .id(SharedString::from(format!(
+                        "cat-toggle-{connection_index}-{database_index}-{scope}-{}",
+                        category.id()
+                    )))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_none()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |_this, _event, _window, cx| {
+                        cx.stop_propagation();
+                        let schema = chevron_schema.clone();
+                        let _ = chevron_app.update(cx, |app, cx| {
+                            app.toggle_category(
+                                connection_index,
+                                database_index,
+                                schema,
+                                category,
+                                cx,
+                            );
+                        });
+                    }))
+                    .child(tree_chevron(expanded, theme.chevron)),
+            )
             .child(tree_icon(category.icon_path(), icon_color))
             .child(
                 div()
