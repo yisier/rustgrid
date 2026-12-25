@@ -835,6 +835,10 @@ pub struct SqlCompletionContext {
     pub tables: Vec<SqlTableRef>,
     /// Whether the caret is inside a string literal or comment, where completion is suppressed.
     pub suppress: bool,
+    /// Whether the caret sits in a clause slot right after a completed table reference
+    /// (`FROM t |`, `JOIN t alias |`, `UPDATE t |`), where a clause keyword such as `WHERE` or
+    /// `JOIN` is what fits next rather than the table's columns.
+    pub clause_position: bool,
     /// The first SQL word after the caret in the current statement, when only whitespace or
     /// comments separate them. Completion uses it so a multi-word command does not duplicate a
     /// word already present after the caret (`ORD| BY id` suggests `ORDER`, not `ORDER BY`).
@@ -857,20 +861,33 @@ pub fn completion_context(sql: &str, caret: usize, dialect: DriverDialect) -> Sq
     }
     let prefix = sql[start..end].to_lowercase();
     let qualifier = qualifier_parts(sql, start);
-    let statement = current_statement(sql, end, dialect);
+    let statement_range = statement_containing(sql, end, dialect);
+    let statement = statement_range
+        .as_ref()
+        .map(|range| sql[range.clone()].to_string())
+        .unwrap_or_default();
     let tables = referenced_tables(&statement, dialect);
     let kind = if qualifier.is_empty() && expects_table_name(sql, start) {
         SqlCompletionKind::Table
     } else {
         SqlCompletionKind::Column
     };
+    let suppress = in_string_or_comment(sql, end);
+    let clause_position = !suppress
+        && qualifier.is_empty()
+        && kind == SqlCompletionKind::Column
+        && statement_range.as_ref().is_some_and(|range| {
+            let before_end = start.clamp(range.start, range.end);
+            ends_with_table_reference(&sql[range.start..before_end], dialect)
+        });
     SqlCompletionContext {
         prefix,
         prefix_start: start,
         qualifier,
         kind,
         tables,
-        suppress: in_string_or_comment(sql, end),
+        suppress,
+        clause_position,
         following_word: following_word_after(sql, end, dialect),
     }
 }
@@ -1391,6 +1408,96 @@ fn referenced_tables_with(statement: &str, dialect: &dyn Dialect) -> Vec<SqlTabl
     tables
 }
 
+/// Whether the significant tokens of `statement_before` end with a completed table reference in
+/// the statement's table list (`FROM t [AS] alias`, `JOIN t alias`, `UPDATE t alias`, including
+/// comma-separated tables and subqueries), so a clause keyword such as `WHERE` or `JOIN` comes
+/// next. Returns false while the caret is still naming the table or an alias (`FROM t AS `,
+/// which keeps the ordinary table/column completion positions).
+fn ends_with_table_reference(statement_before: &str, dialect: DriverDialect) -> bool {
+    let tokens = meaningful_tokens_for(statement_before, sqlparser_dialect(dialect).as_ref());
+    if tokens.is_empty() {
+        return false;
+    }
+    // Keep the tokens of the innermost parenthesis scope, collapsing each nested group to a
+    // single `)` marker: completion inside a subquery sees that subquery's own `FROM` list.
+    let mut scopes: Vec<Vec<Token>> = vec![Vec::new()];
+    for token in tokens {
+        match token {
+            Token::LParen => scopes.push(Vec::new()),
+            Token::RParen => {
+                if scopes.len() > 1 {
+                    scopes.pop();
+                }
+                if let Some(parent) = scopes.last_mut() {
+                    parent.push(Token::RParen);
+                }
+            }
+            other => {
+                if let Some(scope) = scopes.last_mut() {
+                    scope.push(other);
+                }
+            }
+        }
+    }
+    let Some(scope) = scopes.last() else {
+        return false;
+    };
+    let Some(trigger) = scope.iter().rposition(|token| {
+        is_keyword(token, "FROM") || is_keyword(token, "JOIN") || is_keyword(token, "UPDATE")
+    }) else {
+        return false;
+    };
+    let table_list = &scope[trigger + 1..];
+    !table_list.is_empty() && table_list_ends_with_reference(table_list)
+}
+
+/// Whether `tokens` (the tokens after a `FROM`/`JOIN`/`UPDATE` keyword up to the caret) end with
+/// a complete table reference: a possibly qualified name or a collapsed subquery `)`, an optional
+/// `AS`/bare alias, and any preceding comma-separated table references.
+fn table_list_ends_with_reference(tokens: &[Token]) -> bool {
+    let mut index = 0usize;
+    while index < tokens.len() {
+        match tokens.get(index) {
+            Some(Token::Word(_)) => {
+                index += 1;
+                while matches!(tokens.get(index), Some(Token::Period))
+                    && matches!(tokens.get(index + 1), Some(Token::Word(_)))
+                {
+                    index += 2;
+                }
+            }
+            Some(Token::RParen) => index += 1,
+            _ => return false,
+        }
+        if tokens
+            .get(index)
+            .is_some_and(|token| is_keyword(token, "AS"))
+        {
+            if matches!(tokens.get(index + 1), Some(Token::Word(_))) {
+                index += 2;
+            } else {
+                return false;
+            }
+        } else if let Some(Token::Word(word)) = tokens.get(index)
+            && word.keyword == Keyword::NoKeyword
+        {
+            index += 1;
+        }
+        if index == tokens.len() {
+            return true;
+        }
+        if matches!(tokens.get(index), Some(Token::Comma)) {
+            index += 1;
+            if index == tokens.len() {
+                return false;
+            }
+            continue;
+        }
+        return false;
+    }
+    false
+}
+
 /// Read one table reference starting at `start` (which must be a `Word`, not a subquery), plus its
 /// optional `AS alias`/bare alias. Returns the reference and the index after it.
 fn table_reference_at(tokens: &[Token], start: usize) -> Option<(SqlTableRef, usize)> {
@@ -1746,14 +1853,18 @@ pub fn run_statement_ranges(
 /// The `;`-delimited statement containing `caret`, quotation- and comment-aware. Falls back to the
 /// whole text when no boundary is found. See [`statement_ranges`] for the Oracle-only PL/SQL
 /// nesting rule.
-pub fn current_statement(sql: &str, caret: usize, dialect: DriverDialect) -> String {
+/// The `;`-delimited statement range containing `caret`, quotation- and comment-aware.
+fn statement_containing(
+    sql: &str,
+    caret: usize,
+    dialect: DriverDialect,
+) -> Option<std::ops::Range<usize>> {
     let ranges = statement_ranges(sql, dialect);
     ranges
         .iter()
         .find(|range| range.end >= caret)
         .or_else(|| ranges.last())
-        .map(|range| sql[range.clone()].to_string())
-        .unwrap_or_default()
+        .cloned()
 }
 
 #[derive(Clone, Copy)]
@@ -1928,6 +2039,13 @@ fn location_to_offset(text: &str, starts: &[usize], location: Location) -> usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The `;`-delimited statement containing `caret`, as tests of statement scoping expect.
+    fn current_statement(sql: &str, caret: usize, dialect: DriverDialect) -> String {
+        statement_containing(sql, caret, dialect)
+            .map(|range| sql[range].to_string())
+            .unwrap_or_default()
+    }
 
     #[test]
     fn highlights_keywords_strings_and_comments() {
@@ -2165,6 +2283,43 @@ mod tests {
                 .suppress
         );
         assert!(!completion_context("SELECT a.", "SELECT a.".len(), DriverDialect::Mysql).suppress);
+    }
+
+    #[test]
+    fn detects_the_clause_slot_after_a_table_reference() {
+        let dialect = DriverDialect::Mysql;
+        for sql in [
+            "SELECT * FROM nps_node w",
+            "SELECT * FROM nps_node n w",
+            "SELECT * FROM nps_node AS n w",
+            "SELECT * FROM app.nps_node w",
+            "SELECT * FROM a, b w",
+            "SELECT * FROM a JOIN b u w",
+            "UPDATE orders o w",
+            "SELECT * FROM (SELECT * FROM inner_t w",
+        ] {
+            let context = completion_context(sql, sql.len(), dialect);
+            assert!(
+                context.clause_position,
+                "expected a clause position after the table reference: {sql:?}"
+            );
+            assert_eq!(context.prefix, "w", "{sql:?}");
+        }
+        for sql in [
+            "SELECT * FROM w",
+            "SELECT * FROM orders WHERE w",
+            "SELECT * FROM orders GROUP w",
+            "SELECT * FROM orders ORDER BY w",
+            "SELECT * FROM orders JOIN b u ON u.id = a.id w",
+            "SELECT * FROM orders AS w",
+            "SELECT w FROM orders",
+        ] {
+            let context = completion_context(sql, sql.len(), dialect);
+            assert!(
+                !context.clause_position,
+                "did not expect a clause position: {sql:?}"
+            );
+        }
     }
 
     #[test]

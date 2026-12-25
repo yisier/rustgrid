@@ -21,9 +21,9 @@ use gpui::{
 };
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::input::{
-    Copy, Cut, Editor, EditorState, Enter, GutterColumn, InputEvent, InputHitArea, LineDecoration,
-    LineDecorationCollection, LineDecorationProvider, Paste, SelectAll, TextDecoration,
-    TextDecorationCollection, Undo,
+    CompletionHighlighter, Copy, Cut, Editor, EditorState, Enter, GutterColumn, InputEvent,
+    InputHitArea, LineDecoration, LineDecorationCollection, LineDecorationProvider, Paste,
+    SelectAll, TextDecoration, TextDecorationCollection, Undo,
 };
 use gpui_kit::component::native_menu::NativeMenu;
 
@@ -534,6 +534,11 @@ impl SqlEditor {
                 // popup fits its content dynamically; 760px is DBX's upper bound for very long
                 // rows, after which labels/details ellipsize with hover tooltips.
                 lsp.completion_menu.max_width = px(760.);
+                // Highlight the characters that matched the typed query (prefix, substring or
+                // fuzzy subsequence), not the menu's default first `query.len()` characters.
+                let highlighter: Rc<CompletionHighlighter> =
+                    Rc::new(crate::app::sql_completion::highlight_completion);
+                lsp.set_completion_highlighter(highlighter);
                 state
             });
             self.subscriptions.push(cx.subscribe(

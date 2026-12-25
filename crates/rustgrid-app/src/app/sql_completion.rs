@@ -370,7 +370,11 @@ impl CompletionProvider for SqlCompletionProvider {
 
         // Where columns belong, wait (briefly) for the statement's tables' columns instead of
         // opening on table names: the first popup after naming a table is the one that matters.
-        let missing = if context.suppress || context.kind == sql::SqlCompletionKind::Table {
+        // A clause slot right after a table reference offers keywords, not its columns.
+        let missing = if context.suppress
+            || context.kind == sql::SqlCompletionKind::Table
+            || context.clause_position
+        {
             Vec::new()
         } else {
             self.source
@@ -453,29 +457,94 @@ const GROUP_FUNCTIONS: u8 = 4;
 const GROUP_SCOPE: u8 = 5;
 /// Where a column is expected: every other table of the catalog, after everything else.
 const GROUP_OTHER_TABLES: u8 = 6;
+/// Clause keywords that fit right after a table reference (`FROM t w` -> `WHERE`).
+const GROUP_CLAUSE_KEYWORDS: u8 = 7;
+
+/// What kind of slot the caret is in, which decides how candidate groups are ranked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CompletionPosition {
+    /// An ordinary expression or statement slot.
+    General,
+    /// A column is expected (`SELECT |`, `WHERE |`, ...): fields of the statement's tables lead.
+    Column,
+    /// A clause is expected after a table reference (`FROM t |`): clause keywords lead.
+    Clause,
+}
+
+/// Clause-starting keywords offered first right after a table reference, in the order they are
+/// listed (most likely next step first). All entries are also in [`sql::COMMON_KEYWORDS`], so the
+/// phrase list stays consistent with the language's ordinary keyword completion.
+const CLAUSE_KEYWORDS: &[&str] = &[
+    "WHERE",
+    "JOIN",
+    "LEFT JOIN",
+    "LEFT OUTER JOIN",
+    "LEFT",
+    "RIGHT JOIN",
+    "RIGHT OUTER JOIN",
+    "RIGHT",
+    "INNER JOIN",
+    "INNER",
+    "FULL OUTER JOIN",
+    "FULL JOIN",
+    "FULL",
+    "CROSS JOIN",
+    "CROSS",
+    "NATURAL JOIN",
+    "NATURAL",
+    "OUTER",
+    "ON",
+    "USING",
+    "GROUP BY",
+    "GROUP",
+    "ORDER BY",
+    "ORDER",
+    "HAVING",
+    "LIMIT",
+    "OFFSET",
+    "UNION ALL",
+    "UNION",
+    "FETCH",
+    "SET",
+    "VALUES",
+];
 
 /// The rank of a group in the popup. Where a column is expected (`SELECT |`, `WHERE |`, ...), the
 /// statement's columns and its own tables / aliases come first and the rest of the catalog's tables
-/// last; where a table is expected (`FROM |`), Navicat's order holds.
-fn group_rank(group: u8, column_position: bool) -> u8 {
-    if !column_position {
-        return group;
-    }
-    match group {
-        GROUP_COLUMNS => 0,
-        GROUP_SCOPE => 1,
-        GROUP_COMMON_KEYWORDS => 2,
-        GROUP_FUNCTIONS => 3,
-        GROUP_KEYWORDS => 4,
-        _ => 5,
+/// last; where a clause is expected after a table reference, clause keywords lead; where a table
+/// is expected (`FROM |`), Navicat's order holds.
+fn group_rank(group: u8, position: CompletionPosition) -> u8 {
+    match position {
+        CompletionPosition::General => group,
+        CompletionPosition::Column => match group {
+            GROUP_COLUMNS => 0,
+            GROUP_SCOPE => 1,
+            GROUP_COMMON_KEYWORDS => 2,
+            GROUP_FUNCTIONS => 3,
+            GROUP_KEYWORDS => 4,
+            _ => 5,
+        },
+        CompletionPosition::Clause => match group {
+            GROUP_CLAUSE_KEYWORDS => 0,
+            GROUP_COMMON_KEYWORDS => 1,
+            GROUP_KEYWORDS => 2,
+            GROUP_COLUMNS => 3,
+            GROUP_SCOPE => 4,
+            GROUP_FUNCTIONS => 5,
+            GROUP_TABLES => 6,
+            _ => 7,
+        },
     }
 }
 
 /// Whether a group's candidates keep the order they were built in instead of being re-sorted by
 /// length and then alphabetically: the table's own field order for columns, and the curated usage
-/// order of [`sql::COMMON_KEYWORDS`] for the everyday keywords.
+/// order of [`sql::COMMON_KEYWORDS`] / [`CLAUSE_KEYWORDS`] for the everyday keywords.
 fn keeps_build_order(group: u8) -> bool {
-    matches!(group, GROUP_COLUMNS | GROUP_COMMON_KEYWORDS | GROUP_SCOPE)
+    matches!(
+        group,
+        GROUP_COLUMNS | GROUP_COMMON_KEYWORDS | GROUP_CLAUSE_KEYWORDS | GROUP_SCOPE
+    )
 }
 
 /// Build the completion items for a caret context, ordering columns → everyday keywords → tables →
@@ -503,6 +572,7 @@ fn build_items(
     let connection = scope.connection_index;
     let qualifier = context.qualifier.last().map(String::as_str);
     let table_position = context.kind == sql::SqlCompletionKind::Table;
+    let clause_position = context.clause_position;
     // After `FROM ` (and the other table-name keywords) the popup lists only the current
     // database's tables and views, as Navicat does; once the user starts typing a fragment the
     // normal mixed table/keyword ranking applies.
@@ -521,7 +591,10 @@ fn build_items(
     } else {
         context.tables.iter().collect()
     };
-    if !table_position && let Some(connection) = connection {
+    if !table_position
+        && !clause_position
+        && let Some(connection) = connection
+    {
         let mut emitted: std::collections::HashSet<String> = std::collections::HashSet::new();
         for table in referenced {
             let candidates = table_target_candidates(&scope, table, &catalog);
@@ -556,7 +629,8 @@ fn build_items(
     // and names (to qualify a column) right after the columns.
     let column_position = qualifier.is_none()
         && context.kind == sql::SqlCompletionKind::Column
-        && !context.tables.is_empty();
+        && !context.tables.is_empty()
+        && !clause_position;
     if column_position {
         for table in &context.tables {
             if let Some(alias) = &table.alias {
@@ -650,6 +724,16 @@ fn build_items(
     if qualifier.is_none() && !bare_table_list {
         let following = context.following_word.as_deref();
         let builtin_functions = sql::functions_for(scope.dialect);
+        if clause_position {
+            for keyword in CLAUSE_KEYWORDS {
+                if phrase_fits_following(keyword, following) {
+                    items.push((
+                        GROUP_CLAUSE_KEYWORDS,
+                        completion_item(keyword, "keyword", CompletionItemKind::KEYWORD),
+                    ));
+                }
+            }
+        }
         for keyword in sql::COMMON_KEYWORDS {
             if !phrase_fits_following(keyword, following) {
                 continue;
@@ -706,7 +790,14 @@ fn build_items(
         }
     }
 
-    rank_items(items, &context.prefix, column_position)
+    let position = if clause_position {
+        CompletionPosition::Clause
+    } else if column_position {
+        CompletionPosition::Column
+    } else {
+        CompletionPosition::General
+    };
+    rank_items(items, &context.prefix, position)
 }
 
 /// Whether a keyword candidate still applies when `following` is the word after the caret:
@@ -727,7 +818,7 @@ fn phrase_fits_following(label: &str, following: Option<&str>) -> bool {
 fn rank_items(
     items: Vec<(u8, CompletionItem)>,
     prefix: &str,
-    column_position: bool,
+    position: CompletionPosition,
 ) -> Vec<CompletionItem> {
     let mut seen = std::collections::HashSet::new();
     let mut filtered: Vec<(Match, u8, CompletionItem)> = items
@@ -746,11 +837,12 @@ fn rank_items(
         // the field name rather than its prefix: `WHERE tab` lists `sub_table_name` before the
         // `TABLE` keyword. Within the fields the closest match still leads; elsewhere the group
         // decides at equal closeness — the everyday keyword before the table names (Navicat's
-        // order).
+        // order). In a clause slot after a table reference the closeness still decides first, then
+        // the clause keyword group leads the rest so `FROM t w` offers `WHERE` above the fields.
         let section = |group: u8| {
-            if column_position {
-                match group_rank(group, true) {
-                    0 | 1 => group_rank(group, true),
+            if position == CompletionPosition::Column {
+                match group_rank(group, position) {
+                    0 | 1 => group_rank(group, position),
                     _ => 2,
                 }
             } else {
@@ -760,7 +852,7 @@ fn rank_items(
         section(a.1)
             .cmp(&section(b.1))
             .then_with(|| a.0.tier().cmp(&b.0.tier()))
-            .then_with(|| group_rank(a.1, column_position).cmp(&group_rank(b.1, column_position)))
+            .then_with(|| group_rank(a.1, position).cmp(&group_rank(b.1, position)))
             .then_with(|| a.0.cmp(&b.0))
             // Within a group the candidate closest to what was typed leads: `fr` offers `FREE`
             // before `FREEZE` before `FRAME_ROW`. Columns keep the table's own field order and the
@@ -880,7 +972,7 @@ fn redis_items(source: &CompletionSource, prefix: &str) -> Vec<CompletionItem> {
             ));
         }
     }
-    rank_items(items, prefix, false)
+    rank_items(items, prefix, CompletionPosition::General)
 }
 
 /// How a candidate's label matched the typed fragment, best first: the popup lists the closest
@@ -931,6 +1023,68 @@ fn match_quality(label: &str, fragment: &str) -> Option<Match> {
         .chars()
         .all(|wanted| label.by_ref().any(|found| found == wanted))
         .then_some(Match::Subsequence)
+}
+
+/// The completion menu's label highlighter: paint the characters that actually matched what the
+/// user typed, like DBX's fuzzy completion, instead of the menu's default fixed prefix of
+/// `query.len()` characters (`tunnel_qty` with `qty` typed highlights `qty`, not `tun`).
+///
+/// Mirrors [`match_quality`]: a contiguous occurrence wins (exact/prefix/substring), otherwise the
+/// loose subsequence's characters are painted one by one, merging adjacent hits into one range.
+pub(crate) fn highlight_completion_label(query: &str, label: &str) -> Vec<std::ops::Range<usize>> {
+    let query_chars: Vec<char> = query.chars().collect();
+    if query_chars.is_empty() {
+        return Vec::new();
+    }
+    let label_chars: Vec<(usize, char)> = label.char_indices().collect();
+    if query_chars.len() <= label_chars.len() {
+        for start in 0..=label_chars.len() - query_chars.len() {
+            let matched = query_chars.iter().zip(&label_chars[start..]).all(
+                |(query_char, (_, label_char))| chars_match_ignore_case(*query_char, *label_char),
+            );
+            if matched {
+                let byte_start = label_chars[start].0;
+                let (last_index, last_char) = label_chars[start + query_chars.len() - 1];
+                return std::iter::once(byte_start..last_index + last_char.len_utf8()).collect();
+            }
+        }
+    }
+    // Loose subsequence: every query character must appear in order, greedy from the start.
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut next_label = 0usize;
+    for query_char in query_chars {
+        let Some(offset) = label_chars[next_label..]
+            .iter()
+            .position(|(_, label_char)| chars_match_ignore_case(query_char, *label_char))
+        else {
+            return Vec::new();
+        };
+        let (byte_start, label_char) = label_chars[next_label + offset];
+        let byte_end = byte_start + label_char.len_utf8();
+        next_label += offset + 1;
+        if let Some(last) = ranges.last_mut()
+            && last.end == byte_start
+        {
+            last.end = byte_end;
+        } else {
+            ranges.push(byte_start..byte_end);
+        }
+    }
+    ranges
+}
+
+/// Adapter for the editor's LSP `CompletionHighlighter`: highlights [`CompletionItem::label`].
+pub(crate) fn highlight_completion(
+    query: &str,
+    item: &CompletionItem,
+) -> Vec<std::ops::Range<usize>> {
+    highlight_completion_label(query, &item.label)
+}
+
+fn chars_match_ignore_case(left: char, right: char) -> bool {
+    left == right
+        || left.eq_ignore_ascii_case(&right)
+        || left.to_lowercase().eq(right.to_lowercase())
 }
 
 /// Give each item an explicit `text_edit` anchored at the identifier fragment, so accepting a
@@ -1381,6 +1535,61 @@ mod tests {
     /// keywords and functions.
     fn labels_for_dialect(dialect: DriverDialect, sql: &str) -> Vec<String> {
         labels_for_dialect_text(&empty_catalog_source_for(dialect), sql, sql.len(), dialect)
+    }
+
+    #[test]
+    fn a_clause_keyword_leads_after_a_table_reference() {
+        // Typing `w` after `FROM nps_node` listed the table's fields above WHERE; in that slot a
+        // clause keyword comes next, so WHERE must lead.
+        let source = catalog_source(
+            &["nps_node"],
+            &[(
+                "nps_node",
+                &["web_port", "password", "be_auto_white", "ssh_password"],
+            )],
+        );
+        for sql in [
+            "select * from nps_node w",
+            "select * from nps_node n w",
+            "select * from nps_node as n w",
+        ] {
+            let labels = labels_for(&source, sql);
+            assert_eq!(
+                labels.first().map(String::as_str),
+                Some("WHERE"),
+                "{sql}: {labels:?}"
+            );
+            assert!(
+                !labels.iter().any(|label| label == "web_port"),
+                "{sql}: fields of the table are not valid in a clause slot: {labels:?}"
+            );
+        }
+        // After WHERE the table's fields still lead the keywords.
+        let labels = labels_for(&source, "select * from nps_node where w");
+        assert_eq!(
+            labels.first().map(String::as_str),
+            Some("web_port"),
+            "{labels:?}"
+        );
+    }
+
+    #[test]
+    fn highlights_the_matched_characters_not_a_fixed_prefix() {
+        // Typing `qty` in `tunnel_qty` highlighted `tun` because the menu defaulted to a fixed
+        // prefix of the query's length; paint the characters that matched instead.
+        assert_eq!(highlight_completion_label("qty", "tunnel_qty"), vec![7..10]);
+        assert_eq!(
+            highlight_completion_label("qty", "tunnel_online_qty"),
+            vec![14..17]
+        );
+        // Loose subsequence matches highlight each matched character, merging adjacent hits.
+        assert_eq!(
+            highlight_completion_label("wsn", "wms_asn"),
+            vec![0..1, 2..3, 6..7]
+        );
+        assert_eq!(highlight_completion_label("ord", "ORDER BY"), vec![0..3]);
+        assert!(highlight_completion_label("", "ORDER BY").is_empty());
+        assert!(highlight_completion_label("zzz", "ORDER BY").is_empty());
     }
 
     #[test]
