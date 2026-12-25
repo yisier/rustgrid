@@ -54,6 +54,13 @@ pub struct MysqlConnection {
     /// same server. It is independent of [`Self::text_protocol`]: such a server still accepts
     /// prepared statements for user tables.
     catalog_via_show: AtomicBool,
+    /// `true` on servers whose `INFORMATION_SCHEMA` predates MySQL 8.0's data dictionary (MySQL
+    /// 5.x and MariaDB). There the optimizer only restricts a catalog read to one schema when the
+    /// schema name is a literal in the statement; a prepared `WHERE table_schema = ?` opens every
+    /// schema on the server, which on an instance with thousands of schemas looks like an endless
+    /// load (issue #139). Catalog reads on these servers therefore use the text protocol with
+    /// literal names, or the classic `SHOW` statements, exactly as Navicat does.
+    legacy_catalog: Arc<AtomicBool>,
     /// The tunnel forwarding this connection, kept alive for as long as the connection is.
     _tunnel: Option<rustgrid_tunnel::Tunnel>,
     /// The configured per-statement timeout in seconds, when the session applied one. A full-table
@@ -68,6 +75,7 @@ impl MysqlConnection {
         tunnel: Option<rustgrid_tunnel::Tunnel>,
         text_protocol: Arc<AtomicBool>,
         needs_database: Arc<AtomicBool>,
+        legacy_catalog: Arc<AtomicBool>,
         query_timeout: Option<u64>,
     ) -> Self {
         Self {
@@ -78,6 +86,7 @@ impl MysqlConnection {
             text_protocol,
             needs_database,
             catalog_via_show: AtomicBool::new(false),
+            legacy_catalog,
             _tunnel: tunnel,
             query_timeout,
         }
@@ -124,6 +133,12 @@ impl MysqlConnection {
 
     fn mark_catalog_via_show(&self) {
         self.catalog_via_show.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the server's `INFORMATION_SCHEMA` needs literal schema names to stay restricted
+    /// to the requested schema (MySQL before 8.0, MariaDB), rather than prepared `?` binds.
+    fn legacy_catalog(&self) -> bool {
+        self.legacy_catalog.load(Ordering::Relaxed)
     }
 
     /// Remember a rejected `information_schema` catalog query and report whether the caller should
@@ -375,7 +390,7 @@ impl MysqlConnection {
         sql: &str,
         binds: &[&str],
     ) -> Result<Vec<MySqlRow>> {
-        if self.needs_database() || self.text_protocol() {
+        if self.needs_database() || self.text_protocol() || self.legacy_catalog() {
             let values: Vec<BoundValue> = binds.iter().map(|bind| BoundValue::Text(bind)).collect();
             let sql = text_statement(sql, &values);
             self.text_rows(connection, database, sql).await
@@ -580,6 +595,48 @@ impl MysqlConnection {
         Ok(tables)
     }
 
+    /// The pre-8.0 catalog path: `SHOW FULL TABLES` reads only the one database (MySQL 5.7's
+    /// `INFORMATION_SCHEMA` join is catastrophic on an instance with thousands of schemas), and
+    /// the views' updatability comes from a text `information_schema.views` read whose schema
+    /// name is a literal, so the optimizer still restricts it to that database.
+    async fn list_tables_legacy(
+        &self,
+        connection: &mut MySqlConnection,
+        database: &str,
+    ) -> Result<Vec<TableInfo>> {
+        let mut tables = self.list_tables_via_show(connection, database).await?;
+        if !tables.iter().any(|table| table.kind == ObjectKind::View) {
+            return Ok(tables);
+        }
+        let sql = text_statement(
+            "SELECT table_name, is_updatable FROM information_schema.views \
+             WHERE table_schema = ?",
+            &[BoundValue::Text(database)],
+        );
+        let rows = match self.text_rows(connection, database, sql).await {
+            Ok(rows) => rows,
+            Err(error) if is_information_schema_text_error(&error) => {
+                self.mark_catalog_via_show();
+                return Ok(tables);
+            }
+            // Updatability is optional detail for the view list; never fail the listing over it.
+            Err(_) => return Ok(tables),
+        };
+        for table in &mut tables {
+            if table.kind != ObjectKind::View {
+                continue;
+            }
+            let updatable = rows.iter().any(|row| {
+                let name: Option<String> = row.try_get(0).ok();
+                let updatable: Option<String> = row.try_get(1).ok().flatten();
+                name.as_deref() == Some(table.name.as_str())
+                    && updatable.is_some_and(|value| value.eq_ignore_ascii_case("YES"))
+            });
+            table.updatable = updatable;
+        }
+        Ok(tables)
+    }
+
     /// The columns through `SHOW FULL COLUMNS`, the form proxies translate themselves. Its `Type`
     /// is `column_type` (length/unsigned included), and `Extra` carries the auto-increment and
     /// generated markers the catalog query reads from `EXTRA`.
@@ -716,7 +773,7 @@ impl MysqlConnection {
         database: &str,
     ) -> Result<Vec<String>> {
         let mut connection = self.database_connection(database).await?;
-        let mut names: Vec<String> = if self.text_protocol() {
+        let mut names: Vec<String> = if self.text_protocol() || self.legacy_catalog() {
             let sql = text_statement(sql, &[BoundValue::Text(database)]);
             let rows = sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
                 .fetch_all(&mut *connection)
@@ -941,6 +998,9 @@ impl Connection for MysqlConnection {
         if self.text_protocol() || self.catalog_via_show() {
             return self.list_tables_via_show(&mut connection, database).await;
         }
+        if self.legacy_catalog() {
+            return self.list_tables_legacy(&mut connection, database).await;
+        }
 
         let rows = self
             .prepared_rows(
@@ -993,7 +1053,7 @@ impl Connection for MysqlConnection {
 
     async fn columns(&self, database: &str, table: &str) -> Result<Vec<ColumnInfo>> {
         let mut connection = self.database_connection(database).await?;
-        if self.text_protocol() || self.catalog_via_show() {
+        if self.text_protocol() || self.catalog_via_show() || self.legacy_catalog() {
             return self
                 .columns_via_show(&mut connection, database, table)
                 .await;
@@ -1591,7 +1651,7 @@ impl Connection for MysqlConnection {
         if self.catalog_via_show() {
             return self.database_options_via_show(&mut connection, name).await;
         }
-        let row = if self.text_protocol() {
+        let row = if self.text_protocol() || self.legacy_catalog() {
             let sql = text_statement(
                 "SELECT default_character_set_name, default_collation_name \
                  FROM information_schema.schemata \
@@ -1693,7 +1753,7 @@ impl Connection for MysqlConnection {
 
     async fn table_statuses(&self, database: &str) -> Result<Vec<(String, TableStatus)>> {
         let mut connection = self.database_connection(database).await?;
-        if self.text_protocol() || self.catalog_via_show() {
+        if self.text_protocol() || self.catalog_via_show() || self.legacy_catalog() {
             return self
                 .table_statuses_via_show(&mut connection, database)
                 .await;
@@ -1825,7 +1885,7 @@ impl Connection for MysqlConnection {
     }
 
     async fn list_routines(&self, database: &str) -> Result<Vec<String>> {
-        if self.needs_database() || self.catalog_via_show() {
+        if self.needs_database() || self.catalog_via_show() || self.legacy_catalog() {
             return self.routine_names_via_show(database).await;
         }
         match self
@@ -1846,7 +1906,7 @@ impl Connection for MysqlConnection {
     }
 
     async fn list_events(&self, database: &str) -> Result<Vec<String>> {
-        if self.needs_database() || self.catalog_via_show() {
+        if self.needs_database() || self.catalog_via_show() || self.legacy_catalog() {
             return self
                 .show_status_names(
                     &format!("SHOW EVENTS WHERE Db = {}", quote_literal(database)),
@@ -2516,7 +2576,13 @@ impl Connection for MysqlConnection {
         if self.catalog_via_show() {
             return crate::routine::list_routine_infos_via_show(&self.pool, database).await;
         }
-        match crate::routine::list_routine_infos(&self.pool, database, self.text_protocol()).await {
+        match crate::routine::list_routine_infos(
+            &self.pool,
+            database,
+            self.text_protocol() || self.legacy_catalog(),
+        )
+        .await
+        {
             Ok(infos) => Ok(infos),
             Err(error) if is_information_schema_text_error(&error) => {
                 self.mark_catalog_via_show();
@@ -2532,8 +2598,14 @@ impl Connection for MysqlConnection {
         kind: RoutineKind,
         name: &str,
     ) -> Result<RoutineDetails> {
-        crate::routine::routine_details(&self.pool, database, kind, name, self.text_protocol())
-            .await
+        crate::routine::routine_details(
+            &self.pool,
+            database,
+            kind,
+            name,
+            self.text_protocol() || self.legacy_catalog(),
+        )
+        .await
     }
 
     fn routine_sql(
@@ -2559,7 +2631,13 @@ impl Connection for MysqlConnection {
     }
 
     async fn view_details(&self, database: &str, name: &str) -> Result<ViewDetails> {
-        crate::view::view_details(&self.pool, database, name, self.text_protocol()).await
+        crate::view::view_details(
+            &self.pool,
+            database,
+            name,
+            self.text_protocol() || self.legacy_catalog(),
+        )
+        .await
     }
 
     fn view_sql(&self, database: &str, original: Option<&str>, edit: &ViewEdit) -> String {

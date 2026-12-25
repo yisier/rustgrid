@@ -306,15 +306,20 @@ async fn connect(config: &ConnectionConfig, engine: Engine) -> Result<Box<dyn Co
     // no extra query or connection is needed.
     let text_protocol = Arc::new(AtomicBool::new(false));
     let needs_database = Arc::new(AtomicBool::new(false));
+    // Whether INFORMATION_SCHEMA only restricts a catalog read to one schema when the schema
+    // name is a literal in the statement (MySQL before 8.0, MariaDB — issue #139).
+    let legacy_catalog = Arc::new(AtomicBool::new(false));
     // The OceanBase probe runs once per pool, not once per pooled connection.
     let probed = Arc::new(AtomicBool::new(false));
     let after_text_protocol = Arc::clone(&text_protocol);
     let after_needs_database = Arc::clone(&needs_database);
+    let after_legacy_catalog = Arc::clone(&legacy_catalog);
     let after_probed = Arc::clone(&probed);
     pool_options = pool_options.after_connect(move |connection, _metadata| {
         let init_sql = init_sql.clone();
         let text_protocol = Arc::clone(&after_text_protocol);
         let needs_database = Arc::clone(&after_needs_database);
+        let legacy_catalog = Arc::clone(&after_legacy_catalog);
         let probed = Arc::clone(&after_probed);
         Box::pin(async move {
             if is_prepare_sticky_proxy(connection.server_version_string()) {
@@ -326,6 +331,12 @@ async fn connect(config: &ConnectionConfig, engine: Engine) -> Result<Box<dyn Co
                 // answers the first COM_STMT_PREPARE with 1235. Use the text protocol for the
                 // whole pool, without the proxy's database-requirement rules (issue #62).
                 text_protocol.store(true, Ordering::Relaxed);
+            }
+            if engine != Engine::StarRocks
+                && (engine == Engine::MariaDb
+                    || is_legacy_information_schema(connection.server_version_string()))
+            {
+                legacy_catalog.store(true, Ordering::Relaxed);
             }
             // OceanBase can also accept the login settings and still refuse server-side
             // prepares (`_ob_enable_prepared_statement` is off by default in 3.x). Its greeting
@@ -383,6 +394,7 @@ async fn connect(config: &ConnectionConfig, engine: Engine) -> Result<Box<dyn Co
         tunnel,
         text_protocol,
         needs_database,
+        legacy_catalog,
         query_timeout,
     )))
 }
@@ -402,6 +414,23 @@ fn is_starrocks(options: &std::collections::BTreeMap<String, String>) -> bool {
 /// and stays on the text protocol (issue #62).
 fn is_oceanbase_version(version: &str) -> bool {
     version.to_ascii_lowercase().contains("oceanbase")
+}
+
+/// Whether a server handshake version names an engine whose `INFORMATION_SCHEMA` predates
+/// MySQL 8.0's data dictionary: MariaDB, or MySQL before 8.0. On those the optimizer only pushes
+/// a `TABLE_SCHEMA` filter into the catalog when it is a literal in the statement; a prepared
+/// `WHERE table_schema = ?` reads every schema on the server, which hangs on instances with
+/// thousands of schemas (issue #139). StarRocks is handled separately by the engine mode.
+fn is_legacy_information_schema(version: &str) -> bool {
+    let lower = version.to_ascii_lowercase();
+    if lower.contains("mariadb") {
+        return true;
+    }
+    let major: String = lower
+        .chars()
+        .take_while(|character| character.is_ascii_digit())
+        .collect();
+    major.parse::<u32>().is_ok_and(|major| major < 8)
 }
 
 fn map_connect_error(error: sqlx::Error) -> Error {
@@ -448,6 +477,19 @@ mod tests {
             options,
             settings: ConnectionOptions::default(),
         }
+    }
+
+    #[test]
+    fn detects_catalog_engines_that_need_literal_schema_filters() {
+        assert!(is_legacy_information_schema("5.7.44-log"));
+        assert!(is_legacy_information_schema("5.6.51"));
+        assert!(is_legacy_information_schema("10.11.6-MariaDB"));
+        assert!(is_legacy_information_schema(
+            "5.5.5-10.6.17-MariaDB-1:10.6.17+maria~ubu2204"
+        ));
+        assert!(!is_legacy_information_schema("8.0.36"));
+        assert!(!is_legacy_information_schema("8.4.3"));
+        assert!(!is_legacy_information_schema("9.1.0"));
     }
 
     #[test]

@@ -758,6 +758,35 @@ impl NavRow {
     }
 }
 
+/// Every tree row is this tall (`h(px(22.0))` in the row renderers), so the virtual window can
+/// convert a scroll offset into a flat row range and represent skipped rows with a spacer.
+const TREE_ROW_HEIGHT: f32 = 22.0;
+/// The scroll container's `py_1` padding above the first row.
+const TREE_LIST_PADDING_Y: f32 = 4.0;
+/// Rows rendered beyond each edge of the viewport so fast scrolling never shows a gap.
+const TREE_RENDER_OVERSCAN: usize = 10;
+/// Viewport height used before the scroll container has been laid out once.
+const TREE_FALLBACK_VIEWPORT_HEIGHT: f32 = 800.0;
+
+/// The flat row range to build elements for, from the content scroll offset and viewport height.
+/// Every tree row is [`TREE_ROW_HEIGHT`] tall; the range includes [`TREE_RENDER_OVERSCAN`] rows on
+/// each side so fast scrolling does not expose a gap before the next frame.
+fn tree_visible_row_range(scroll_top: f32, viewport_height: f32) -> (usize, usize) {
+    let viewport = if viewport_height > 0.0 {
+        viewport_height
+    } else {
+        TREE_FALLBACK_VIEWPORT_HEIGHT
+    };
+    let scroll_top = (scroll_top - TREE_LIST_PADDING_Y).max(0.0);
+    let first = (scroll_top / TREE_ROW_HEIGHT).floor() as usize;
+    let visible = (viewport / TREE_ROW_HEIGHT).ceil() as usize + 2;
+    let start = first.saturating_sub(TREE_RENDER_OVERSCAN);
+    let end = first
+        .saturating_add(visible)
+        .saturating_add(TREE_RENDER_OVERSCAN);
+    (start, end)
+}
+
 /// How long a pause ends a typed name: the next key starts a new one (Explorer-like). Shared with
 /// the object list.
 pub(super) const TYPEAHEAD_RESET: std::time::Duration = std::time::Duration::from_millis(1000);
@@ -826,6 +855,7 @@ impl TreePane {
             nav_build: std::cell::RefCell::new(Vec::new()),
             nav_depth: std::cell::Cell::new(0),
             row_bounds: Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())),
+            visible_row_range: std::cell::Cell::new((0, usize::MAX)),
             typeahead: String::new(),
             typeahead_at: None,
             searching: false,
@@ -851,6 +881,31 @@ impl TreePane {
                 }
             })
             .into_any_element()
+    }
+
+    /// Record a row's keyboard navigation metadata without building its element: used for rows
+    /// outside the render window (their height is preserved by a spacer instead).
+    fn record_nav_row(&self, mut nav: NavRow) {
+        nav.depth = self.nav_depth.get();
+        self.nav_build.borrow_mut().push(nav);
+    }
+
+    /// The navigation row a database row contributes, shared by its rendered row and its skipped
+    /// placeholder so keyboard navigation walks every database.
+    fn database_nav_row(&self, connection_index: usize, database: &TreeDatabase) -> NavRow {
+        let nav_id = format!("db-{connection_index}-{}", database.index);
+        let toggle_id = nav_id.clone();
+        NavRow::new(nav_id, database.name.clone()).branch(
+            database.expanded,
+            Rc::new(move |this, _window, cx| this.activate_tree_id(&toggle_id, cx)),
+        )
+    }
+
+    /// The flat row range to build elements for this frame, from the scroll offset and viewport.
+    fn visible_row_range(&self) -> (usize, usize) {
+        let scroll_top = -f32::from(self.scroll.offset().y);
+        let viewport = f32::from(self.scroll.bounds().size.height);
+        tree_visible_row_range(scroll_top, viewport)
     }
 
     /// Draw a row's children one level deeper.
@@ -980,11 +1035,38 @@ impl TreePane {
         ((height / 22.0).floor() as isize - 1).max(1)
     }
 
-    /// Scroll the row `id` into view if the last frame drew it outside the visible area.
+    /// Scroll the row `id` into view if the last frame drew it outside the visible area. A row
+    /// skipped by the render window has no bounds yet; its position is derived from its flat
+    /// navigation index so keyboard moves can bring it into the window.
     fn reveal(&self, id: &str) {
         if let Some(row) = self.row_bounds.borrow().get(id).copied() {
             ui::reveal_vertically(&self.scroll, row);
+            return;
         }
+        let Some(index) = self.nav_rows.iter().position(|row| row.id == id) else {
+            return;
+        };
+        let viewport = f32::from(self.scroll.bounds().size.height);
+        if viewport <= 0.0 {
+            return;
+        }
+        let top = TREE_LIST_PADDING_Y + index as f32 * TREE_ROW_HEIGHT;
+        let bottom = top + TREE_ROW_HEIGHT;
+        let mut offset = self.scroll.offset();
+        let current_top = -f32::from(offset.y);
+        let current_bottom = current_top + viewport;
+        if top < current_top {
+            offset.y = px(-(top - TREE_LIST_PADDING_Y).max(0.0));
+        } else if bottom > current_bottom {
+            offset.y = px(-(bottom - viewport + TREE_LIST_PADDING_Y).max(0.0));
+        } else {
+            return;
+        }
+        let max_offset = self.scroll.max_offset().y;
+        if max_offset < px(0.0) {
+            offset.y = offset.y.max(max_offset);
+        }
+        self.scroll.set_offset(offset);
     }
 
     /// Put the tree's cursor on `id` and scroll it into view. Used by the tree's locate action: the
@@ -1575,9 +1657,52 @@ impl TreePane {
                     sub = sub.child(tree_message(error.clone(), 26.0, theme.danger));
                 }
                 Loadable::Loaded(databases) => {
+                    let (window_start, window_end) = self.visible_row_range.get();
                     sub = self.nested(|| {
                         let mut sub = sub;
+                        let mut skipped = 0usize;
                         for database in databases {
+                            let row_index = self.nav_build.borrow().len();
+                            // Expanded databases with drawn children (and the ones near the
+                            // viewport) are rendered normally; a database far outside the
+                            // viewport is replaced by a spacer and only registers its navigation
+                            // row. While searching, a database whose tables were not loaded has
+                            // no child rows even when the search snapshot marked it expanded.
+                            let has_children = database.expanded
+                                && (!database.searching
+                                    || if connection.supports_key_value {
+                                        matches!(
+                                            &database.namespaces,
+                                            Loadable::Loaded(namespaces) if !namespaces.is_empty()
+                                        )
+                                    } else {
+                                        matches!(
+                                            &database.tables,
+                                            Loadable::Loaded(tables)
+                                                if !tables.is_empty()
+                                                    || (connection.supports_schemas
+                                                        && !database.schemas.is_empty())
+                                        )
+                                    });
+                            let in_window = !has_children
+                                || (row_index >= window_start && row_index < window_end);
+                            if !in_window {
+                                let id = format!("db-{index}-{}", database.index);
+                                self.row_bounds.borrow_mut().remove(&id);
+                                let nav = self.database_nav_row(index, database);
+                                self.record_nav_row(nav);
+                                skipped += 1;
+                                continue;
+                            }
+                            if skipped > 0 {
+                                sub = sub.child(
+                                    div()
+                                        .flex_none()
+                                        .w_full()
+                                        .h(px(skipped as f32 * TREE_ROW_HEIGHT)),
+                                );
+                                skipped = 0;
+                            }
                             sub = sub.child(self.render_database(
                                 index,
                                 database,
@@ -1591,6 +1716,14 @@ impl TreePane {
                                 connection.supports_documents,
                                 cx,
                             ));
+                        }
+                        if skipped > 0 {
+                            sub = sub.child(
+                                div()
+                                    .flex_none()
+                                    .w_full()
+                                    .h(px(skipped as f32 * TREE_ROW_HEIGHT)),
+                            );
                         }
                         sub
                     });
@@ -1792,15 +1925,7 @@ impl TreePane {
             .when_some(database.remark.clone(), |row, remark| {
                 row.tooltip(ui::text_tooltip(format!("{} ({remark})", database.name)))
             });
-        let nav_id = format!("db-{connection_index}-{database_index}");
-        let toggle_id = nav_id.clone();
-        let row = self.nav_row(
-            row,
-            NavRow::new(nav_id, database.name.clone()).branch(
-                database.expanded,
-                Rc::new(move |this, _window, cx| this.activate_tree_id(&toggle_id, cx)),
-            ),
-        );
+        let row = self.nav_row(row, self.database_nav_row(connection_index, database));
 
         let mut sub = div().flex().flex_col().w_full();
 
@@ -3585,6 +3710,9 @@ impl Render for TreePane {
             tree_selection.into_iter().collect()
         };
 
+        let range = self.visible_row_range();
+        self.visible_row_range.set(range);
+
         // The row renderers record every drawn row here, in draw order (see `nav_row`).
         self.nav_build.borrow_mut().clear();
         self.nav_depth.set(0);
@@ -3697,6 +3825,12 @@ impl Render for TreePane {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .track_focus(&self.focus)
+                    // The render window follows the scroll offset; a wheel scroll changes the
+                    // offset inside the scroll container without re-rendering this entity, so
+                    // notify it to rebuild the rows around the new viewport.
+                    .on_scroll(cx.listener(|_this, _event: &ScrollEvent, _window, cx| {
+                        cx.notify();
+                    }))
                     // Keyboard navigation: keymap commands, rebindable from Options → Shortcuts.
                     .on_action(cx.listener(|this, _: &TreeUp, _window, cx| this.nav_move(-1, cx)))
                     .on_action(cx.listener(|this, _: &TreeDown, _window, cx| this.nav_move(1, cx)))
@@ -3946,7 +4080,7 @@ mod nav_tests {
         Loadable, NavRow, TreeTable, collect_connection_group_paths,
         collect_matched_group_connections, group_in_search, nav_parent,
         qualified_connection_matches, search_result_target, snapshot_database,
-        table_search_matches, tree_search_query, typeahead_target,
+        table_search_matches, tree_search_query, tree_visible_row_range, typeahead_target,
     };
 
     #[gpui_kit::test]
@@ -4156,6 +4290,22 @@ mod nav_tests {
         assert_eq!(search_result_target(&rows[..4], false), Some(3));
         assert_eq!(search_result_target(&[], true), None);
         assert_eq!(search_result_target(&[], false), None);
+    }
+
+    #[test]
+    fn the_tree_render_window_covers_the_viewport_and_skips_far_rows() {
+        // Top of the list: the first screenful plus overscan is rendered, not thousands of rows.
+        let (start, end) = tree_visible_row_range(0.0, 600.0);
+        assert_eq!(start, 0);
+        assert!(end >= 30 && end < 100, "rendered rows: {start}..{end}");
+        // A deep scroll moves the window with the offset instead of growing it.
+        let (start, end) = tree_visible_row_range(2000.0, 600.0);
+        assert!(start > 60, "first rendered row: {start}");
+        assert!(start < 100, "first rendered row: {start}");
+        assert!(end - start < 100, "rendered rows: {start}..{end}");
+        // Before the first layout the fallback viewport still renders a screenful.
+        let (_, end) = tree_visible_row_range(0.0, 0.0);
+        assert!(end >= 40);
     }
 
     #[test]

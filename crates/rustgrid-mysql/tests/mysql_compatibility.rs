@@ -420,6 +420,13 @@ fn respond(stream: &mut TcpStream, sql: &str, deprecate_eof: bool) {
             &[vec![Some("nightly_cleanup")]],
             deprecate_eof,
         );
+    } else if sql.starts_with("SELECT table_name, is_updatable FROM information_schema.views") {
+        write_result_set(
+            stream,
+            &["table_name", "is_updatable"],
+            &[vec![Some("v"), Some("YES")]],
+            deprecate_eof,
+        );
     } else if sql.starts_with("SELECT default_character_set_name, default_collation_name") {
         write_result_set(
             stream,
@@ -861,6 +868,81 @@ async fn udaul_greeting_uses_text_without_any_prepare() {
             .iter()
             .any(|sql| sql.starts_with("SHOW FULL TABLES")),
         "the catalog must use the text SHOW directly: {queries:#?}"
+    );
+}
+
+/// MySQL 5.7's `INFORMATION_SCHEMA` only restricts a catalog read to one schema when the schema
+/// name is a literal in the statement. A prepared `WHERE table_schema = ?` opens every schema on
+/// the server, which never finishes on an instance with thousands of schemas (issue #139). The
+/// 5.7 catalog path must therefore use the text `SHOW` statements (as Navicat does) and never
+/// send a `COM_STMT_PREPARE`.
+#[tokio::test]
+async fn mysql_5_7_catalog_uses_show_and_text_without_prepares() {
+    let proxy = Proxy::start_with_version("5.7.44-log");
+    let connection = proxy_connection(proxy.port).await;
+
+    let tables = connection.list_tables("shop").await.expect("list tables");
+    assert_eq!(tables.len(), 2);
+    assert_eq!(tables[0].name, "users");
+    assert_eq!(tables[1].name, "v");
+    assert_eq!(tables[1].kind, ObjectKind::View);
+    assert!(tables[1].updatable);
+
+    let columns = connection.columns("shop", "users").await.expect("columns");
+    assert_eq!(columns[0].name, "id");
+    assert_eq!(columns[1].comment, "display name");
+
+    let statuses = connection
+        .table_statuses("shop")
+        .await
+        .expect("table statuses");
+    assert_eq!(statuses.len(), 1);
+    assert_eq!(statuses[0].0, "users");
+    assert_eq!(statuses[0].1.engine.as_deref(), Some("InnoDB"));
+
+    let routines = connection.list_routines("shop").await.expect("routines");
+    assert_eq!(routines, ["calc_total"]);
+    let events = connection.list_events("shop").await.expect("events");
+    assert_eq!(events, ["nightly_cleanup"]);
+
+    connection.close().await.unwrap();
+    let queries = proxy.stop();
+    assert!(
+        queries.iter().all(|sql| !sql.starts_with("PREPARE")),
+        "MySQL 5.7 must not prepare catalog reads: {queries:#?}"
+    );
+    assert!(
+        queries
+            .iter()
+            .any(|sql| sql == "SHOW FULL TABLES FROM `shop`"),
+        "{queries:#?}"
+    );
+    assert!(
+        queries.iter().any(|sql| {
+            sql == "SELECT table_name, is_updatable FROM information_schema.views \
+                   WHERE table_schema = 'shop'"
+        }),
+        "the views' updatability uses a literal schema filter: {queries:#?}"
+    );
+    assert!(
+        queries.iter().any(
+            |sql| sql.starts_with("SHOW FULL COLUMNS FROM `shop`.`users`")
+                || sql == "SHOW FULL COLUMNS FROM `users`"
+        ),
+        "{queries:#?}"
+    );
+    assert!(
+        queries
+            .iter()
+            .any(|sql| sql.starts_with("SHOW TABLE STATUS FROM `shop`")
+                || sql == "SHOW TABLE STATUS"),
+        "{queries:#?}"
+    );
+    assert!(
+        queries
+            .iter()
+            .any(|sql| sql == "SHOW FUNCTION STATUS WHERE Db = 'shop'"),
+        "{queries:#?}"
     );
 }
 

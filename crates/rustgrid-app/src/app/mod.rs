@@ -1905,6 +1905,11 @@ struct TreePane {
     /// Each drawn row's window-space bounds from the last prepaint, keyed by row id, so a
     /// keyboard move can scroll the selection into view.
     row_bounds: Rc<std::cell::RefCell<std::collections::HashMap<String, Bounds<Pixels>>>>,
+    /// The inclusive-exclusive range of flat row indices the tree renders this frame. The tree
+    /// keeps the full navigation metadata in `nav_rows`, but a connection with thousands of
+    /// databases only builds elements (and layout nodes) for the rows around the viewport; the
+    /// skipped rows are represented by fixed-height spacers (issue #139).
+    visible_row_range: std::cell::Cell<(usize, usize)>,
     /// The name typed so far to jump to a row, and when its last key arrived.
     typeahead: String,
     typeahead_at: Option<std::time::Instant>,
