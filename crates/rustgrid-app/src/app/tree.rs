@@ -1261,6 +1261,53 @@ impl AppView {
         }
     }
 
+    /// Switch the main ribbon to a tree category's tab and show its list in the content pane for
+    /// one database/schema scope, without touching the tree's expansion state. Used when a
+    /// category or one of its leaf rows is clicked so the top ribbon follows what the tree shows.
+    pub(super) fn show_tree_category(
+        &mut self,
+        connection_index: usize,
+        database_index: usize,
+        schema: Option<String>,
+        category: Category,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.clear_info_selection();
+        if category == Category::Backups {
+            // Backups have no object-pane tab: the Backup main tab's own list is the content.
+            self.active_grid = None;
+            self.active_query = None;
+            self.active_design = None;
+            self.saved_query_selected = None;
+            self.query_selection.clear();
+            self.main_tab = MainTab::Backups;
+            self.refresh_backups(cx);
+            cx.notify();
+            return;
+        }
+        self.show_object_category(connection_index, database_index, schema, category, cx);
+        self.clear_object_search_unless_kept(cx);
+        self.active_grid = None;
+        self.active_query = None;
+        self.active_design = None;
+        self.main_tab = match category {
+            Category::Tables => MainTab::Tables,
+            Category::Views => MainTab::Views,
+            Category::Functions => MainTab::Functions,
+            Category::Sequences => MainTab::Sequences,
+            Category::Queries => MainTab::Queries,
+            Category::Backups => MainTab::Backups,
+        };
+        if category == Category::Functions {
+            self.ensure_routines_loaded(connection_index, database_index, cx);
+        } else if category == Category::Sequences {
+            self.ensure_sequences_loaded(connection_index, database_index, cx);
+        } else if category == Category::Queries {
+            self.refresh_query_files(cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn toggle_category(
         &mut self,
         connection_index: usize,
@@ -1341,35 +1388,7 @@ impl AppView {
             }
         }
 
-        if category == Category::Backups {
-            // Selecting the Backups category scopes the Backup main tab to this database and
-            // expands its leaves in the tree. There is no object-pane tab for backups: the main
-            // tab's own list is the content pane.
-            self.active_grid = None;
-            self.active_query = None;
-            self.active_design = None;
-            self.saved_query_selected = None;
-            self.query_selection.clear();
-            self.main_tab = MainTab::Backups;
-            self.refresh_backups(cx);
-            cx.notify();
-            return;
-        }
-
-        self.show_object_category(connection_index, database_index, schema, category, cx);
-        self.clear_object_search_unless_kept(cx);
-        self.active_grid = None;
-        self.active_query = None;
-        self.active_design = None;
-        match category {
-            Category::Tables => self.main_tab = MainTab::Tables,
-            Category::Views => self.main_tab = MainTab::Views,
-            Category::Functions => self.main_tab = MainTab::Functions,
-            Category::Sequences => self.main_tab = MainTab::Sequences,
-            Category::Queries => self.main_tab = MainTab::Queries,
-            _ => {}
-        }
-        cx.notify();
+        self.show_tree_category(connection_index, database_index, schema, category, cx);
     }
 
     /// Expand or collapse one schema node under a database (SQL Server).

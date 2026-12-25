@@ -2418,9 +2418,18 @@ impl TreePane {
                 let modifiers = event.modifiers();
                 let _ = app.update(cx, |app, cx| {
                     // Double-click expands/collapses the category unless 单击模式 is on; a plain
-                    // click only highlights it. The chevron still toggles on one click.
+                    // click still switches the ribbon and content pane to the category. The
+                    // chevron toggles expansion on one click.
                     if app.click_opens(click_count, modifiers) {
                         app.toggle_category(connection_index, database_index, schema, category, cx);
+                    } else if app.click_is_plain(click_count) {
+                        app.show_tree_category(
+                            connection_index,
+                            database_index,
+                            schema,
+                            category,
+                            cx,
+                        );
                     }
                 });
             }))
@@ -2706,6 +2715,7 @@ impl TreePane {
                         let element = self.render_saved_query(
                             connection_index,
                             database_index,
+                            schema,
                             query,
                             indent + 18.0,
                             cx,
@@ -2783,6 +2793,7 @@ impl TreePane {
             .map(|(_, object)| object.to_string())
             .unwrap_or_else(|| routine.name.clone());
         let click_name = name.clone();
+        let click_schema = split_schema(&routine.name).map(|(schema, _)| schema);
         let kind = routine.kind;
         let click_id = routine_id.clone();
         let database_name = database_name.to_string();
@@ -2815,7 +2826,17 @@ impl TreePane {
                 this.selected = Some(click_id.clone());
                 this.selected_table = None;
                 let click_count = event.click_count();
+                let modifiers = event.modifiers();
                 let _ = app.update(cx, |app, cx| {
+                    if app.click_is_plain(click_count) && app.main_tab != MainTab::Functions {
+                        app.show_tree_category(
+                            connection_index,
+                            database_index,
+                            click_schema.clone(),
+                            Category::Functions,
+                            cx,
+                        );
+                    }
                     app.select_object_from_tree(
                         connection_index,
                         database_index,
@@ -2831,7 +2852,7 @@ impl TreePane {
                             kind,
                         );
                     }
-                    if app.click_opens(click_count, event.modifiers()) {
+                    if app.click_opens(click_count, modifiers) {
                         app.open_routine_by_name(
                             connection_index,
                             database_name.clone(),
@@ -2903,6 +2924,7 @@ impl TreePane {
             .map(|(_, object)| object.to_string())
             .unwrap_or_else(|| sequence.name.clone());
         let click_name = name.clone();
+        let click_schema = split_schema(&sequence.name).map(|(schema, _)| schema);
         let click_id = sequence_id.clone();
         let database_name = database_name.to_string();
         let app = self.app.clone();
@@ -2934,14 +2956,24 @@ impl TreePane {
                 this.selected = Some(click_id.clone());
                 this.selected_table = None;
                 let click_count = event.click_count();
+                let modifiers = event.modifiers();
                 let _ = app.update(cx, |app, cx| {
+                    if app.click_is_plain(click_count) && app.main_tab != MainTab::Sequences {
+                        app.show_tree_category(
+                            connection_index,
+                            database_index,
+                            click_schema.clone(),
+                            Category::Sequences,
+                            cx,
+                        );
+                    }
                     app.select_sequence_from_tree(
                         connection_index,
                         database_index,
                         &click_name,
                         cx,
                     );
-                    if app.click_opens(click_count, event.modifiers()) {
+                    if app.click_opens(click_count, modifiers) {
                         app.open_sequence_by_name(
                             connection_index,
                             database_name.clone(),
@@ -3005,6 +3037,7 @@ impl TreePane {
         let table_id = format!("tbl-{connection_index}-{database_index}-{}", table.name);
         let selected = self.selected.as_deref() == Some(table_id.as_str());
         let table_name = table.name.clone();
+        let click_schema = table.schema.clone();
         let database_name = database_name.to_string();
         let click_id = table_id.clone();
         let menu_id = table_id.clone();
@@ -3067,15 +3100,16 @@ impl TreePane {
                 window.focus(&this.focus, cx);
                 this.selected = Some(click_id.clone());
                 let click_count = event.click_count();
+                let modifiers = event.modifiers();
                 let _ = app.update(cx, |app, cx| {
-                    app.select_object_from_tree(
-                        connection_index,
-                        database_index,
-                        &table_name,
-                        Some(is_view),
-                        cx,
-                    );
-                    if app.click_opens(click_count, event.modifiers()) {
+                    if app.click_opens(click_count, modifiers) {
+                        app.select_object_from_tree(
+                            connection_index,
+                            database_index,
+                            &table_name,
+                            Some(is_view),
+                            cx,
+                        );
                         app.select_table(
                             connection_index,
                             database_name.clone(),
@@ -3085,7 +3119,34 @@ impl TreePane {
                         );
                     } else if app.click_is_plain(click_count) {
                         // A plain click only selects the table (and updates the info pane);
-                        // opening its data grid takes a double-click unless 单击模式 is on.
+                        // opening its data grid takes a double-click unless 单击模式 is on. It also
+                        // brings the ribbon to the leaf's function when another main tab is shown.
+                        let target = if is_view {
+                            MainTab::Views
+                        } else {
+                            MainTab::Tables
+                        };
+                        if app.main_tab != target {
+                            let category = if is_view {
+                                Category::Views
+                            } else {
+                                Category::Tables
+                            };
+                            app.show_tree_category(
+                                connection_index,
+                                database_index,
+                                click_schema.clone(),
+                                category,
+                                cx,
+                            );
+                        }
+                        app.select_object_from_tree(
+                            connection_index,
+                            database_index,
+                            &table_name,
+                            Some(is_view),
+                            cx,
+                        );
                         app.set_info_table(connection_index, database_index, table_name.clone());
                     }
                 });
@@ -3143,6 +3204,7 @@ impl TreePane {
         &self,
         connection_index: usize,
         database_index: usize,
+        schema: Option<&str>,
         query: &TreeSavedQuery,
         indent: f32,
         cx: &mut Context<'_, Self>,
@@ -3182,6 +3244,7 @@ impl TreePane {
         };
         let click_id = query_id.clone();
         let click_key = query.key.clone();
+        let click_schema = schema.map(str::to_string);
         let app = self.app.clone();
         let menu_app = self.app.clone();
         let menu_id = query_id.clone();
@@ -3216,6 +3279,7 @@ impl TreePane {
                 let click_count = event.click_count();
                 let modifiers = event.modifiers();
                 let key = click_key.clone();
+                let scope_schema = click_schema.clone();
                 let app = app.clone();
                 // `hit_query` reads the tree's selected row to scope its list. Running it from
                 // inside this row's listener would borrow the tree pane twice (the listener
@@ -3223,6 +3287,15 @@ impl TreePane {
                 // has returned.
                 cx.defer(move |cx| {
                     let _ = app.update(cx, |app, cx| {
+                        if app.main_tab != MainTab::Queries {
+                            app.show_tree_category(
+                                connection_index,
+                                database_index,
+                                scope_schema,
+                                Category::Queries,
+                                cx,
+                            );
+                        }
                         app.hit_query(&key, click_count, modifiers, cx);
                         if app.click_opens(click_count, modifiers) {
                             app.open_saved_query(file_index, cx);
@@ -3360,6 +3433,15 @@ impl TreePane {
                 // after this row's listener releases the tree pane.
                 cx.defer(move |cx| {
                     let _ = app.update(cx, |app, cx| {
+                        if app.main_tab != MainTab::Backups {
+                            app.show_tree_category(
+                                connection_index,
+                                database_index,
+                                None,
+                                Category::Backups,
+                                cx,
+                            );
+                        }
                         app.hit_backup(&key, click_count, modifiers, cx);
                         if app.click_opens(click_count, modifiers) {
                             match kind {

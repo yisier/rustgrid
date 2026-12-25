@@ -43,6 +43,7 @@ impl AppView {
         self.active_query = Some(index);
         self.active_design = None;
         self.active_grid = None;
+        self.main_tab = MainTab::Functions;
         self.query_focus_pending = true;
         self.refresh_routine_details(index, cx);
         cx.notify();
@@ -108,6 +109,7 @@ impl AppView {
         self.active_query = Some(index);
         self.active_design = None;
         self.active_grid = None;
+        self.main_tab = MainTab::Functions;
         self.query_focus_pending = true;
         cx.notify();
     }

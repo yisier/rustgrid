@@ -1912,6 +1912,7 @@ impl AppView {
     // ----- New Backup dialog ------------------------------------------------------------------
 
     pub(super) fn open_new_backup(&mut self, cx: &mut Context<'_, Self>) {
+        self.main_tab = MainTab::Backups;
         // A new backup belongs to the database the Backup tab is scoped to; there is nothing to
         // choose, so warn when no database is open. A schema row also narrows the object list to
         // that schema.
@@ -1931,6 +1932,7 @@ impl AppView {
         let Some(config) = self.backup_configs.get(index).cloned() else {
             return;
         };
+        self.main_tab = MainTab::Backups;
         let connection_index = self
             .connections
             .iter()
@@ -2743,6 +2745,7 @@ impl AppView {
         let Some(file) = self.backup_files.get(file_index) else {
             return;
         };
+        self.main_tab = MainTab::Backups;
         // A backup file is bound to the database it currently lives under, so the restore target is
         // fixed: the connection the file belongs to and that database. Neither is editable. (A
         // pasted copy lives under a different database folder than the schema recorded inside the

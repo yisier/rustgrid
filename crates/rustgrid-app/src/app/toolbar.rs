@@ -909,6 +909,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(path);
     }
 
+    /// Clicking a category or leaf in the connection tree switches the ribbon to that category's
+    /// main tab and points the content pane at its list.
+    #[gpui_kit::test]
+    fn tree_category_selection_switches_the_main_tab(cx: &mut gpui::TestAppContext) {
+        let path = std::env::temp_dir().join(format!(
+            "rustgrid-tree-main-tab-{}-{}",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let config = Arc::new(ConfigStore::with_root(&path));
+        let mut registry = DriverRegistry::new();
+        registry.register(Arc::new(rustgrid_mysql::MysqlDriver::new()));
+        let app = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.new(|cx| AppView::new(Arc::new(registry), config, Arc::new(Runtime::new()), cx))
+        });
+        app.update(cx, |app, cx| {
+            app.connections = vec![node("mysql", "mysql")];
+            app.main_tab = MainTab::Queries;
+            app.show_tree_category(0, 0, None, Category::Tables, cx);
+            assert!(matches!(app.main_tab, MainTab::Tables));
+            assert!(
+                app.object_pane
+                    .as_ref()
+                    .is_some_and(|pane| { matches!(pane.read(cx).category, Category::Tables) })
+            );
+
+            app.show_tree_category(0, 0, None, Category::Views, cx);
+            assert!(matches!(app.main_tab, MainTab::Views));
+            assert!(
+                app.object_pane
+                    .as_ref()
+                    .is_some_and(|pane| { matches!(pane.read(cx).category, Category::Views) })
+            );
+
+            app.show_tree_category(0, 0, None, Category::Functions, cx);
+            assert!(matches!(app.main_tab, MainTab::Functions));
+            assert!(
+                app.object_pane
+                    .as_ref()
+                    .is_some_and(|pane| { matches!(pane.read(cx).category, Category::Functions) })
+            );
+
+            app.show_tree_category(0, 0, None, Category::Queries, cx);
+            assert!(matches!(app.main_tab, MainTab::Queries));
+
+            app.show_tree_category(0, 0, None, Category::Backups, cx);
+            assert!(matches!(app.main_tab, MainTab::Backups));
+        });
+        let _ = std::fs::remove_dir_all(path);
+    }
+
     /// Switching a main tab from the toolbar must not steal a selected table leaf: the tree keeps
     /// the table highlighted (and F2's table target), while the content pane shows the new
     /// category scoped to the same database. A bare connection selection still follows the tab.
