@@ -1837,33 +1837,6 @@ impl AppView {
                     let copy_shortcut = Some(shortcut_label("secondary-c", os));
                     let paste_shortcut = Some(shortcut_label("secondary-v", os));
                     let null_shortcut = Some(shortcut_label("delete", os));
-                    if let Some((is_view, documents, connection, database, table)) = design {
-                        let label = t!(if is_view {
-                            "view.design"
-                        } else if documents {
-                            "object.design_collection"
-                        } else {
-                            "object.design_table"
-                        })
-                        .to_string();
-                        items = items
-                            .child(self.context_item_shortcut(
-                                "grid-ctx-design",
-                                label,
-                                self.command_shortcut_label("grid.design", os),
-                                cx.listener(move |this, _event, _window, cx| {
-                                    this.context_menu = None;
-                                    this.open_page_design(
-                                        &connection,
-                                        &database,
-                                        &table,
-                                        is_view,
-                                        cx,
-                                    );
-                                }),
-                            ))
-                            .child(PopupMenuItem::separator());
-                    }
                     if can_filter && let Some((row, col)) = cell {
                         items = items
                             .child(self.context_item(
@@ -2016,25 +1989,42 @@ impl AppView {
                             )
                         });
                     }
-                    items =
-                        items
-                            .child(PopupMenuItem::separator())
-                            .child(self.context_item_shortcut(
-                                "grid-ctx-refresh",
-                                t!("grid.refresh").to_string(),
-                                refresh_shortcut,
-                                cx.listener(move |this, _event, window, cx| {
-                                    this.context_menu = None;
-                                    // Deferred: `refresh` asks for the unsaved-changes confirmation
-                                    // through `AppView`, and this listener is already inside an
-                                    // `AppView::update` (a direct call would re-enter it and panic).
-                                    let grid = for_refresh.clone();
-                                    cx.defer_in(window, move |_this, _window, cx| {
-                                        grid.update(cx, |grid, cx| grid.refresh(cx));
-                                    });
-                                    cx.notify();
-                                }),
-                            ));
+                    items = items.child(PopupMenuItem::separator());
+                    if let Some((is_view, documents, connection, database, table)) = design {
+                        let label = t!(if is_view {
+                            "view.design"
+                        } else if documents {
+                            "object.design_collection"
+                        } else {
+                            "object.design_table"
+                        })
+                        .to_string();
+                        items = items.child(self.context_item_shortcut(
+                            "grid-ctx-design",
+                            label,
+                            self.command_shortcut_label("grid.design", os),
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.context_menu = None;
+                                this.open_page_design(&connection, &database, &table, is_view, cx);
+                            }),
+                        ));
+                    }
+                    items = items.child(self.context_item_shortcut(
+                        "grid-ctx-refresh",
+                        t!("grid.refresh").to_string(),
+                        refresh_shortcut,
+                        cx.listener(move |this, _event, window, cx| {
+                            this.context_menu = None;
+                            // Deferred: `refresh` asks for the unsaved-changes confirmation
+                            // through `AppView`, and this listener is already inside an
+                            // `AppView::update` (a direct call would re-enter it and panic).
+                            let grid = for_refresh.clone();
+                            cx.defer_in(window, move |_this, _window, cx| {
+                                grid.update(cx, |grid, cx| grid.refresh(cx));
+                            });
+                            cx.notify();
+                        }),
+                    ));
                 }
             }
             ContextTarget::GridHeader { grid_id, column } => {
