@@ -2069,8 +2069,6 @@ struct GridView {
     /// Whether this grid's body shows the document-store whole-page JSON view instead of the
     /// table (MongoDB collection pages; see `grid_document_view.rs`).
     document_view: bool,
-    /// The whole-page JSON view's read-only editor, created on first use.
-    document_view_editor: Option<Entity<ui::SqlEditor>>,
     /// The full documents of the page the JSON view shows, in page order (pretty Extended JSON).
     document_view_docs: Vec<String>,
     /// The `load_epoch` the cached documents belong to; `None` until they are loaded.
@@ -2082,11 +2080,34 @@ struct GridView {
     document_view_error: Option<String>,
     /// `true` = pretty-print each document (the 格式化 switch on); `false` = one line per document.
     document_view_formatted: bool,
-    /// The text last pushed into `document_view_editor`, so renders do not reset the editor.
-    document_view_text: String,
-    /// Whether `document_view_docs`/`document_view_formatted` changed since `document_view_text`
-    /// was built, so large pages are not re-joined on every render.
-    document_view_text_dirty: bool,
+    /// The text the virtualized line viewer shows (one JSON object per document): built once per
+    /// page load / 格式化 toggle, shared with the row closures and copied whole by 复制全部.
+    document_view_text: Arc<String>,
+    /// Byte ranges of `document_view_text`'s lines (`start..end`, newline excluded).
+    document_view_lines: Arc<Vec<(usize, usize)>>,
+    /// Longest line in columns (wide characters count twice, tab four times), for horizontal
+    /// scrolling.
+    document_view_max_columns: usize,
+    /// Vertical scroll of the virtualized line list.
+    document_view_list_scroll: UniformListScrollHandle,
+    /// Horizontal pan (px) of every line's text; the line-number gutter stays put.
+    document_view_hscroll: f32,
+    /// Vertical/horizontal scrollbar thumb being dragged, with the pointer grab offset.
+    document_view_vscroll_grab: Option<f32>,
+    document_view_hscroll_grab: Option<f32>,
+    /// Window-space bounds of the horizontal scrollbar track, recorded while painting.
+    document_view_hscroll_track: Rc<RefCell<Bounds<Pixels>>>,
+    /// Keyboard focus of the JSON viewer (Ctrl+C / Ctrl+A / drag selection).
+    document_view_focus: FocusHandle,
+    /// Measured monospace advance of the JSON viewer's font, for selection hit-testing.
+    document_view_char_width: f32,
+    /// Mouse selection in the JSON viewer: anchor and moving cursor as `(line, char column)`,
+    /// plus whether a drag is in progress.
+    document_view_anchor: Option<(usize, usize)>,
+    document_view_cursor: Option<(usize, usize)>,
+    document_view_selecting: bool,
+    /// Timer-driven edge auto-scroll while a mouse drag selects text.
+    document_view_autoscroll: gpui_kit::base::AutoScroll,
 
     /// Pending rows that have not been written to the database yet. A row added with the "+"
     /// button appends after the page; 复制行 (duplicate) anchors its row under the record it was

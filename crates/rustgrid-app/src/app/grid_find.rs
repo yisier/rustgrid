@@ -169,6 +169,55 @@ fn is_whole_word_boundary(text: &str, range: &Range<usize>) -> bool {
     !before.is_some_and(is_word_char) && !after.is_some_and(is_word_char)
 }
 
+/// Byte ranges of a plain-text search in `text`, following the grid find bar's rules: ASCII
+/// case-insensitive by default (non-ASCII compares bytewise) and optional whole-word boundaries.
+/// Matches are non-overlapping, like the kit `SearchMatcher` used for cell corpora.
+fn find_text_ranges(
+    text: &str,
+    query: &str,
+    case_insensitive: bool,
+    whole_word: bool,
+) -> Vec<Range<usize>> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let needle: Vec<u8> = query
+        .bytes()
+        .map(|byte| {
+            if case_insensitive {
+                byte.to_ascii_lowercase()
+            } else {
+                byte
+            }
+        })
+        .collect();
+    let haystack = text.as_bytes();
+    let mut ranges = Vec::new();
+    let mut index = 0usize;
+    while index + needle.len() <= haystack.len() {
+        let matches = haystack[index..index + needle.len()]
+            .iter()
+            .zip(&needle)
+            .all(|(&hay, &want)| {
+                if case_insensitive {
+                    hay.to_ascii_lowercase() == want
+                } else {
+                    hay == want
+                }
+            });
+        if matches {
+            let range = index..index + needle.len();
+            if !whole_word || is_whole_word_boundary(text, &range) {
+                ranges.push(range);
+            }
+            index += needle.len();
+        } else {
+            index += 1;
+        }
+    }
+    ranges
+}
+
 /// The raw and displayed text of one page cell. `None` covers a SQL NULL, a binary cell and a
 /// staged explicit NULL: none of them carries text a find/replace may act on.
 fn cell_value(
@@ -303,7 +352,14 @@ impl GridView {
             self.find.inserted.clear();
             self.find.match_query = self.find.query.clone();
         }
-        if !self.find.open || self.find.query.is_empty() || self.state.visible_columns == 0 {
+        if !self.find.open || self.find.query.is_empty() {
+            return;
+        }
+        if self.document_view_active() {
+            self.refresh_document_view_find_matches();
+            return;
+        }
+        if self.state.visible_columns == 0 {
             return;
         }
 
@@ -380,10 +436,68 @@ impl GridView {
         }
     }
 
+    /// Find the whole-page JSON stream's matches. Matches live within single lines (the find
+    /// field is single-line), so each one is stored like a cell match with `row` = line index,
+    /// `col` = 0 and the byte range inside that line.
+    fn refresh_document_view_find_matches(&mut self) {
+        let text = self.document_view_text.clone();
+        let lines = self.document_view_lines.clone();
+        let mut matches = Vec::new();
+        let mut ranges: FindRanges = BTreeMap::new();
+        for range in find_text_ranges(
+            &text,
+            &self.find.query,
+            self.find.case_insensitive,
+            self.find.whole_word,
+        ) {
+            let row = lines
+                .partition_point(|&(line_start, _)| line_start <= range.start)
+                .saturating_sub(1);
+            let Some(&(line_start, line_end)) = lines.get(row) else {
+                continue;
+            };
+            if range.end > line_end {
+                continue;
+            }
+            let local = (range.start - line_start)..(range.end - line_start);
+            matches.push(FindMatch {
+                row,
+                col: 0,
+                range: local.clone(),
+            });
+            ranges.entry((row, 0)).or_default().push(local);
+        }
+        self.find.matches = matches;
+        self.find.ranges = Arc::new(ranges);
+        if !self.find.matches.is_empty() {
+            let active = self.nearest_find_index();
+            self.find.active = Some(active);
+        }
+    }
+
     /// The first match at or after the selected cell (the page row it belongs to, not the
     /// displayed position that may hold 复制行 clones above it). With no data-row selection the
     /// first match wins.
     fn nearest_find_index(&self) -> usize {
+        if self.document_view_active() {
+            let count = self.document_view_lines.len().max(1) as f32;
+            let top_row = {
+                let state = self.document_view_list_scroll.0.borrow();
+                let scroll = -f32::from(state.base_handle.offset().y);
+                state
+                    .last_item_size
+                    .map(|size| f32::from(size.contents.height) / count)
+                    .filter(|height| *height > 0.5)
+                    .map(|line_height| (scroll / line_height).floor().max(0.0) as usize)
+                    .unwrap_or(0)
+            };
+            return self
+                .find
+                .matches
+                .iter()
+                .position(|found| found.row >= top_row)
+                .unwrap_or(0);
+        }
         if let Some(selection) = self.state.selection.as_ref() {
             let (display_row, display_col) = selection.active_cursor();
             if let Some(GridRow::Data(row)) = self.row_at(display_row)
@@ -401,6 +515,21 @@ impl GridView {
 
     pub(super) fn open_grid_find(&mut self, cx: &mut Context<'_, Self>) {
         if self.is_key_page() {
+            return;
+        }
+        if self.document_view_active() {
+            // Carry a single-line JSON selection into the box, like a selected cell in the table.
+            if let Some(text) = self.document_view_selected_text()
+                && !text.contains(['\n', '\r'])
+                && let Some(text) = Self::seed_text(text)
+            {
+                self.seed_find_query(text, cx);
+            }
+            self.find.inserted.clear();
+            self.find.open = true;
+            self.find.focus_search_pending = true;
+            self.find.dirty = true;
+            cx.notify();
             return;
         }
         // VS Code carries the selected text into the find box. Prefer the live selection inside a
@@ -495,7 +624,11 @@ impl GridView {
         self.find.first_navigation = true;
         self.find.focus_search_pending = false;
         self.find.focus_replace_pending = false;
-        window.focus(&self.focus, cx);
+        if self.document_view_active() {
+            window.focus(&self.document_view_focus, cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
         cx.notify();
     }
 
@@ -556,6 +689,11 @@ impl GridView {
         let Some(found) = self.find.matches.get(index).cloned() else {
             return;
         };
+        if self.document_view_active() {
+            self.document_view_reveal_row(found.row, cx);
+            cx.notify();
+            return;
+        }
         let display_row = self.display_of_data(found.row);
         self.grid_select_cell((display_row, found.col), None, cx);
     }
@@ -1126,5 +1264,23 @@ mod tests {
         assert_eq!(matcher.matched_ranges().len(), 2);
         matcher.update_query("ALPHA", false);
         assert_eq!(matcher.matched_ranges().len(), 0);
+    }
+
+    #[test]
+    fn plain_text_find_ranges_follow_case_and_word_rules() {
+        let text = "alpha ALPHA alphabet 中文 Alpha";
+        let found = |query, case_insensitive, whole_word| {
+            find_text_ranges(text, query, case_insensitive, whole_word)
+                .into_iter()
+                .map(|range| text[range].to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            found("alpha", true, false),
+            vec!["alpha", "ALPHA", "alpha", "Alpha"]
+        );
+        assert_eq!(found("alpha", false, false), vec!["alpha", "alpha"]);
+        assert_eq!(found("alpha", true, true), vec!["alpha", "ALPHA", "Alpha"]);
+        assert_eq!(found("中文", false, true), vec!["中文"]);
     }
 }

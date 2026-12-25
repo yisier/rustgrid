@@ -10,6 +10,44 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [0.1.30] - 2026-12-26
+
+### Added
+
+- Object List: configure visible columns and their order in detailed Tables and Views lists, and
+  remember the default sort ([#119](https://github.com/yisier/rustgrid/issues/119)).
+- Query: dropped or command-line `.sql` files open in a query tab bound to the file, where Save
+  overwrites it in place ([#137](https://github.com/yisier/rustgrid/issues/137)).
+- Shortcuts: Ctrl+D designs the selected object and Ctrl+N creates a new object
+  ([#135](https://github.com/yisier/rustgrid/issues/135)).
+- Completion: after `FROM`, `JOIN`, `INTO`, `UPDATE` and `TABLE`, completion lists the current
+  database's tables and views ([#136](https://github.com/yisier/rustgrid/issues/136)).
+- Grid: MongoDB collection grids add a whole-page JSON document view
+  ([#124](https://github.com/yisier/rustgrid/issues/124)), and table row and data size status is
+  reported across more engines.
+
+### Changed
+
+- Completion: after a table reference, clause keywords lead with `WHERE`, and matched typed
+  characters are highlighted ([#120](https://github.com/yisier/rustgrid/issues/120)).
+- MongoDB: collection toolbar buttons use shorter labels (Open, Design, New, Delete).
+- Redis: the key list toolbar uses the same flat icon-and-label style as other object lists.
+- Menus: context menu labels no longer end with ellipses, and Design appears above Refresh in the
+  grid menu.
+
+### Fixed
+
+- Connection Tree: sidebar rows are virtualized for connections with many databases, and MySQL
+  5.7/MariaDB catalog metadata loads through SHOW statements instead of scanning every schema
+  ([#139](https://github.com/yisier/rustgrid/issues/139)).
+- PostgreSQL: dropping a database releases its cached pools first, and the delete dialog stays
+  open in a busy state until the drop finishes
+  ([#138](https://github.com/yisier/rustgrid/issues/138)).
+- Connection Tree: clicking a category or leaf row switches the main ribbon to it.
+- Database: empty placeholder tabs are removed from the database editor, and the Users list
+  refreshes after connecting.
+- Query: gutter run buttons are hidden on disconnected query tabs.
+
 ## [0.1.29] - 2026-12-24
 
 ### Added

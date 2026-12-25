@@ -132,7 +132,7 @@ impl GridView {
                 "icons/search.svg",
                 t!("grid.find").to_string(),
                 theme.text,
-                !key_value && !document_view,
+                !key_value,
                 self.find.open,
                 false,
                 Some(&GridFind),
@@ -275,7 +275,13 @@ impl GridView {
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Stateful<Div> {
         let theme = self.theme;
+        let tint = if enabled { color } else { theme.text_muted };
         let tooltip_label = label.clone();
+        let tooltip_action = if enabled {
+            action.map(|action| action.boxed_clone())
+        } else {
+            None
+        };
         let mut item = div()
             .id(id)
             .flex()
@@ -286,7 +292,8 @@ impl GridView {
             .h(px(24.0))
             .rounded_sm()
             .text_size(px(12.0))
-            .text_color(rgb(color))
+            .text_color(rgb(tint))
+            .when(!enabled, |style| style.opacity(0.5))
             .when(selected, move |style| style.bg(rgb(theme.tree_selected_bg)))
             .when(enabled, move |style| {
                 style
@@ -296,7 +303,7 @@ impl GridView {
             .when(enabled, |this| this.on_click(on_click))
             .tooltip(ui::action_tooltip(
                 tooltip_label,
-                action.map(|action| action.boxed_clone()),
+                tooltip_action,
                 Some(GRID_CONTEXT),
             ))
             .child(
@@ -305,7 +312,7 @@ impl GridView {
                     .w(px(16.0))
                     .h(px(16.0))
                     .flex_none()
-                    .text_color(rgb(color)),
+                    .text_color(rgb(tint)),
             )
             .child(label);
         if has_arrow {

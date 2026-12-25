@@ -8,6 +8,7 @@ Views are listed per database and open in the same paged grid as tables. The **V
 
 - Double-click a view to open its data. **Open View** does the same from the toolbar; **Enter** opens the selected row.
 - The grid is read-only where the engine cannot guarantee a unique row, and editable where the view maps to one table and the driver reports a key.
+- The detailed Views list shows **Name** and **Updatable**; clicking a header sorts the list and the chosen sort is remembered.
 - The connection tree has a **Views** category with the same actions, so a view can be opened without the main tab.
 
 ![A view's rows in the standard data grid](./assets/en/view-data.png)

@@ -6,6 +6,39 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.30] - 2026-12-26
+
+### 新增
+
+- 对象列表：表和视图的详细列表可配置显示列及顺序，并记住默认排序
+  （[#119](https://github.com/yisier/rustgrid/issues/119)）。
+- 查询：拖入或命令行传入的 `.sql` 文件在绑定到该文件的查询页签中打开，保存时原地覆盖该文件
+  （[#137](https://github.com/yisier/rustgrid/issues/137)）。
+- 快捷键：Ctrl+D 设计所选对象，Ctrl+N 新建对象
+  （[#135](https://github.com/yisier/rustgrid/issues/135)）。
+- 补全：在 `FROM`、`JOIN`、`INTO`、`UPDATE`、`TABLE` 后列出当前数据库的表和视图
+  （[#136](https://github.com/yisier/rustgrid/issues/136)）。
+- 表格：MongoDB 集合表格新增整页 JSON 文档视图
+  （[#124](https://github.com/yisier/rustgrid/issues/124)），并补全各引擎的表行数和数据大小统计。
+
+### 变更
+
+- 补全：表引用后的子句关键字以 `WHERE` 开头，并高亮匹配的输入字符
+  （[#120](https://github.com/yisier/rustgrid/issues/120)）。
+- MongoDB：集合工具栏按钮改为简短标签（打开、设计、新建、删除）。
+- Redis：键列表工具栏统一为与其他对象列表相同的扁平图标加文字样式。
+- 菜单：右键菜单标签去掉末尾省略号，网格右键菜单中「设计」移到「刷新」上方。
+
+### 修复
+
+- 连接树：多数据库时侧边栏按视口虚拟化渲染，MySQL 5.7/MariaDB 通过 SHOW 语句读取目录元数据，
+  避免逐个模式扫描表文件（[#139](https://github.com/yisier/rustgrid/issues/139)）。
+- PostgreSQL：删除数据库前先释放缓存的连接池，删除对话框保持打开并显示删除中状态
+  （[#138](https://github.com/yisier/rustgrid/issues/138)）。
+- 连接树：点击分类或叶子节点同步切换主功能栏。
+- 数据库：移除数据库编辑器的空占位页签，连接后自动刷新用户列表。
+- 查询：未连接的查询页签隐藏行号区运行按钮。
+
 ## [0.1.29] - 2026-12-24
 
 ### 新增

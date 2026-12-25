@@ -16,6 +16,7 @@ A table opens as a paged data grid with in-place editing. It is the main place t
 - JSON, long text and binary values get a short preview; the **row form** shows the whole value, with a JSON format switch and a date/time picker, and the **Edit** panel below has tabs for text, JSON, hex, images and geometry.
 - Geometry columns are decoded to readable WKT (with their SRID) and shown as text in the grid; the **Edit** panel's **Geometry** tab plots the selected value.
 - The **Form** button at the right end of the footer opens the selected row as a vertical form. It is the easiest way to edit a wide table or a long text value.
+- MongoDB collection grids have a **Table / JSON** switch at the right end of the toolbar. **JSON** shows the complete documents of the current page in a read-only, syntax-coloured viewer (one document per record) with line numbers, horizontal scrolling, a **Format** switch, mouse selection, **Copy Selection** and **Copy All**; switching back to **Table** keeps the same page, filter, sort and selection. The switch is only shown on collection pages, not query results or Redis key pages.
 
 ## Edit
 
@@ -93,9 +94,10 @@ The **Form** button opens the selected row in the right-hand pane. Each field be
 
 ## Table actions
 
-- **Design Table** opens the [table designer](./table-designer.html) with fields, indexes, foreign keys, unique keys, checks and options; its **SQL Preview** shows the script before saving.
+- **Design Table** (**Ctrl+D**) opens the [table designer](./table-designer.html) with fields, indexes, foreign keys, unique keys, checks and options; its **SQL Preview** shows the script before saving.
 - The object context menu also offers **Object Info**, **Script As**, **Copy**, **Dump SQL File**, **Rename** (**F2**), **Empty Table**, **Truncate Table** and **Delete**. Destructive actions go through the shared confirmation dialog. **Object Info** opens the table's details and DDL in the right-hand pane (see [The main window](./workspace.html)).
-- The detailed object list shows the engine's table overview: rows, data length, index length, engine, collation, auto-increment and modification date.
+- The detailed object list shows the engine's table overview: rows, data length, index length, engine, collation, auto-increment and modification date. Row counts and data sizes are reported across the supported engines whenever their catalogs expose them.
+- In the Tables detailed list, the **Configure Columns** button at the right end of the toolbar toggles columns and lets you drag them into a new order; **Reset to Default** restores the default layout. Click a column header to sort the list; the chosen sort is remembered for each list page.
 - **Import** and **Export** open the [wizards](./import-export.html) for Excel, CSV, TXT, SQL and `.xlsx`.
 
 ## Multi-selection and copying

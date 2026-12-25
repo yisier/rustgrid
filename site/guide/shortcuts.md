@@ -13,6 +13,8 @@ These are the built-in defaults. Every command can be searched and rebound in **
 | SQL completion | `Ctrl+Space` (also opens automatically after a space following a clause keyword) |
 | Find | `Ctrl+F` |
 | Refresh page | `F5` |
+| Design selected object | `Ctrl+D` (tree, object list or table grid) |
+| New object (object list) | `Ctrl+N` |
 | Rename selected object | `F2` |
 | Select all | `Ctrl+A` |
 | Copy / paste | `Ctrl+C` / `Ctrl+V` |

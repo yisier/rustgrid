@@ -9,11 +9,13 @@ The query editor is a full SQL workspace: write, format, run and keep results as
 - **New Query** (or **Ctrl+Q**) opens an editor tab. It uses the connection and database selected in the tree; both can be changed from the tab's own toolbar.
 - The connection + database pair belongs to that tab, so different tabs can target different servers.
 - A **group query** opened from a connection group runs the same SQL against every member and gives each connection its own result page.
+- Drop a `.sql` file onto the window (or pass it on the command line) to open it in a query tab bound to that file without running it. The file is decoded as UTF-8 (with or without BOM) or falls back to GB18030, and **Ctrl+S** overwrites the same file in place.
 
 ## Write and run
 
 - Syntax highlighting, keyword / table completion (**Ctrl+Space**), **Format SQL**, **Explain**, find (**Ctrl+F**), line numbers and word wrap.
 - Completion opens automatically: typing a space after a clause keyword (for example `SELECT`, `WHERE`, `ON`, `GROUP BY`, `ORDER BY` or `SET`) opens the field list, and suggestions include multi-word clauses such as `ORDER BY` and `LEFT JOIN` as well as engine-specific keywords.
+- After a table-name keyword (`FROM`, `JOIN`, `INTO`, `UPDATE`, `TABLE`), typing a space lists the current database's tables and views, with view icons; typing a fragment switches back to normal table/keyword ranking. After a table reference, clause keywords lead with `WHERE` at the top, and completion highlights the characters that match what you typed.
 - **Ctrl + mouse wheel** zooms the editor. The font, line-number and wrap settings from **Options → Editor** apply to editors that are already open.
 - Every SQL statement shows a run button in the editor gutter; click it to run just that statement without moving the caret.
 - **Ctrl+R** runs the script; **Ctrl+Shift+R** or **Ctrl+Enter** runs the selection. The statement limit and stop-on-error behavior are in **Options → SQL Execution**.
