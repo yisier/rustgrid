@@ -375,6 +375,15 @@ impl AppView {
                     if let Loadable::Loaded(tables) = &database.tables {
                         let names: Vec<String> =
                             tables.iter().map(|table| table.name.clone()).collect();
+                        for table in tables {
+                            if matches!(table.kind, rustgrid_core::ObjectKind::View) {
+                                catalog.view_tables.insert((
+                                    connection_index,
+                                    database.name.clone(),
+                                    table.name.clone(),
+                                ));
+                            }
+                        }
                         catalog
                             .tables
                             .insert((connection_index, database.name.clone()), names);
@@ -442,6 +451,7 @@ impl AppView {
             }
             target.tables = catalog.tables;
             target.table_comments = catalog.table_comments;
+            target.view_tables = catalog.view_tables;
             target.functions = catalog.functions;
         }
     }

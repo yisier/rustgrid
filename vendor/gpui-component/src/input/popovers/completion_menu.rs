@@ -331,6 +331,7 @@ fn completion_kind_icon(kind: Option<CompletionItemKind>) -> Option<&'static str
         CompletionItemKind::FIELD => Some("icons/completion_field.svg"),
         CompletionItemKind::KEYWORD => Some("icons/code.svg"),
         CompletionItemKind::CLASS => Some("icons/table.svg"),
+        CompletionItemKind::INTERFACE => Some("icons/views.svg"),
         CompletionItemKind::FUNCTION => Some("icons/function.svg"),
         CompletionItemKind::VARIABLE => Some("icons/at-sign.svg"),
         _ => None,
@@ -960,9 +961,14 @@ mod tests {
     fn field_and_keyword_kinds_use_distinct_icons() {
         let field = completion_kind_icon(Some(CompletionItemKind::FIELD));
         let keyword = completion_kind_icon(Some(CompletionItemKind::KEYWORD));
+        let table = completion_kind_icon(Some(CompletionItemKind::CLASS));
+        let view = completion_kind_icon(Some(CompletionItemKind::INTERFACE));
         assert_eq!(field, Some("icons/completion_field.svg"));
         assert_eq!(keyword, Some("icons/code.svg"));
+        assert_eq!(table, Some("icons/table.svg"));
+        assert_eq!(view, Some("icons/views.svg"));
         assert_ne!(field, keyword);
+        assert_ne!(table, view);
     }
 
     #[test]

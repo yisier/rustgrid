@@ -975,6 +975,9 @@ struct WhitespaceScope {
     join: bool,
     join_allows_on: bool,
     modifier_rejects_on: bool,
+    /// The last token opens a table-name slot (`FROM`, `JOIN`, `INTO`, `UPDATE`, `TABLE`), so a
+    /// following whitespace offers the database's tables and views.
+    table_position: bool,
     last: Option<WhitespaceLast>,
 }
 
@@ -992,6 +995,7 @@ impl WhitespaceScope {
             join: false,
             join_allows_on: true,
             modifier_rejects_on: false,
+            table_position: false,
             last: None,
         }
     }
@@ -1002,14 +1006,15 @@ impl WhitespaceScope {
     }
 }
 
-/// Whether whitespace typed at `caret` should open the field-list completion popup.
+/// Whether whitespace typed at `caret` should open the completion popup.
 ///
 /// Mirrors DBX's token-based whitespace completion context: the caret must follow a space or
-/// tab, not sit inside a string literal or comment, not be a layout gap in front of an existing
-/// identifier or quoted name, and the tokens before it must put the caret in a field position
-/// (a `SELECT` list, `WHERE`/`HAVING`/`GROUP BY`/`ORDER BY`, a `JOIN`'s `ON`, an `UPDATE`'s
-/// `SET`, or a continuation keyword such as `AND`). Explicit completion (`Ctrl+Space`) does not
-/// go through this gate.
+/// tab, not sit inside a string literal or comment, and not be a layout gap in front of an
+/// existing identifier or quoted name. The tokens before it must put the caret in a field
+/// position (a `SELECT` list, `WHERE`/`HAVING`/`GROUP BY`/`ORDER BY`, a `JOIN`'s `ON`, an
+/// `UPDATE`'s `SET`, or a continuation keyword such as `AND`) or a table-name position (`FROM`,
+/// `JOIN`, `INTO`, `UPDATE`, `TABLE`), where completion offers the database's tables and views.
+/// Explicit completion (`Ctrl+Space`) does not go through this gate.
 pub fn whitespace_completion_allowed(sql: &str, caret: usize, dialect: DriverDialect) -> bool {
     let caret = caret.min(sql.len());
     if !sql.is_char_boundary(caret) {
@@ -1056,6 +1061,7 @@ pub fn whitespace_completion_allowed(sql: &str, caret: usize, dialect: DriverDia
                 if let Some(active) = scopes.last_mut() {
                     active.last = Some(WhitespaceLast::Other);
                     active.modifier_rejects_on = false;
+                    active.table_position = false;
                 }
                 continue;
             }
@@ -1070,6 +1076,7 @@ pub fn whitespace_completion_allowed(sql: &str, caret: usize, dialect: DriverDia
                 if let Some(active) = scopes.last_mut() {
                     active.last = Some(WhitespaceLast::Comma);
                     active.modifier_rejects_on = false;
+                    active.table_position = false;
                 }
                 continue;
             }
@@ -1090,6 +1097,7 @@ pub fn whitespace_completion_allowed(sql: &str, caret: usize, dialect: DriverDia
                     if let Some(parent) = scopes.last_mut() {
                         parent.last = Some(WhitespaceLast::Other);
                         parent.modifier_rejects_on = false;
+                        parent.table_position = false;
                     }
                     continue;
                 }
@@ -1106,49 +1114,80 @@ pub fn whitespace_completion_allowed(sql: &str, caret: usize, dialect: DriverDia
                         active.select = true;
                         active.boundary = false;
                         active.modifier_rejects_on = false;
+                        active.table_position = false;
                     }
                     "DELETE" => {
                         active.delete = true;
                         active.boundary = false;
                         active.modifier_rejects_on = false;
+                        active.table_position = false;
                     }
                     "UPDATE" => {
+                        let statement_update = !active.select && !active.delete && !active.insert;
                         active.update = true;
                         active.boundary = false;
                         active.modifier_rejects_on = false;
+                        active.table_position = statement_update;
                     }
                     "INSERT" => {
                         active.insert = true;
                         active.modifier_rejects_on = false;
+                        active.table_position = false;
                     }
                     "SET" => {
                         active.set = true;
                         active.boundary = false;
                         active.modifier_rejects_on = false;
+                        active.table_position = false;
                     }
                     "FROM" => {
-                        if !matches!(
+                        let from_clause = !matches!(
                             active.last,
                             Some(WhitespaceLast::Word(ref previous)) if previous == "DISTINCT"
-                        ) {
+                        );
+                        if from_clause {
                             active.from = true;
                         }
                         active.boundary = true;
                         active.modifier_rejects_on = false;
+                        // `EXTRACT(YEAR FROM ` / `SUBSTRING(x FROM ` live in a function-call
+                        // parenthesis scope with no query verb, unlike a subquery's `SELECT ... FROM`.
+                        active.table_position = from_clause && (active.select || active.delete);
                     }
-                    "NATURAL" | "CROSS" => active.modifier_rejects_on = true,
-                    "LEFT" | "RIGHT" | "FULL" | "OUTER" | "INNER" => {}
+                    "INTO" => {
+                        active.boundary = true;
+                        active.modifier_rejects_on = false;
+                        active.table_position = active.insert || (active.select && !active.from);
+                    }
+                    "TABLE" => {
+                        active.boundary = true;
+                        active.modifier_rejects_on = false;
+                        active.table_position =
+                            !active.select && !active.delete && !active.update && !active.insert;
+                    }
+                    "NATURAL" | "CROSS" => {
+                        active.modifier_rejects_on = true;
+                        active.table_position = false;
+                    }
+                    "LEFT" | "RIGHT" | "FULL" | "OUTER" | "INNER" => {
+                        active.table_position = false;
+                    }
                     "JOIN" => {
                         active.join = true;
                         active.join_allows_on = !previously_rejecting;
                         active.boundary = true;
                         active.modifier_rejects_on = false;
+                        active.table_position = active.select || active.delete || active.update;
                     }
                     word if WHITESPACE_CLAUSE_BOUNDARIES.contains(&word) => {
                         active.boundary = true;
                         active.modifier_rejects_on = false;
+                        active.table_position = false;
                     }
-                    _ => active.modifier_rejects_on = false,
+                    _ => {
+                        active.modifier_rejects_on = false;
+                        active.table_position = false;
+                    }
                 }
                 active.last = Some(WhitespaceLast::Word(normalized));
                 continue;
@@ -1158,6 +1197,7 @@ pub fn whitespace_completion_allowed(sql: &str, caret: usize, dialect: DriverDia
         if let Some(active) = scopes.last_mut() {
             active.last = Some(WhitespaceLast::Other);
             active.modifier_rejects_on = false;
+            active.table_position = false;
         }
     }
 
@@ -1180,6 +1220,7 @@ pub fn whitespace_completion_allowed(sql: &str, caret: usize, dialect: DriverDia
             "SET" => active.update && active.set,
             "SELECT" | "DISTINCT" | "ALL" => active.select && !active.boundary,
             word if WHITESPACE_EXPRESSION_KEYWORDS.contains(&word) => has_query_context,
+            _ if active.table_position => true,
             _ => false,
         },
         WhitespaceLast::Comma => {
@@ -2214,6 +2255,9 @@ mod tests {
             "SELECT ",
             "SELECT DISTINCT ",
             "SELECT a, ",
+            "SELECT * FROM ",
+            "SELECT * FROM orders JOIN ",
+            "SELECT * FROM orders WHERE id IN (SELECT id FROM ",
             "SELECT * FROM orders WHERE ",
             "SELECT * FROM orders WHERE order_no = 1 AND ",
             "SELECT * FROM orders WHERE (order_no = 1 AND ",
@@ -2223,6 +2267,10 @@ mod tests {
             "SELECT * FROM orders GROUP BY status HAVING ",
             "SELECT * FROM orders o JOIN users u ON ",
             "SELECT * FROM orders o LEFT OUTER JOIN users u ON ",
+            "DELETE FROM ",
+            "INSERT INTO ",
+            "UPDATE ",
+            "CREATE TABLE ",
             "UPDATE orders SET ",
             "UPDATE orders SET order_no = 1, ",
             "DELETE FROM orders WHERE ",
@@ -2269,6 +2317,18 @@ mod tests {
             ),
             ("SELECT 'FROM x'", "SELECT 'FROM ".len()),
             ("SELECT * FROM orders", "SELECT * FROM ".len()),
+            (
+                "SELECT EXTRACT(YEAR FROM ",
+                "SELECT EXTRACT(YEAR FROM ".len(),
+            ),
+            (
+                "SELECT a IS DISTINCT FROM ",
+                "SELECT a IS DISTINCT FROM ".len(),
+            ),
+            (
+                "SELECT * FROM orders FOR UPDATE ",
+                "SELECT * FROM orders FOR UPDATE ".len(),
+            ),
             (
                 "SELECT * FROM orders CROSS JOIN users ON ",
                 "SELECT * FROM orders CROSS JOIN users ON ".len(),

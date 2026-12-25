@@ -1230,6 +1230,80 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn typing_space_after_from_opens_table_and_view_completion(cx: &mut TestAppContext) {
+        use crate::app::sql_completion::{
+            CompletionCatalog, CompletionSource, SqlCompletionProvider,
+        };
+
+        cx.update(gpui_kit::init);
+        let mut catalog = CompletionCatalog::default();
+        catalog.tables.insert(
+            (0, "appdb".to_string()),
+            vec!["orders".to_string(), "v_orders".to_string()],
+        );
+        catalog
+            .tables
+            .insert((0, "archive".to_string()), vec!["orders_2020".to_string()]);
+        catalog
+            .view_tables
+            .insert((0, "appdb".to_string(), "v_orders".to_string()));
+        let source = CompletionSource::new(Arc::new(RwLock::new(catalog))).with_scope(
+            Some(0),
+            Some("appdb".to_string()),
+            None,
+            false,
+            DriverDialect::Mysql,
+            false,
+        );
+        let provider: Rc<dyn gpui_kit::component::input::CompletionProvider> =
+            Rc::new(SqlCompletionProvider::new(source));
+        let harness = cx.update(|cx| {
+            cx.new(|cx| QueryPageHarness {
+                editor: cx.new(|cx| {
+                    SqlEditor::new(cx)
+                        .options(SqlEditorOptions {
+                            language: "sql".into(),
+                            line_number: false,
+                            ..Default::default()
+                        })
+                        .provider(provider)
+                }),
+                result_panel: false,
+            })
+        });
+        let (handle, harness) =
+            crate::app::open_test_window(cx, size(px(800.0), px(600.0)), harness);
+        let mut cx = VisualTestContext::from_window(handle, cx);
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let editor = harness.read(cx).editor.clone();
+            editor.update(cx, |editor, cx| {
+                editor.set_text("SELECT * FROM", cx);
+                assert!(editor.focus(window, cx));
+            });
+            let _ = window.draw(cx);
+            let inner = editor.read(cx).state.clone().expect("editor state");
+            inner.update(cx, |state, cx| {
+                let end = state.value().len();
+                state.set_selected_range(end..end, cx);
+            });
+        });
+        cx.simulate_keystrokes("space");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let editor = harness.read(cx).editor.clone();
+            let editor = editor.read(cx);
+            assert_eq!(editor.live_text(cx), "SELECT * FROM ");
+            let state = editor.state.as_ref().expect("editor state").read(cx);
+            let menu = state.completion_menu_state();
+            assert!(menu.open, "space after FROM should open completion");
+            let labels: Vec<&str> = menu.items.iter().map(|item| item.label.as_str()).collect();
+            assert_eq!(labels, vec!["orders", "v_orders"], "{labels:?}");
+        });
+    }
+
+    #[gpui_kit::test]
     fn hovering_a_truncated_completion_shows_its_full_comment_tooltip(cx: &mut TestAppContext) {
         use crate::app::sql_completion::{
             CompletionCatalog, CompletionSource, SqlCompletionProvider,

@@ -14,7 +14,7 @@ panel instead of per-row hover help.
 ## Changes
 
 1. `src/input/popovers/completion_menu.rs`:
-   - Completion rows render a kind icon (`CompletionItemKind`: field/keyword/table/function/alias),
+   - Completion rows render a kind icon (`CompletionItemKind`: field/keyword/table/view/function/alias),
      the highlighted label, and a compact `11px` muted detail in a 24px row. The detail takes the
      remaining space and ellipsizes first; the field name only ellipsizes when it alone does not
      fit.

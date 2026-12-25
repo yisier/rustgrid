@@ -35,6 +35,9 @@ pub(crate) struct CompletionCatalog {
     /// Keys match [`CompletionCatalog::tables`]; a table whose comment is unknown (the overview is
     /// still loading, the engine has none, or it is a view) is absent, so the caller falls back.
     pub table_comments: HashMap<(usize, String, String), String>,
+    /// `(connection index, database, table)` keys that are views, so completion can show a view
+    /// icon instead of a table icon.
+    pub view_tables: std::collections::HashSet<(usize, String, String)>,
     /// `(connection index, database, table)` → columns.
     pub columns: HashMap<(usize, String, String), Vec<CatalogColumn>>,
     /// Connection index → stored function names.
@@ -349,9 +352,7 @@ impl CompletionProvider for SqlCompletionProvider {
                 .and_then(|prefix| prefix.chars().next_back())
                 .is_some_and(|character| matches!(character, ' ' | '\t'));
         if typed_whitespace
-            && (context.suppress
-                || context.kind != sql::SqlCompletionKind::Column
-                || !sql::whitespace_completion_allowed(&sql_text, offset, dialect))
+            && (context.suppress || !sql::whitespace_completion_allowed(&sql_text, offset, dialect))
         {
             return Task::ready(Ok(CompletionResponse::Array(Vec::new())));
         }
@@ -501,16 +502,18 @@ fn build_items(
     let scope = source.scope.read().expect("completion scope lock");
     let connection = scope.connection_index;
     let qualifier = context.qualifier.last().map(String::as_str);
+    let table_position = context.kind == sql::SqlCompletionKind::Table;
+    // After `FROM ` (and the other table-name keywords) the popup lists only the current
+    // database's tables and views, as Navicat does; once the user starts typing a fragment the
+    // normal mixed table/keyword ranking applies.
+    let bare_table_list = table_position && context.prefix.is_empty() && qualifier.is_none();
 
-    let kind = if context.kind == sql::SqlCompletionKind::Table {
-        CompletionItemKind::CLASS
-    } else {
-        CompletionItemKind::FIELD
-    };
+    let column_kind = CompletionItemKind::FIELD;
 
     let mut items: Vec<(u8, CompletionItem)> = Vec::new();
 
-    // 1. Columns: from the statement's referenced tables, or the qualifier's table.
+    // 1. Columns: from the statement's referenced tables, or the qualifier's table. A table-name
+    // position (the statement's own `FROM` is about to be completed) never offers columns.
     let referenced: Vec<&sql::SqlTableRef> = if let Some(qualifier) = qualifier {
         resolve_qualified_table(context, qualifier)
             .into_iter()
@@ -518,7 +521,7 @@ fn build_items(
     } else {
         context.tables.iter().collect()
     };
-    if let Some(connection) = connection {
+    if !table_position && let Some(connection) = connection {
         let mut emitted: std::collections::HashSet<String> = std::collections::HashSet::new();
         for table in referenced {
             let candidates = table_target_candidates(&scope, table, &catalog);
@@ -539,7 +542,7 @@ fn build_items(
             {
                 for (name, data_type, comment) in columns {
                     let (detail, tooltip) = column_detail(&key, data_type, comment);
-                    let mut item = completion_item(name, &detail, kind);
+                    let mut item = completion_item(name, &detail, column_kind);
                     if let Some(tooltip) = tooltip {
                         item.documentation = Some(Documentation::String(tooltip));
                     }
@@ -570,8 +573,9 @@ fn build_items(
     }
 
     // 2. Tables: all loaded tables, or the qualifier database's tables. With a schema selected,
-    // only that schema's tables are offered (the schema selector's filtering).
-    let table_kind = CompletionItemKind::CLASS;
+    // only that schema's tables are offered (the schema selector's filtering). In a table-name
+    // position, the editor's own database comes first and other loaded databases are left out
+    // when the list is shown straight after `FROM `.
     let tables_group = if column_position {
         GROUP_OTHER_TABLES
     } else {
@@ -585,6 +589,12 @@ fn build_items(
             }
             if let Some(qualifier) = qualifier
                 && !database.eq_ignore_ascii_case(qualifier)
+            {
+                continue;
+            }
+            if bare_table_list
+                && let Some(own) = scope.database.as_deref()
+                && !database.eq_ignore_ascii_case(own)
             {
                 continue;
             }
@@ -615,6 +625,15 @@ fn build_items(
                 .get(&(connection, database.clone(), name.clone()))
                 .map(String::as_str);
             let (detail, tooltip) = table_detail(comment, &database, show_database);
+            let is_view =
+                catalog
+                    .view_tables
+                    .contains(&(connection, database.clone(), name.clone()));
+            let table_kind = if is_view {
+                CompletionItemKind::INTERFACE
+            } else {
+                CompletionItemKind::CLASS
+            };
             let mut item = completion_item(&label, &detail, table_kind);
             if let Some(tooltip) = tooltip {
                 item.documentation = Some(Documentation::String(tooltip));
@@ -627,7 +646,8 @@ fn build_items(
     // keywords (including dialect keywords and multi-word clauses such as `ORDER BY` / `LEFT JOIN`)
     // are offered first, in their curated (most-typed first) order, so a shared prefix leads with
     // the word in every statement; the rest of the language's keywords follow, and functions last.
-    if qualifier.is_none() {
+    // The bare table list after `FROM ` stays objects-only.
+    if qualifier.is_none() && !bare_table_list {
         let following = context.following_word.as_deref();
         let builtin_functions = sql::functions_for(scope.dialect);
         for keyword in sql::COMMON_KEYWORDS {
@@ -1492,6 +1512,43 @@ mod tests {
     #[test]
     fn a_long_or_multiline_comment_is_collapsed() {
         assert_eq!(collapse_whitespace("  工单\n主表   20 "), "工单 主表 20");
+    }
+
+    #[test]
+    fn after_from_lists_only_the_current_databases_tables_and_views() {
+        let mut catalog = CompletionCatalog::default();
+        catalog.tables.insert(
+            (0, "appdb".to_string()),
+            vec!["orders".to_string(), "v_orders".to_string()],
+        );
+        catalog
+            .tables
+            .insert((0, "archive".to_string()), vec!["orders_2020".to_string()]);
+        catalog
+            .view_tables
+            .insert((0, "appdb".to_string(), "v_orders".to_string()));
+        let source = CompletionSource::new(Arc::new(std::sync::RwLock::new(catalog))).with_scope(
+            Some(0),
+            Some("appdb".into()),
+            None,
+            false,
+            DriverDialect::Mysql,
+            false,
+        );
+        let sql = "SELECT * FROM ";
+        let context = crate::sql::completion_context(sql, sql.len(), DriverDialect::Mysql);
+        assert_eq!(context.kind, crate::sql::SqlCompletionKind::Table);
+        let items = build_items(&source, &context);
+        let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(labels, vec!["orders", "v_orders"], "{labels:?}");
+        let kind_of = |label: &str| {
+            items
+                .iter()
+                .find(|item| item.label == label)
+                .and_then(|item| item.kind)
+        };
+        assert_eq!(kind_of("orders"), Some(CompletionItemKind::CLASS));
+        assert_eq!(kind_of("v_orders"), Some(CompletionItemKind::INTERFACE));
     }
 
     #[test]
