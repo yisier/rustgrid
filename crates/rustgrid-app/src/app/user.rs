@@ -257,14 +257,21 @@ impl AppView {
             .position(|node| matches!(node.status, ConnectionStatus::Connected(_)))
     }
 
-    /// Keep the Users list in step with the connection tree selection. Called every render; only
-    /// does work when the target connection changed.
+    /// Keep the Users list in step with the connection tree selection and the connection's
+    /// state. Called every render; only does work when the target connection changed or was
+    /// connected/reconnected since the last load.
     pub(super) fn sync_users(&mut self, cx: &mut Context<'_, Self>) {
         if self.main_tab != MainTab::Users {
             return;
         }
         let current = self.users_connection_index(cx);
-        if current != self.users_connection {
+        let current_arc = current.and_then(|index| self.connection_arc(index));
+        let same_arc = match (&self.users_connection_arc, &current_arc) {
+            (Some(loaded), Some(active)) => Arc::ptr_eq(loaded, active),
+            (None, None) => true,
+            _ => false,
+        };
+        if current != self.users_connection || !same_arc {
             self.refresh_users(cx);
         }
     }
@@ -272,7 +279,9 @@ impl AppView {
     /// (Re)load the account list for the currently selected connection.
     pub(super) fn refresh_users(&mut self, cx: &mut Context<'_, Self>) {
         let connection_index = self.users_connection_index(cx);
+        let connection = connection_index.and_then(|index| self.connection_arc(index));
         self.users_connection = connection_index;
+        self.users_connection_arc = connection.clone();
         self.selected_user = None;
         let Some(connection_index) = connection_index else {
             self.users = Loadable::Loaded(Vec::new());
@@ -287,7 +296,7 @@ impl AppView {
             cx.notify();
             return;
         }
-        let Some(connection) = self.connection_arc(connection_index) else {
+        let Some(connection) = connection else {
             self.users = Loadable::Failed(t!("info.not_connected").to_string());
             self.finish_users_refresh(false, cx);
             cx.notify();

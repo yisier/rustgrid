@@ -499,6 +499,9 @@ impl AppView {
                         view.load_databases(index, cx);
                         // Reopen the last session's tables on this connection.
                         view.restore_session_tables(index, cx);
+                        // A pane that rendered the selected connection while it was closed showed
+                        // "not connected"; reload it now that the connection is open.
+                        view.invalidate_info(cx);
                     }
                     Err(error) => {
                         // Only the attempt's own node can be closed: when the connection was
@@ -654,6 +657,7 @@ impl AppView {
         // so forget it and let the next render re-read it for whatever is selected now.
         if self.users_connection == Some(index) {
             self.users_connection = None;
+            self.users_connection_arc = None;
             self.users = Loadable::Idle;
             self.selected_user = None;
             self.info_user = Loadable::Idle;

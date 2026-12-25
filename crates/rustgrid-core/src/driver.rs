@@ -181,9 +181,9 @@ pub trait Driver: Send + Sync {
     async fn connect(&self, config: &ConnectionConfig) -> Result<Box<dyn Connection>>;
 }
 
-/// Which fields the New/Edit Database dialog shows for an engine, and which extra (currently
-/// informational) tabs sit between 常规 and SQL 预览. Keeping this on the driver is what lets the
-/// dialog stay engine-agnostic while SQL Server shows its owner/recovery/compatibility options.
+/// Which fields the New/Edit Database dialog shows for an engine. Keeping this on the driver is
+/// what lets the dialog stay engine-agnostic while SQL Server shows its owner/recovery/
+/// compatibility options.
 #[derive(Debug, Clone, Default)]
 pub struct DatabaseEditorSpec {
     /// Whether the charset dropdown is shown (MySQL/MariaDB).
@@ -199,17 +199,6 @@ pub struct DatabaseEditorSpec {
     /// Whether the New Database dialog also asks for the first collection (document stores:
     /// MongoDB creates a database together with its first collection). Only shown while creating.
     pub first_collection: bool,
-    /// Extra informational tabs shown in order after 常规.
-    pub extra_tabs: Vec<DatabaseEditorTab>,
-}
-
-/// An informational tab of the Edit Database dialog that has no editable state yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DatabaseEditorTab {
-    Filegroups,
-    Files,
-    Advanced,
-    Comment,
 }
 
 /// Which fields and sections the New/Edit User window shows for an engine. The default

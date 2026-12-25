@@ -25,14 +25,14 @@ use rustgrid_core::{
     AccountKind, BackupObjectKind, CellValue, CollectionDefinition, ColumnInfo, Connection,
     ConnectionConfig, ConnectionFieldChoice, ConnectionFieldKind, ConnectionFieldSpec,
     ConnectionHomePage, ConnectionPage, ConnectionStandardField, DatabaseEditorSpec,
-    DatabaseEditorTab, DatabaseOptions, DefaultObjectType, DefaultPrivilege, DriverCapability,
-    DriverDialect, DriverIconStyle, DriverId, DriverRegistry, Error, FilterCondition,
-    FilterConjunction, FilterGroup, FilterNode, FilterOperator, ObjectGrant, ObjectPrivilegeRow,
-    PageRequest, PrivilegeCatalog, PrivilegeId, PrivilegePreset, PrivilegeScope, QueryResult,
-    RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, SavedBackup,
-    SavedQuery, SavedTransfer, SequenceInfo, ServerSecurableGrant, TableScript, TableStatus,
-    TlsMode, TunnelAuth, TunnelKind, TunnelLayer, UserAccount, UserDetails, UserEdit,
-    UserEditSection, UserEditorSpec, UserMapping, ViewEdit,
+    DatabaseOptions, DefaultObjectType, DefaultPrivilege, DriverCapability, DriverDialect,
+    DriverIconStyle, DriverId, DriverRegistry, Error, FilterCondition, FilterConjunction,
+    FilterGroup, FilterNode, FilterOperator, ObjectGrant, ObjectPrivilegeRow, PageRequest,
+    PrivilegeCatalog, PrivilegeId, PrivilegePreset, PrivilegeScope, QueryResult, RoutineDetails,
+    RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, SavedBackup, SavedQuery,
+    SavedTransfer, SequenceInfo, ServerSecurableGrant, TableScript, TableStatus, TlsMode,
+    TunnelAuth, TunnelKind, TunnelLayer, UserAccount, UserDetails, UserEdit, UserEditSection,
+    UserEditorSpec, UserMapping, ViewEdit,
 };
 use rustgrid_export::ExportFormat;
 
@@ -1727,8 +1727,6 @@ impl SubmenuZone {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DbTab {
     General,
-    /// Informational sub-tabs shown only by engines that declare them (SQL Server).
-    Extra(DatabaseEditorTab),
     Sql,
 }
 
@@ -3294,6 +3292,9 @@ pub struct AppView {
     users: Loadable<Vec<UserAccount>>,
     /// The connection whose users the Users tab shows.
     users_connection: Option<usize>,
+    /// The connected handle the Users list was loaded from, so reconnecting on the same index
+    /// reloads instead of leaving a stale "not connected" message.
+    users_connection_arc: Option<Arc<dyn Connection>>,
     /// The Users-list search text.
     user_search: String,
     user_search_input: Entity<TextInput>,
@@ -4269,6 +4270,7 @@ impl AppView {
             info_routine: Loadable::Idle,
             users: Loadable::Idle,
             users_connection: None,
+            users_connection_arc: None,
             user_search: String::new(),
             user_search_input: {
                 let weak = app.clone();

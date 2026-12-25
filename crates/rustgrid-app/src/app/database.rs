@@ -816,15 +816,9 @@ impl AppView {
         cx.notify();
     }
 
-    /// The visible sub-tabs of the database dialog: 常规, any engine-declared informational tabs,
-    /// then SQL 预览.
+    /// The visible sub-tabs of the database dialog: 常规, then SQL 预览.
     pub(super) fn db_tabs(&self) -> Vec<DbTab> {
-        let mut tabs = vec![DbTab::General];
-        if let Some(DbDialog::Edit(form)) = self.db_dialog.as_ref() {
-            tabs.extend(form.spec.extra_tabs.iter().copied().map(DbTab::Extra));
-        }
-        tabs.push(DbTab::Sql);
-        tabs
+        vec![DbTab::General, DbTab::Sql]
     }
 
     pub(super) fn db_tab_button(&self, tab: DbTab, cx: &mut Context<'_, Self>) -> impl IntoElement {
@@ -835,7 +829,6 @@ impl AppView {
         );
         let label = match tab {
             DbTab::General => t!("database.tab.general").to_string(),
-            DbTab::Extra(kind) => t!(database_editor_tab_key(kind)).to_string(),
             DbTab::Sql => {
                 // A document store previews a JSON command, not SQL.
                 let command = matches!(
@@ -851,10 +844,6 @@ impl AppView {
         };
         let id = match tab {
             DbTab::General => "db-tab-general",
-            DbTab::Extra(DatabaseEditorTab::Filegroups) => "db-tab-filegroups",
-            DbTab::Extra(DatabaseEditorTab::Files) => "db-tab-files",
-            DbTab::Extra(DatabaseEditorTab::Advanced) => "db-tab-advanced",
-            DbTab::Extra(DatabaseEditorTab::Comment) => "db-tab-comment",
             DbTab::Sql => "db-tab-sql",
         };
 
@@ -1329,16 +1318,6 @@ fn make_db_remark_input(
                 let _ = cancel.update(cx, |app, cx| app.db_remark_cancel(cx));
             }))
     })
-}
-
-/// The i18n key for an engine-declared database-dialog tab.
-pub(super) fn database_editor_tab_key(kind: DatabaseEditorTab) -> &'static str {
-    match kind {
-        DatabaseEditorTab::Filegroups => "database.tab.filegroups",
-        DatabaseEditorTab::Files => "database.tab.files",
-        DatabaseEditorTab::Advanced => "database.tab.advanced",
-        DatabaseEditorTab::Comment => "database.tab.comment",
-    }
 }
 
 /// A trimmed owner name, or `None`.

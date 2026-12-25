@@ -461,30 +461,6 @@ impl AppView {
                         body = body.child(self.render_db_error(&form.error));
                         body.into_any_element()
                     }
-                    DbTab::Extra(kind) => {
-                        let body = div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .p_4()
-                            .flex_1()
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(rgb(theme.text_muted))
-                                    .child(
-                                        t!(super::database::database_editor_tab_key(kind))
-                                            .to_string(),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(rgb(theme.text_muted))
-                                    .child(t!("database.tab.not_editable").to_string()),
-                            );
-                        body.into_any_element()
-                    }
                     DbTab::Sql => {
                         let mut page = div().flex().flex_col().gap_2().p_4().flex_1();
                         match self.db_sql_preview() {

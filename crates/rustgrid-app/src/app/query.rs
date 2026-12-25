@@ -1374,6 +1374,7 @@ impl AppView {
                                             ConnectionStatus::Connected(connection.clone());
                                     }
                                     view.load_databases(connection_index, cx);
+                                    view.invalidate_info(cx);
                                 }
                                 view.batch_set_target_state(
                                     index,

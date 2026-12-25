@@ -5,9 +5,9 @@ use rustgrid_core::{
     AccountKind, AdvancedFields, AutoIncrementRule, Connection, ConnectionConfig,
     ConnectionFieldChoice, ConnectionFieldKind, ConnectionFieldLabel, ConnectionFieldPlacement,
     ConnectionFieldSpec, ConnectionFormSpec, ConnectionHomePage, ConnectionPage,
-    ConnectionStandardField, DatabaseEditorSpec, DatabaseEditorTab, DefaultSuggestion,
-    DesignerColumnOption, DesignerFieldColumn, DesignerIndexColumn, DesignerIndexKind, DesignerTab,
-    Driver, DriverCapabilities, DriverCapability, DriverDescriptor, DriverDialect, DriverIconStyle,
+    ConnectionStandardField, DatabaseEditorSpec, DefaultSuggestion, DesignerColumnOption,
+    DesignerFieldColumn, DesignerIndexColumn, DesignerIndexKind, DesignerTab, Driver,
+    DriverCapabilities, DriverCapability, DriverDescriptor, DriverDialect, DriverIconStyle,
     DriverId, Error, Result, TableDesignerSpec, TlsMode, TriggerDefinition, UserEditorSpec,
 };
 use tiberius::{AuthMethod, Config};
@@ -71,12 +71,6 @@ impl Driver for SqlServerDriver {
             owner: true,
             recovery_model: true,
             compatibility_level: true,
-            extra_tabs: vec![
-                DatabaseEditorTab::Filegroups,
-                DatabaseEditorTab::Files,
-                DatabaseEditorTab::Advanced,
-                DatabaseEditorTab::Comment,
-            ],
             ..Default::default()
         }
     }

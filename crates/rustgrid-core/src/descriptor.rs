@@ -28,7 +28,7 @@ pub enum DriverIconStyle {
 /// A page (tab) of the New/Edit Connection window, and where an engine-specific field is shown.
 ///
 /// The vocabulary is engine-agnostic: a driver declares which pages it shows and where its own
-/// fields go, so the form never matches on an engine id (mirrors [`DatabaseEditorTab`]).
+/// fields go, so the form never matches on an engine id (mirrors [`DatabaseEditorSpec`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ConnectionPage {
     /// The first tab: the connection's identity (alias, network address or file, credentials).
