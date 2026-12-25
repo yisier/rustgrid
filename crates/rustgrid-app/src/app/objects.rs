@@ -388,8 +388,8 @@ impl AppView {
         true
     }
 
-    /// The Redis key-list toolbar, laid out like the prototype's: a filled 新建键, an outlined
-    /// 删除, plain 设置 TTL / 刷新 actions, and the active namespace chip.
+    /// The Redis key-list toolbar: the same flat icon+label toolbar items as the other object
+    /// lists, plus the active namespace chip.
     fn render_key_object_toolbar(
         &self,
         pane: &Entity<ObjectPane>,
@@ -421,13 +421,16 @@ impl AppView {
             .map(|pattern| pattern.trim_end_matches('*').to_string());
         let pane_for_delete = pane.clone();
 
+        let ttl_connection = connection_index;
+        let ttl_database = database_index;
+        let ttl_key = selected_key.clone();
         let mut left = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap_1()
-            .child(self.dialog_button(
+            .child(self.toolbar_item(
                 "obj-new-key",
+                "icons/new_table.svg",
                 t!("redis.key.new").to_string(),
                 true,
                 cx.listener(move |this, _event, _window, cx| {
@@ -439,10 +442,14 @@ impl AppView {
                     );
                 }),
             ))
-            .child(self.dialog_button(
+            .child(toolbar_separator(theme))
+            .child(self.toolbar_item_action(
                 "obj-delete",
+                "icons/delete_table.svg",
                 t!("connection.delete").to_string(),
-                false,
+                true,
+                &ObjectDelete,
+                Some(OBJECT_LIST_CONTEXT),
                 cx.listener(move |this, _event, _window, cx| {
                     let (connection_index, database_index, is_view) =
                         object_scope(&pane_for_delete, cx);
@@ -463,36 +470,37 @@ impl AppView {
                     });
                     cx.notify();
                 }),
+            ))
+            .child(toolbar_separator(theme))
+            .child(self.toolbar_item(
+                "obj-key-ttl",
+                "icons/clock.svg",
+                t!("redis.tools.key_apply_ttl").to_string(),
+                ttl_key.is_some(),
+                cx.listener(move |this, _event, _window, cx| {
+                    let Some(key) = ttl_key.clone() else {
+                        return;
+                    };
+                    this.start_key_ttl_dialog(ttl_connection, ttl_database, key, cx);
+                }),
+            ))
+            .child(toolbar_separator(theme))
+            .child(self.toolbar_item_action(
+                "obj-refresh",
+                "icons/refresh.svg",
+                t!("common.refresh").to_string(),
+                true,
+                &RefreshPage,
+                Some(PAGE_CONTEXT),
+                cx.listener(move |this, _event, _window, cx| {
+                    this.refresh_object_category(
+                        Category::Tables,
+                        connection_index,
+                        database_index,
+                        cx,
+                    );
+                }),
             ));
-        let ttl_connection = connection_index;
-        let ttl_database = database_index;
-        let ttl_key = selected_key.clone();
-        left = left.child(ui::plain_button(
-            "obj-key-ttl",
-            t!("redis.tools.key_apply_ttl").to_string(),
-            ttl_key.is_some(),
-            theme,
-            cx.listener(move |this, _event, _window, cx| {
-                let Some(key) = ttl_key.clone() else {
-                    return;
-                };
-                this.start_key_ttl_dialog(ttl_connection, ttl_database, key, cx);
-            }),
-        ));
-        left = left.child(toolbar_separator(theme)).child(ui::plain_button(
-            "obj-refresh",
-            t!("common.refresh").to_string(),
-            true,
-            theme,
-            cx.listener(move |this, _event, _window, cx| {
-                this.refresh_object_category(
-                    Category::Tables,
-                    connection_index,
-                    database_index,
-                    cx,
-                );
-            }),
-        ));
         if let Some(namespace) = namespace {
             left = left.child(
                 div()
