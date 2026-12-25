@@ -67,6 +67,7 @@ impl AssetSource for Assets {
             "icons/text.svg" => Some(include_bytes!("../assets/icons/text.svg")),
             "icons/filter.svg" => Some(include_bytes!("../assets/icons/filter.svg")),
             "icons/field_filter.svg" => Some(include_bytes!("../assets/icons/field_filter.svg")),
+            "icons/columns.svg" => Some(include_bytes!("../assets/icons/columns.svg")),
             "icons/completion_field.svg" => {
                 Some(include_bytes!("../assets/icons/completion_field.svg"))
             }

@@ -1,3 +1,4 @@
+use super::object_columns::{ObjectDetailColumn, ObjectSort, effective_object_sort, view_columns};
 use super::*;
 
 /// The object pane's current selection plus its database coordinates and whether it is a view.
@@ -86,32 +87,77 @@ struct ObjectRenderData {
     search: String,
     selected: std::collections::HashSet<String>,
     rename: Option<RenameRow>,
+    /// The visible columns of the Tables/Views 详细列表, in display order.
+    table_columns: Vec<ObjectDetailColumn>,
+    /// The remembered default sort of the Tables/Views 详细列表.
+    table_sort: ObjectSort,
 }
 
-/// The sort value of one Tables/Views 详细列表 cell, for the column at `column` (a column the
-/// category does not show cannot be active).
+/// The sort value of one Tables/Views 详细列表 cell, for the stable `column` id.
 fn table_sort_key(
     table: &rustgrid_core::TableInfo,
     status: Option<&rustgrid_core::TableStatus>,
-    category: Category,
-    column: usize,
+    column: ObjectDetailColumn,
 ) -> SortKey {
     let yes = t!("common.yes").to_string();
     let no = t!("common.no").to_string();
-    match category {
-        Category::Views => match column {
-            1 => SortKey::text(if table.updatable { &yes } else { &no }),
-            _ => SortKey::text(&object_display(&table.name)),
-        },
-        _ => match column {
-            1 => SortKey::number(status.and_then(|s| s.auto_increment).map(|v| v as f64)),
-            2 => SortKey::opt_text(status.and_then(|s| s.updated.as_deref())),
-            3 => SortKey::number(status.and_then(|s| s.data_length).map(|v| v as f64)),
-            4 => SortKey::opt_text(status.and_then(|s| s.engine.as_deref())),
-            5 => SortKey::number(status.and_then(|s| s.rows).map(|v| v as f64)),
-            6 => SortKey::opt_text(status.and_then(|s| s.comment.as_deref())),
-            _ => SortKey::text(&object_display(&table.name)),
-        },
+    match column {
+        ObjectDetailColumn::Name => SortKey::text(&object_display(&table.name)),
+        ObjectDetailColumn::AutoIncrement => {
+            SortKey::number(status.and_then(|s| s.auto_increment).map(|v| v as f64))
+        }
+        ObjectDetailColumn::Modified => {
+            SortKey::opt_text(status.and_then(|s| s.updated.as_deref()))
+        }
+        ObjectDetailColumn::DataLength => {
+            SortKey::number(status.and_then(|s| s.data_length).map(|v| v as f64))
+        }
+        ObjectDetailColumn::Engine => SortKey::opt_text(status.and_then(|s| s.engine.as_deref())),
+        ObjectDetailColumn::Rows => SortKey::number(status.and_then(|s| s.rows).map(|v| v as f64)),
+        ObjectDetailColumn::Comment => SortKey::opt_text(status.and_then(|s| s.comment.as_deref())),
+        ObjectDetailColumn::Updatable => SortKey::text(if table.updatable { &yes } else { &no }),
+    }
+}
+
+/// The text of one Tables/Views 详细列表 data cell (everything except the Name cell, which has an
+/// icon / rename editor).
+fn table_column_text(
+    column: ObjectDetailColumn,
+    table: &rustgrid_core::TableInfo,
+    status: Option<&rustgrid_core::TableStatus>,
+) -> String {
+    match column {
+        ObjectDetailColumn::Name => object_display(&table.name),
+        ObjectDetailColumn::AutoIncrement => status
+            .and_then(|status| status.auto_increment)
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
+        ObjectDetailColumn::Modified => status
+            .and_then(|status| status.updated.clone())
+            .unwrap_or_default(),
+        ObjectDetailColumn::DataLength => status
+            .and_then(|status| status.data_length)
+            .map(human_size)
+            .unwrap_or_default(),
+        ObjectDetailColumn::Engine => status
+            .and_then(|status| status.engine.clone())
+            .unwrap_or_default(),
+        ObjectDetailColumn::Rows => status
+            .and_then(|status| status.rows)
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
+        ObjectDetailColumn::Comment => single_line(
+            &status
+                .and_then(|status| status.comment.clone())
+                .unwrap_or_default(),
+        ),
+        ObjectDetailColumn::Updatable => {
+            if table.updatable {
+                t!("common.yes").to_string()
+            } else {
+                t!("common.no").to_string()
+            }
+        }
     }
 }
 
@@ -1321,7 +1367,38 @@ impl AppView {
         if !key_list {
             controls = controls.child(ui::view_mode_toggle(theme, view_mode, on_select));
         }
-        controls.child(self.render_object_search(cx))
+        controls = controls.child(self.render_object_search(cx));
+        // The Tables 详细列表's 配置显示列 button sits at the far right of the toolbar.
+        if category == Category::Tables && !key_list && view_mode == ViewMode::Detail {
+            let anchor = self.object_columns_anchor.clone();
+            let active = self.object_columns_open;
+            controls = controls.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .on_children_prepainted(move |bounds, _window, _cx| {
+                        if let Some(first) = bounds.first() {
+                            *anchor.borrow_mut() = Point::new(first.right(), first.bottom());
+                        }
+                    })
+                    .child(
+                        ui::icon_button(
+                            "object-columns-toggle",
+                            "icons/columns.svg",
+                            if active { theme.brand } else { theme.text },
+                            24.0,
+                            24.0,
+                            false,
+                            theme,
+                            cx.listener(|this, _event, _window, cx| {
+                                this.toggle_object_columns_popup(cx);
+                            }),
+                        )
+                        .tooltip(ui::text_tooltip(t!("object.columns.configure").to_string())),
+                    ),
+            );
+        }
+        controls
     }
 
     pub(super) fn render_object_search(&self, _cx: &mut Context<'_, Self>) -> impl IntoElement {
@@ -1716,6 +1793,7 @@ impl ObjectPane {
             grid: ColumnGrid::with_viewport(grid_viewport),
             detail_scroll: DetailScroll::default(),
             table_columns: Rc::new(RefCell::new(DetailColumns::default())),
+            table_columns_key: Vec::new(),
             routine_columns: Rc::new(RefCell::new(DetailColumns::default())),
             sequence_columns: Rc::new(RefCell::new(DetailColumns::default())),
             table_sort: DetailSort::default(),
@@ -1768,6 +1846,8 @@ impl ObjectPane {
             search,
             selected,
             rename,
+            table_columns,
+            table_sort,
         } = data;
         let theme = self.theme;
         // A schema-qualified engine lists nothing until a schema is selected: showing every
@@ -1891,25 +1971,33 @@ impl ObjectPane {
                     .collect();
                 let mut items = items;
                 // The clicked header decides the order (name order by default, Navicat's default),
-                // not the driver's catalog order.
-                let category = self.category;
-                let key_value = self.key_value;
-                let sort = self.effective_table_sort();
-                sort.sort_by(&mut items, |table| {
-                    let status = table_statuses.as_ref().and_then(|list| {
-                        list.iter()
-                            .find(|(name, _)| name == &table.name)
-                            .map(|(_, status)| status)
+                // not the driver's catalog order. Non-key tables/views sort by the persisted stable
+                // column id; the key-value list keeps its local sort.
+                let key_value = self.key_value && self.category == Category::Tables;
+                let key_sort = self.effective_table_sort();
+                let sort = effective_object_sort(&table_columns, table_sort);
+                if key_value {
+                    key_sort.sort_by(&mut items, |table| {
+                        let status = table_statuses.as_ref().and_then(|list| {
+                            list.iter()
+                                .find(|(name, _)| name == &table.name)
+                                .map(|(_, status)| status)
+                        });
+                        key_sort_key(table, status, key_sort.column)
                     });
-                    if key_value && category == Category::Tables {
-                        key_sort_key(table, status, sort.column)
-                    } else {
-                        table_sort_key(table, status, category, sort.column)
-                    }
-                });
+                } else {
+                    sort.sort_by(&mut items, |table| {
+                        let status = table_statuses.as_ref().and_then(|list| {
+                            list.iter()
+                                .find(|(name, _)| name == &table.name)
+                                .map(|(_, status)| status)
+                        });
+                        table_sort_key(table, status, sort.column)
+                    });
+                }
                 self.visible_keys
                     .extend(items.iter().map(|table| table.name.clone()));
-                if self.key_value && self.category == Category::Tables {
+                if key_value {
                     return match mode {
                         ViewMode::Detail => self.render_key_detail(
                             &items,
@@ -1925,14 +2013,22 @@ impl ObjectPane {
                     };
                 }
                 match mode {
-                    ViewMode::Detail => self.render_table_detail(
-                        &items,
-                        table_statuses.as_deref(),
-                        &selected,
-                        rename.as_ref(),
-                        theme,
-                        cx,
-                    ),
+                    ViewMode::Detail => {
+                        if self.table_columns_key != table_columns {
+                            self.table_columns_key = table_columns.clone();
+                            *self.table_columns.borrow_mut() = DetailColumns::default();
+                        }
+                        self.render_table_detail(
+                            &items,
+                            table_statuses.as_deref(),
+                            &table_columns,
+                            sort,
+                            &selected,
+                            rename.as_ref(),
+                            theme,
+                            cx,
+                        )
+                    }
                     ViewMode::Grid => {
                         self.render_table_grid(&items, &selected, rename.as_ref(), theme, cx)
                     }
@@ -1941,133 +2037,95 @@ impl ObjectPane {
         }
     }
 
-    /// The content-fitted widths of the Tables/Views 详细列表 columns, matching the header order of
-    /// [`render_table_detail`](Self::render_table_detail).
+    /// The content-fitted widths of the Tables/Views 详细列表 columns, in display order.
     fn table_detail_widths(
         &self,
         tables: &[&rustgrid_core::TableInfo],
         statuses: Option<&[(String, rustgrid_core::TableStatus)]>,
+        columns: &[ObjectDetailColumn],
     ) -> Vec<f32> {
-        let yes = t!("common.yes").to_string();
-        let no = t!("common.no").to_string();
-        let mut longest = vec![ui::approx_text_width(&t!("common.name")) + 30.0];
-        match self.category {
-            Category::Views => {
-                longest.push(ui::approx_text_width(&t!("view.field.updatable")));
-            }
-            Category::Tables => longest.extend([
-                ui::approx_text_width(&t!("table.col.auto_increment")),
-                ui::approx_text_width(&t!("table.col.modified")),
-                ui::approx_text_width(&t!("table.col.data_length")),
-                ui::approx_text_width(&t!("table.col.engine")),
-                ui::approx_text_width(&t!("table.col.rows")),
-                ui::approx_text_width(&t!("table.col.comment")),
-            ]),
-            _ => {}
-        }
+        let mut longest: Vec<f32> = columns
+            .iter()
+            .map(|column| {
+                let icon_room = if *column == ObjectDetailColumn::Name {
+                    30.0
+                } else {
+                    0.0
+                };
+                ui::approx_text_width(&column.label()) + icon_room
+            })
+            .collect();
         for table in tables {
-            longest[0] = longest[0].max(ui::approx_text_width(&object_display(&table.name)) + 30.0);
             let status = statuses.and_then(|list| {
                 list.iter()
                     .find(|(name, _)| name == &table.name)
                     .map(|(_, status)| status)
             });
-            match self.category {
-                Category::Views => {
-                    longest[1] = longest[1].max(ui::approx_text_width(if table.updatable {
-                        &yes
-                    } else {
-                        &no
-                    }));
-                }
-                Category::Tables => {
-                    if let Some(status) = status {
-                        longest[1] = longest[1].max(ui::approx_text_width(
-                            &status
-                                .auto_increment
-                                .map(|value| value.to_string())
-                                .unwrap_or_default(),
-                        ));
-                        longest[2] = longest[2].max(ui::approx_text_width(
-                            &status.updated.clone().unwrap_or_default(),
-                        ));
-                        longest[3] = longest[3].max(ui::approx_text_width(
-                            &status.data_length.map(human_size).unwrap_or_default(),
-                        ));
-                        longest[4] = longest[4].max(ui::approx_text_width(
-                            &status.engine.clone().unwrap_or_default(),
-                        ));
-                        longest[5] = longest[5].max(ui::approx_text_width(
-                            &status
-                                .rows
-                                .map(|value| value.to_string())
-                                .unwrap_or_default(),
-                        ));
-                        longest[6] = longest[6].max(ui::approx_text_width(&single_line(
-                            &status.comment.clone().unwrap_or_default(),
-                        )));
-                    }
-                }
-                _ => {}
+            for (index, column) in columns.iter().enumerate() {
+                let icon_room = if *column == ObjectDetailColumn::Name {
+                    30.0
+                } else {
+                    0.0
+                };
+                let text = table_column_text(*column, table, status);
+                longest[index] = longest[index].max(ui::approx_text_width(&text) + icon_room);
             }
         }
-        let mins: &[f32] = match self.category {
-            Category::Views => &[220.0, 100.0],
-            Category::Tables => &[220.0, 110.0, 140.0, 100.0, 90.0, 80.0, 160.0],
-            _ => &[220.0],
-        };
-        longest
+        columns
             .iter()
-            .zip(mins)
-            .map(|(longest, min)| ui::detail_column_width(*longest, *min))
+            .zip(longest)
+            .map(|(column, longest)| ui::detail_column_width(longest, column.min_width()))
             .collect()
     }
 
-    /// The Tables/Views 详细列表. Tables show Navicat's overview columns (auto-increment, modified,
-    /// data length, engine, rows, comment); views show 名 + 可以更新.
+    /// The Tables/Views 详细列表. Tables show the user's configured columns (默认: 名称 / 行 /
+    /// 数据长度 / 注释); views show 名 + 可以更新.
+    #[allow(clippy::too_many_arguments)]
     fn render_table_detail(
         &self,
         tables: &[&rustgrid_core::TableInfo],
         statuses: Option<&[(String, rustgrid_core::TableStatus)]>,
+        columns: &[ObjectDetailColumn],
+        sort: ObjectSort,
         selected: &std::collections::HashSet<String>,
         rename: Option<&RenameRow>,
         theme: Theme,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
-        let labels: Vec<String> = match self.category {
-            Category::Views => vec![
-                t!("common.name").to_string(),
-                t!("view.field.updatable").to_string(),
-            ],
-            Category::Tables => vec![
-                t!("common.name").to_string(),
-                t!("table.col.auto_increment").to_string(),
-                t!("table.col.modified").to_string(),
-                t!("table.col.data_length").to_string(),
-                t!("table.col.engine").to_string(),
-                t!("table.col.rows").to_string(),
-                t!("table.col.comment").to_string(),
-            ],
-            _ => vec![t!("common.name").to_string()],
-        };
-        let fitted = self.table_detail_widths(tables, statuses);
+        let fitted = self.table_detail_widths(tables, statuses, columns);
         let widths = self.table_columns.borrow_mut().resolve(&fitted);
-        let sort = self.effective_table_sort();
+        let page = if self.category == Category::Views {
+            VIEW_PAGE_VIEWS
+        } else {
+            VIEW_PAGE_TABLES
+        };
         let mut header = ui::detail_header_row(theme);
-        for (index, label) in labels.into_iter().enumerate() {
+        for (index, column) in columns.iter().copied().enumerate() {
             let width = widths[index];
+            let label = column.label();
+            let indicator = (sort.column == column).then_some(sort.descending);
+            let descending = if sort.column == column {
+                !sort.descending
+            } else {
+                false
+            };
             let cell = ui::detail_header_cell(
-                SharedString::from(format!("object-sort-{index}")),
+                SharedString::from(format!("object-sort-{}", column.id())),
                 label,
-                sort.indicator(index),
+                indicator,
                 theme,
                 cx.listener(move |this, _event, _window, cx| {
-                    this.table_sort.toggle(index);
+                    if let Some(app) = this.app.upgrade() {
+                        app.update(cx, |app, cx| {
+                            app.set_object_detail_sort(page, column, descending);
+                            cx.notify();
+                        });
+                    }
                     cx.notify();
                 }),
             );
             header = header.child(ui::detail_header_column(
-                SharedString::from(format!("object-resize-{index}")),
+                SharedString::from(format!("object-resize-{}", column.id())),
                 width,
                 self.table_columns.borrow().resizing(index),
                 theme,
@@ -2100,6 +2158,7 @@ impl ObjectPane {
                 status,
                 selected.contains(&key),
                 rename,
+                columns,
                 &widths,
                 theme,
                 cx,
@@ -2368,6 +2427,7 @@ impl ObjectPane {
         status: Option<&rustgrid_core::TableStatus>,
         selected: bool,
         rename: Option<&RenameRow>,
+        columns: &[ObjectDetailColumn],
         widths: &[f32],
         theme: Theme,
         cx: &mut Context<'_, Self>,
@@ -2407,12 +2467,18 @@ impl ObjectPane {
                 ))
                 .into_any_element(),
         };
+        let name_width = columns
+            .iter()
+            .position(|column| *column == ObjectDetailColumn::Name)
+            .and_then(|index| widths.get(index))
+            .copied()
+            .unwrap_or_default();
         let name_cell = div()
             .flex()
             .flex_row()
             .items_center()
             .gap_2()
-            .w(px(widths[0]))
+            .w(px(name_width))
             .flex_none()
             .overflow_hidden()
             .child(ui::leading_icon_badge(
@@ -2429,7 +2495,7 @@ impl ObjectPane {
                 ui::DETAIL_BADGE_SIZE,
             ))
             .child(label);
-        ui::detail_row(
+        let mut row = ui::detail_row(
             SharedString::from(format!("obj-{connection_index}-{database_index}-{name}")),
             selected,
             theme,
@@ -2473,66 +2539,33 @@ impl ObjectPane {
                 cx.stop_propagation();
                 cx.notify();
             }),
-        )
-        .child(name_cell)
-        .when(self.category == Category::Views, |row| {
-            row.child(
-                div()
-                    .w(px(widths[1]))
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .text_color(rgb(theme.text_muted))
-                    .child(if table.updatable {
-                        t!("common.yes").to_string()
-                    } else {
-                        t!("common.no").to_string()
-                    }),
-            )
-        })
-        .when(self.category == Category::Tables, |row| {
-            let (auto_increment, modified, data_length, engine, rows, comment) = match status {
-                Some(status) => (
-                    status
-                        .auto_increment
-                        .map(|value| value.to_string())
-                        .unwrap_or_default(),
-                    status.updated.clone().unwrap_or_default(),
-                    status.data_length.map(human_size).unwrap_or_default(),
-                    status.engine.clone().unwrap_or_default(),
-                    status
-                        .rows
-                        .map(|value| value.to_string())
-                        .unwrap_or_default(),
-                    single_line(&status.comment.clone().unwrap_or_default()),
-                ),
-                None => (
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                ),
-            };
-            let cell = |column: usize, width: f32, text: String| {
+        );
+        let mut name_cell = Some(name_cell);
+        for (index, column) in columns.iter().copied().enumerate() {
+            let width = widths.get(index).copied().unwrap_or_default();
+            if column == ObjectDetailColumn::Name {
+                if let Some(cell) = name_cell.take() {
+                    row = row.child(cell);
+                }
+                continue;
+            }
+            let text = table_column_text(column, table, status);
+            row = row.child(
                 div()
                     .w(px(width))
                     .flex_none()
+                    .whitespace_nowrap()
                     .text_color(rgb(theme.text_muted))
                     .child(ui::detail_cell_text(
                         SharedString::from(format!(
-                            "obj-cell-{connection_index}-{database_index}-{cell_key}-{column}"
+                            "obj-cell-{connection_index}-{database_index}-{cell_key}-{}",
+                            column.id()
                         )),
                         text,
-                    ))
-            };
-            row.child(cell(1, widths[1], auto_increment))
-                .child(cell(2, widths[2], modified))
-                .child(cell(3, widths[3], data_length))
-                .child(cell(4, widths[4], engine))
-                .child(cell(5, widths[5], rows))
-                .child(cell(6, widths[6], comment))
-        })
+                    )),
+            );
+        }
+        row
     }
 
     /// The Tables/Views 平铺网格: the column-major icon+name tiles.
@@ -3944,6 +3977,8 @@ impl Render for ObjectPane {
             mode,
             selected,
             supports_schemas,
+            table_columns,
+            table_sort,
         ) = {
             let Some(app) = self.app.upgrade() else {
                 return div().into_any_element();
@@ -3993,6 +4028,12 @@ impl Render for ObjectPane {
                 app.objects_selection.items().into_iter().collect();
             let supports_schemas =
                 app.driver_supports(self.connection_index, DriverCapability::Schemas);
+            let table_columns = match self.category {
+                Category::Views => view_columns(),
+                Category::Tables if !self.key_value => app.object_table_visible_columns(),
+                _ => Vec::new(),
+            };
+            let table_sort = app.object_detail_sort(view_page_for_category(self.category));
             (
                 // The pane filters by its own category's search, not by whatever another list's
                 // search box holds.
@@ -4005,6 +4046,8 @@ impl Render for ObjectPane {
                 mode,
                 selected,
                 supports_schemas,
+                table_columns,
+                table_sort,
             )
         };
 
@@ -4021,6 +4064,8 @@ impl Render for ObjectPane {
                 search,
                 selected,
                 rename,
+                table_columns,
+                table_sort,
             },
             cx,
         );

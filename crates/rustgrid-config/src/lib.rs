@@ -15,7 +15,7 @@ const CURRENT_VERSION: u32 = 3;
 /// loading one drops that old default (a value the user chose differently is kept).
 const DROP_OLD_QUERY_TIMEOUT_BEFORE: u32 = 3;
 const PROFILES_FILE: &str = "connections.json";
-const SETTINGS_VERSION: u32 = 22;
+const SETTINGS_VERSION: u32 = 23;
 const SETTINGS_FILE: &str = "settings.json";
 /// The settings version that introduced 保留对象搜索 as a deliberate choice. Files written before
 /// it kept the old `false` default, so loading turns the switch on once; a file that version or
@@ -259,6 +259,15 @@ pub struct FieldLayout {
     pub hidden: Vec<String>,
 }
 
+/// One detail list's remembered default sort: the stable column id and whether it runs descending.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListSortSetting {
+    #[serde(default)]
+    pub column: String,
+    #[serde(default)]
+    pub descending: bool,
+}
+
 /// The main window's saved geometry in logical pixels. `maximized` remembers that the window was
 /// maximized when it was closed; its bounds are then the restore size to use when it is unmaximized.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -363,6 +372,13 @@ struct SettingsFile {
     /// `"<connection id>\u{1f}<database>\u{1f}<table>"` string.
     #[serde(default)]
     grid_field_layouts: BTreeMap<String, FieldLayout>,
+    /// The remembered display-column layout per object detail list, keyed by page id
+    /// (`"tables"`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    object_list_layouts: BTreeMap<String, FieldLayout>,
+    /// The remembered default sort per object detail list, keyed by page id (`"tables"`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    object_list_sorts: BTreeMap<String, ListSortSetting>,
     /// Whether the grid header shows each column's comment under its name.
     #[serde(default)]
     grid_show_comments: bool,
@@ -529,6 +545,10 @@ pub struct AppSettings {
     pub database_remarks: BTreeMap<String, BTreeMap<String, String>>,
     /// The remembered field layout (字段筛选) per table grid, keyed by connection/database/table.
     pub grid_field_layouts: BTreeMap<String, FieldLayout>,
+    /// The remembered display-column layout per object detail list, keyed by page id.
+    pub object_list_layouts: BTreeMap<String, FieldLayout>,
+    /// The remembered default sort per object detail list, keyed by page id.
+    pub object_list_sorts: BTreeMap<String, ListSortSetting>,
     /// Whether the grid header shows each column's comment under its name.
     pub grid_show_comments: bool,
     /// Whether the grid header shows each column's data type between its name and comment.
@@ -590,6 +610,8 @@ impl Default for AppSettings {
             connection_colors: BTreeMap::new(),
             database_remarks: BTreeMap::new(),
             grid_field_layouts: BTreeMap::new(),
+            object_list_layouts: BTreeMap::new(),
+            object_list_sorts: BTreeMap::new(),
             grid_show_comments: false,
             grid_show_types: false,
             designer_show_defaults: true,
@@ -1039,6 +1061,8 @@ impl ConfigStore {
             connection_colors: file.connection_colors,
             database_remarks: file.database_remarks,
             grid_field_layouts: file.grid_field_layouts,
+            object_list_layouts: file.object_list_layouts,
+            object_list_sorts: file.object_list_sorts,
             grid_show_comments: file.grid_show_comments,
             grid_show_types: file.grid_show_types,
             designer_show_defaults: file.designer_show_defaults,
@@ -1086,6 +1110,8 @@ impl ConfigStore {
             connection_colors: settings.connection_colors.clone(),
             database_remarks: settings.database_remarks.clone(),
             grid_field_layouts: settings.grid_field_layouts.clone(),
+            object_list_layouts: settings.object_list_layouts.clone(),
+            object_list_sorts: settings.object_list_sorts.clone(),
             grid_show_comments: settings.grid_show_comments,
             grid_show_types: settings.grid_show_types,
             designer_show_defaults: settings.designer_show_defaults,
@@ -1660,6 +1686,37 @@ mod tests {
             serde_json::from_str(r#"{ "version": 22, "designer_show_defaults": false }"#)
                 .expect("parse v22");
         assert!(!chosen.designer_show_defaults);
+    }
+
+    #[test]
+    fn object_list_layouts_and_sorts_round_trip() {
+        // Older files load with no remembered detail-list layout or sort.
+        let older: SettingsFile = serde_json::from_str(r#"{ "version": 22 }"#).expect("parse v22");
+        assert!(older.object_list_layouts.is_empty());
+        assert!(older.object_list_sorts.is_empty());
+
+        let root = temp_dir("object-lists");
+        let store = ConfigStore::with_root(&root);
+        let mut settings = AppSettings::default();
+        settings.object_list_layouts.insert(
+            "tables".to_string(),
+            FieldLayout {
+                order: vec!["name".to_string(), "rows".to_string()],
+                hidden: vec!["rows".to_string()],
+            },
+        );
+        settings.object_list_sorts.insert(
+            "tables".to_string(),
+            ListSortSetting {
+                column: "rows".to_string(),
+                descending: true,
+            },
+        );
+        store.save_settings(&settings).expect("save");
+        let loaded = store.load_settings().expect("load");
+        assert_eq!(loaded.object_list_layouts, settings.object_list_layouts);
+        assert_eq!(loaded.object_list_sorts, settings.object_list_sorts);
+        let _ = fs::remove_dir_all(&root);
     }
 
     fn temp_dir(name: &str) -> PathBuf {

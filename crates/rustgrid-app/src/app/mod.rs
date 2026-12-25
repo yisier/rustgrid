@@ -19,7 +19,7 @@ use gpui::{
 };
 use rustgrid_config::{
     AppSettings, ConfigStore, ConnectionGroup, DEFAULT_EDITOR_FONT_SIZE, FieldLayout, GroupEntry,
-    LanguageSetting, ThemeSetting, UpdateSource, WindowGeometry,
+    LanguageSetting, ListSortSetting, ThemeSetting, UpdateSource, WindowGeometry,
 };
 use rustgrid_core::{
     AccountKind, BackupObjectKind, CellValue, CollectionDefinition, ColumnInfo, Connection,
@@ -1833,6 +1833,9 @@ struct ObjectPane {
     detail_scroll: DetailScroll,
     /// The Tables 详细列表's content-fitted / user-resized column widths.
     table_columns: Rc<RefCell<DetailColumns>>,
+    /// The visible Tables/Views columns the widths in `table_columns` were fitted for; a layout
+    /// change resets the per-column overrides so widths follow their new columns.
+    table_columns_key: Vec<object_columns::ObjectDetailColumn>,
     /// The Functions 详细列表's content-fitted / user-resized column widths.
     routine_columns: Rc<RefCell<DetailColumns>>,
     /// The Sequences 详细列表's content-fitted / user-resized column widths.
@@ -2968,6 +2971,17 @@ pub struct AppView {
     /// The remembered field layout (字段筛选) per table grid, keyed by connection/database/table,
     /// persisted in settings.
     grid_field_layouts: BTreeMap<String, FieldLayout>,
+    /// The remembered display-column layout per object detail list, keyed by page id, persisted in
+    /// settings.
+    object_list_layouts: BTreeMap<String, FieldLayout>,
+    /// The remembered default sort per object detail list, keyed by page id, persisted in settings.
+    object_list_sorts: BTreeMap<String, ListSortSetting>,
+    /// Whether the Tables 详细列表's 配置显示列 popup is open.
+    object_columns_open: bool,
+    /// Window-space bottom-right anchor of the 配置显示列 button, so the popup hangs under it.
+    object_columns_anchor: Rc<RefCell<Point<Pixels>>>,
+    /// The in-progress display-column drag in the 配置显示列 popup.
+    object_columns_drag: Option<object_columns::ObjectColumnsDrag>,
     /// The user's keymap overrides (command id -> keystrokes), edited on the Options window's
     /// 快捷键 page; see [`keymap`].
     shortcuts: BTreeMap<String, Vec<String>>,
@@ -3468,6 +3482,7 @@ mod info_pane;
 mod keymap;
 pub(crate) mod line_edit;
 mod list_ops;
+mod object_columns;
 mod objects;
 mod options;
 mod privilege_manager;
@@ -4036,6 +4051,11 @@ impl AppView {
             designer_show_defaults: settings.designer_show_defaults,
             grid_auto_save: settings.grid_auto_save,
             grid_field_layouts: settings.grid_field_layouts.clone(),
+            object_list_layouts: settings.object_list_layouts.clone(),
+            object_list_sorts: settings.object_list_sorts.clone(),
+            object_columns_open: false,
+            object_columns_anchor: Rc::new(RefCell::new(Point::default())),
+            object_columns_drag: None,
             shortcuts: settings.shortcuts.clone(),
             preserve_object_search: settings.preserve_object_search,
             restore_session: settings.restore_session,
@@ -4681,6 +4701,8 @@ impl AppView {
             connection_colors: self.connection_colors.clone(),
             database_remarks: self.database_remarks.clone(),
             grid_field_layouts: self.grid_field_layouts.clone(),
+            object_list_layouts: self.object_list_layouts.clone(),
+            object_list_sorts: self.object_list_sorts.clone(),
             grid_show_comments: self.grid_show_comments,
             grid_show_types: self.grid_show_types,
             designer_show_defaults: self.designer_show_defaults,
@@ -6163,6 +6185,10 @@ impl Render for AppView {
 
         if self.theme_menu_open {
             root = root.child(self.render_theme_menu(cx));
+        }
+
+        if self.close_object_columns_if_unavailable(cx) {
+            root = root.child(self.render_object_columns_layer(cx));
         }
 
         if self.connect_menu_open {
