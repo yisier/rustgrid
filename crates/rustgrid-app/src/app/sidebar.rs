@@ -1332,6 +1332,23 @@ impl TreePane {
         cx.notify();
     }
 
+    /// Ctrl/Cmd+D designs the selected table or view leaf.
+    fn tree_design(&mut self, cx: &mut Context<'_, Self>) {
+        if self.rename_row.is_some() || self.group_renaming {
+            return;
+        }
+        let Some((connection_index, database_index, name, is_view)) = self.selected_table.clone()
+        else {
+            return;
+        };
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        app.update(cx, |app, cx| {
+            app.open_object_design(connection_index, database_index, name, is_view, cx);
+        });
+    }
+
     /// Ctrl/Cmd+C copies the selected table/view name to the system clipboard and, for SQL
     /// tables, remembers it for Ctrl/Cmd+V duplication.
     fn tree_copy(&mut self, cx: &mut Context<'_, Self>) {
@@ -3942,6 +3959,9 @@ impl Render for TreePane {
                     }))
                     .on_action(
                         cx.listener(|this, _: &TreeOpen, window, cx| this.nav_open(window, cx)),
+                    )
+                    .on_action(
+                        cx.listener(|this, _: &TreeDesign, _window, cx| this.tree_design(cx)),
                     )
                     .on_action(
                         cx.listener(|this, _: &TreeRename, window, cx| {

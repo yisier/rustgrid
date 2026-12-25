@@ -6242,6 +6242,77 @@ impl AppView {
             .unwrap_or_default()
     }
 
+    /// Open the design surface for a table/view/collection picked in the tree or object list
+    /// (Ctrl/Cmd+D): the view designer for a view, the collection dialog for a document store, or
+    /// the table designer otherwise.
+    pub(super) fn open_object_design(
+        &mut self,
+        connection_index: usize,
+        database_index: usize,
+        name: String,
+        is_view: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if is_view {
+            let Some(database) = self.database_name(connection_index, database_index) else {
+                return;
+            };
+            self.open_view(connection_index, database, name, cx);
+            return;
+        }
+        if self.driver_supports(connection_index, DriverCapability::Documents) {
+            self.open_design_collection(connection_index, database_index, name, cx);
+            return;
+        }
+        let Some(database) = self.database_name(connection_index, database_index) else {
+            return;
+        };
+        self.open_design_table(connection_index, database, name, false, cx);
+    }
+
+    /// Open the design surface for the object a table/view/collection data grid is showing
+    /// (Ctrl/Cmd+D in the grid). The grid carries the connection and database name rather than
+    /// their tree indexes, so resolve the indexes first.
+    pub(super) fn open_page_design(
+        &mut self,
+        connection: &Arc<dyn Connection>,
+        database: &str,
+        table: &str,
+        is_view: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(connection_index) = self.connection_index_of(connection) else {
+            return;
+        };
+        if is_view {
+            self.open_view(
+                connection_index,
+                database.to_string(),
+                table.to_string(),
+                cx,
+            );
+            return;
+        }
+        if self.driver_supports(connection_index, DriverCapability::Documents) {
+            if let Some(database_index) = self.database_index_by_name(connection_index, database) {
+                self.open_design_collection(
+                    connection_index,
+                    database_index,
+                    table.to_string(),
+                    cx,
+                );
+            }
+            return;
+        }
+        self.open_design_table(
+            connection_index,
+            database.to_string(),
+            table.to_string(),
+            false,
+            cx,
+        );
+    }
+
     /// Open (or focus) the designer page for a table.
     pub(super) fn open_design_table(
         &mut self,

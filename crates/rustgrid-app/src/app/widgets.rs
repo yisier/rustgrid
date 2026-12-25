@@ -822,6 +822,14 @@ impl AppView {
                     },
                     os,
                 );
+                let design_shortcut = self.command_shortcut_label(
+                    if pane == RowPane::Objects {
+                        "objects.design"
+                    } else {
+                        "tree.design"
+                    },
+                    os,
+                );
                 let open_label = t!(if is_view {
                     "view.open"
                 } else if key_value {
@@ -856,11 +864,16 @@ impl AppView {
                     let view_drop_name = name.clone();
                     items = items
                         .child(if multi_selected {
-                            self.context_item_disabled("view-design", t!("view.design").to_string())
-                        } else {
-                            self.context_item(
+                            self.context_item_shortcut_disabled(
                                 "view-design",
                                 t!("view.design").to_string(),
+                                design_shortcut.clone(),
+                            )
+                        } else {
+                            self.context_item_shortcut(
+                                "view-design",
+                                t!("view.design").to_string(),
+                                design_shortcut.clone(),
                                 cx.listener(move |this, _event, _window, cx| {
                                     this.context_menu = None;
                                     let Some(database) = this.database_name(ci, di) else {
@@ -901,14 +914,16 @@ impl AppView {
                     // A document store designs a collection (name + validator), not a SQL table.
                     let design_name = name.clone();
                     items = items.child(if multi_selected {
-                        self.context_item_disabled(
+                        self.context_item_shortcut_disabled(
                             "table-design",
                             t!("object.design_collection").to_string(),
+                            design_shortcut.clone(),
                         )
                     } else {
-                        self.context_item(
+                        self.context_item_shortcut(
                             "table-design",
                             t!("object.design_collection").to_string(),
+                            design_shortcut.clone(),
                             cx.listener(move |this, _event, _window, cx| {
                                 this.context_menu = None;
                                 this.open_design_collection(ci, di, design_name.clone(), cx);
@@ -918,14 +933,16 @@ impl AppView {
                 } else if self.driver_supports_table_designer(ci) {
                     let design_name = name.clone();
                     items = items.child(if multi_selected {
-                        self.context_item_disabled(
+                        self.context_item_shortcut_disabled(
                             "table-design",
                             t!("object.design_table").to_string(),
+                            design_shortcut.clone(),
                         )
                     } else {
-                        self.context_item(
+                        self.context_item_shortcut(
                             "table-design",
                             t!("object.design_table").to_string(),
+                            design_shortcut.clone(),
                             cx.listener(move |this, _event, _window, cx| {
                                 this.context_menu = None;
                                 let Some(database) = this.database_name(ci, di) else {
@@ -1771,10 +1788,22 @@ impl AppView {
                     .find(|grid| grid.read(cx).state.id == grid_id)
                     .cloned();
                 if let Some(grid) = grid {
-                    let (has_selection, editable, deletable, key_value, can_filter) = {
+                    let (has_selection, editable, deletable, key_value, can_filter, design) = {
                         let g = grid.read(cx);
                         let cell_is_data = cell.is_some_and(|(row, _)| {
                             matches!(g.row_at(row), Some(GridRow::Data(_)))
+                        });
+                        let design = (g.state.sql.is_none()
+                            && g.state.key_status.is_none()
+                            && !g.state.table.is_empty())
+                        .then(|| {
+                            (
+                                g.state.is_view,
+                                g.state.documents,
+                                g.state.connection.clone(),
+                                g.state.database.clone(),
+                                g.state.table.clone(),
+                            )
                         });
                         (
                             g.state.selection.is_some(),
@@ -1785,6 +1814,7 @@ impl AppView {
                                 && !g.state.rows.is_empty(),
                             g.state.key_status.is_some(),
                             g.state.sql.is_none() && g.state.key_status.is_none() && cell_is_data,
+                            design,
                         )
                     };
                     let for_filter = grid.clone();
@@ -1807,6 +1837,33 @@ impl AppView {
                     let copy_shortcut = Some(shortcut_label("secondary-c", os));
                     let paste_shortcut = Some(shortcut_label("secondary-v", os));
                     let null_shortcut = Some(shortcut_label("delete", os));
+                    if let Some((is_view, documents, connection, database, table)) = design {
+                        let label = t!(if is_view {
+                            "view.design"
+                        } else if documents {
+                            "object.design_collection"
+                        } else {
+                            "object.design_table"
+                        })
+                        .to_string();
+                        items = items
+                            .child(self.context_item_shortcut(
+                                "grid-ctx-design",
+                                label,
+                                self.command_shortcut_label("grid.design", os),
+                                cx.listener(move |this, _event, _window, cx| {
+                                    this.context_menu = None;
+                                    this.open_page_design(
+                                        &connection,
+                                        &database,
+                                        &table,
+                                        is_view,
+                                        cx,
+                                    );
+                                }),
+                            ))
+                            .child(PopupMenuItem::separator());
+                    }
                     if can_filter && let Some((row, col)) = cell {
                         items = items
                             .child(self.context_item(

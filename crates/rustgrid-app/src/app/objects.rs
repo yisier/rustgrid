@@ -657,7 +657,7 @@ impl AppView {
                     ))
                     .when(!key_value, |bar| {
                         bar.child(toolbar_separator(theme))
-                            .child(self.toolbar_item(
+                            .child(self.toolbar_item_action(
                                 "obj-design",
                                 "icons/design_table.svg",
                                 if documents {
@@ -666,6 +666,8 @@ impl AppView {
                                     t!("object.design_table").to_string()
                                 },
                                 design_enabled,
+                                &ObjectDesign,
+                                Some(OBJECT_LIST_CONTEXT),
                                 cx.listener(move |this, _event, _window, cx| {
                                     let Some((connection_index, database_index, name, is_view)) =
                                         object_selection(&pane_for_design, cx)
@@ -698,7 +700,7 @@ impl AppView {
                                 }),
                             ))
                             .child(toolbar_separator(theme))
-                            .child(self.toolbar_item(
+                            .child(self.toolbar_item_action(
                                 "obj-new",
                                 "icons/new_table.svg",
                                 if documents {
@@ -707,6 +709,8 @@ impl AppView {
                                     t!("object.new_table").to_string()
                                 },
                                 new_enabled,
+                                &ObjectNew,
+                                Some(OBJECT_LIST_CONTEXT),
                                 cx.listener(move |this, _event, _window, cx| {
                                     let (connection_index, database_index) = {
                                         let pane = pane_for_new.read(cx);
@@ -1176,11 +1180,13 @@ impl AppView {
                         }),
                     ))
                     .child(toolbar_separator(theme))
-                    .child(self.toolbar_item(
+                    .child(self.toolbar_item_action(
                         "view-design",
                         "icons/design_table.svg",
                         t!("view.design").to_string(),
                         single_selected,
+                        &ObjectDesign,
+                        Some(OBJECT_LIST_CONTEXT),
                         cx.listener(move |this, _event, _window, cx| {
                             let Some((connection_index, database_index, name, _)) =
                                 object_selection(&pane_for_design, cx)
@@ -1196,11 +1202,13 @@ impl AppView {
                         }),
                     ))
                     .child(toolbar_separator(theme))
-                    .child(self.toolbar_item(
+                    .child(self.toolbar_item_action(
                         "view-new",
                         "icons/new_table.svg",
                         t!("view.new").to_string(),
                         has_database,
+                        &ObjectNew,
+                        Some(OBJECT_LIST_CONTEXT),
                         cx.listener(move |this, _event, _window, cx| {
                             let (connection_index, database_index) = {
                                 let pane = pane_for_new.read(cx);
@@ -3268,6 +3276,61 @@ impl ObjectPane {
         }
     }
 
+    /// Ctrl/Cmd+D designs the single selected table, view or collection.
+    fn object_design(&mut self, cx: &mut Context<'_, Self>) {
+        if self.key_value || self.renaming(cx) {
+            return;
+        }
+        let Some(name) = self.selected.clone() else {
+            return;
+        };
+        let is_view = match self.category {
+            Category::Tables => false,
+            Category::Views => true,
+            _ => return,
+        };
+        let connection_index = self.connection_index;
+        let database_index = self.database_index;
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        app.update(cx, |app, cx| {
+            app.open_object_design(connection_index, database_index, name, is_view, cx);
+        });
+    }
+
+    /// Ctrl/Cmd+N creates a new table, view or collection in the current category.
+    fn object_new(&mut self, cx: &mut Context<'_, Self>) {
+        if self.key_value || self.renaming(cx) {
+            return;
+        }
+        let category = self.category;
+        let connection_index = self.connection_index;
+        let database_index = self.database_index;
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        app.update(cx, |app, cx| match category {
+            Category::Tables => {
+                let Some(database) = app.database_name(connection_index, database_index) else {
+                    return;
+                };
+                if app.driver_supports(connection_index, DriverCapability::Documents) {
+                    app.open_new_collection(connection_index, database_index, cx);
+                } else {
+                    app.open_new_table(connection_index, database, cx);
+                }
+            }
+            Category::Views => {
+                let Some(database) = app.database_name(connection_index, database_index) else {
+                    return;
+                };
+                app.open_new_view(connection_index, database, cx);
+            }
+            _ => {}
+        });
+    }
+
     /// Enter opens the selected object(s) as a double-click does.
     fn object_open(&mut self, cx: &mut Context<'_, Self>) {
         if matches!(self.category, Category::Tables | Category::Views) {
@@ -3993,6 +4056,8 @@ impl Render for ObjectPane {
                 }),
             )
             .on_action(cx.listener(|this, _: &ObjectOpen, _window, cx| this.object_open(cx)))
+            .on_action(cx.listener(|this, _: &ObjectDesign, _window, cx| this.object_design(cx)))
+            .on_action(cx.listener(|this, _: &ObjectNew, _window, cx| this.object_new(cx)))
             .on_action(
                 cx.listener(|this, _: &ObjectRename, window, cx| this.object_rename(window, cx)),
             )

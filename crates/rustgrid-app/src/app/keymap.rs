@@ -22,20 +22,21 @@ use super::{
     CopyBackupFile, CopyQueryFile, CopyStatusSql, DESIGNER_CONTEXT, DeleteTransferConfig,
     DesignerCopy, DesignerDeleteRows, DesignerDetails, DesignerFind, DesignerInsertRow,
     DesignerMoveDown, DesignerMoveUp, DesignerPaste, DesignerSelectAll, DuplicateLines,
-    GRID_CONTEXT, GRID_STATUS_CONTEXT, GridDuplicateRow, GridEditValue, GridFind, GridFindNext,
-    GridFindPrev, GridFirstCell, GridInsertRow, GridLastCell, GridNextCell, GridPageDown,
-    GridPageUp, GridPrevCell, GridRefresh, GridRowEnd, GridRowStart, GridSelectPageDown,
-    GridSelectPageUp, MoveLinesDown, MoveLinesUp, NewQueryTab, NextTab, OBJECT_LIST_CONTEXT,
-    ObjectCopy, ObjectDelete, ObjectDown, ObjectEnd, ObjectFocusSearch, ObjectHome, ObjectLeft,
-    ObjectOpen, ObjectPageDown, ObjectPageUp, ObjectPaste, ObjectRename, ObjectRight,
-    ObjectSelectAll, ObjectUp, OpenTransferConfig, PAGE_CONTEXT, PasteBackupFile, PasteQueryFile,
-    PrevTab, QUERY_EDITOR_CONTEXT, QUERY_LIST_CONTEXT, QueryFocusSearch, Quit, ROW_FORM_CONTEXT,
-    RefreshPage, RenameBackupFile, RenameQueryFile, RunQuery, RunSelectedQuery, SaveDesign,
-    SaveQuery, SaveRowForm, SelectAllBackups, SelectAllOccurrences, SelectAllQueries,
-    SelectAllStatusSql, SelectAllTransfers, SwapLineUp, TRANSFER_LIST_CONTEXT, TREE_CONTEXT,
-    ToggleComment, TreeCollapse, TreeCopy, TreeDelete, TreeDown, TreeEnd, TreeExpand,
-    TreeFocusSearch, TreeHome, TreeOpen, TreePageDown, TreePageUp, TreePaste, TreeRename,
-    TreeSelectAll, TreeUp, USER_LIST_CONTEXT, UndoDesign, UserFocusSearch, WORKSPACE_CONTEXT,
+    GRID_CONTEXT, GRID_STATUS_CONTEXT, GridDesign, GridDuplicateRow, GridEditValue, GridFind,
+    GridFindNext, GridFindPrev, GridFirstCell, GridInsertRow, GridLastCell, GridNextCell,
+    GridPageDown, GridPageUp, GridPrevCell, GridRefresh, GridRowEnd, GridRowStart,
+    GridSelectPageDown, GridSelectPageUp, MoveLinesDown, MoveLinesUp, NewQueryTab, NextTab,
+    OBJECT_LIST_CONTEXT, ObjectCopy, ObjectDelete, ObjectDesign, ObjectDown, ObjectEnd,
+    ObjectFocusSearch, ObjectHome, ObjectLeft, ObjectNew, ObjectOpen, ObjectPageDown, ObjectPageUp,
+    ObjectPaste, ObjectRename, ObjectRight, ObjectSelectAll, ObjectUp, OpenTransferConfig,
+    PAGE_CONTEXT, PasteBackupFile, PasteQueryFile, PrevTab, QUERY_EDITOR_CONTEXT,
+    QUERY_LIST_CONTEXT, QueryFocusSearch, Quit, ROW_FORM_CONTEXT, RefreshPage, RenameBackupFile,
+    RenameQueryFile, RunQuery, RunSelectedQuery, SaveDesign, SaveQuery, SaveRowForm,
+    SelectAllBackups, SelectAllOccurrences, SelectAllQueries, SelectAllStatusSql,
+    SelectAllTransfers, SwapLineUp, TRANSFER_LIST_CONTEXT, TREE_CONTEXT, ToggleComment,
+    TreeCollapse, TreeCopy, TreeDelete, TreeDesign, TreeDown, TreeEnd, TreeExpand, TreeFocusSearch,
+    TreeHome, TreeOpen, TreePageDown, TreePageUp, TreePaste, TreeRename, TreeSelectAll, TreeUp,
+    USER_LIST_CONTEXT, UndoDesign, UserFocusSearch, WORKSPACE_CONTEXT,
 };
 
 /// Where a command lives, for grouping the 快捷键 page.
@@ -223,6 +224,12 @@ pub(super) const COMMANDS: &[Command] = &[
         TreeCollapse
     ),
     tree_command!("tree.open", "keymap.tree.open", &["enter"], TreeOpen),
+    tree_command!(
+        "tree.design",
+        "keymap.tree.design",
+        &["secondary-d"],
+        TreeDesign
+    ),
     tree_command!("tree.rename", "keymap.tree.rename", &["f2"], TreeRename),
     tree_command!("tree.copy", "keymap.tree.copy", &["secondary-c"], TreeCopy),
     tree_command!(
@@ -272,6 +279,18 @@ pub(super) const COMMANDS: &[Command] = &[
         "keymap.objects.open",
         &["enter"],
         ObjectOpen
+    ),
+    object_command!(
+        "objects.design",
+        "keymap.objects.design",
+        &["secondary-d"],
+        ObjectDesign
+    ),
+    object_command!(
+        "objects.new",
+        "keymap.objects.new",
+        &["secondary-n"],
+        ObjectNew
     ),
     object_command!(
         "objects.rename",
@@ -399,6 +418,12 @@ pub(super) const COMMANDS: &[Command] = &[
         &["f2"],
         GridEditValue
     ),
+    grid_command!(
+        "grid.design",
+        "keymap.grid.design",
+        &["secondary-d"],
+        GridDesign
+    ),
     grid_command!("grid.refresh", "keymap.grid.refresh", &["f5"], GridRefresh),
     grid_command!(
         "grid.insert_row",
@@ -409,7 +434,7 @@ pub(super) const COMMANDS: &[Command] = &[
     grid_command!(
         "grid.duplicate_row",
         "keymap.grid.duplicate_row",
-        &["secondary-d"],
+        &["secondary-shift-d"],
         GridDuplicateRow
     ),
     grid_command!(
@@ -961,6 +986,24 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn design_object_uses_secondary_d_and_duplicate_row_moves_to_shift_d() {
+        for id in ["tree.design", "objects.design", "grid.design"] {
+            let design = command(id).expect(id);
+            assert_eq!(design.defaults, ["secondary-d"].as_slice(), "{id}");
+        }
+        assert_eq!(
+            command("objects.new").expect("objects.new").defaults,
+            ["secondary-n"].as_slice()
+        );
+        let duplicate = command("grid.duplicate_row").expect("grid.duplicate_row");
+        assert_eq!(
+            duplicate.defaults,
+            ["secondary-shift-d"].as_slice(),
+            "Ctrl/Cmd+D is reserved for Design object, as in Navicat"
+        );
     }
 
     #[test]

@@ -10,6 +10,30 @@ use gpui_kit::component::empty::{
 use gpui_kit::component::{Icon, IconName};
 
 impl GridView {
+    /// Ctrl/Cmd+D: open the designer for this table, view or collection page. Query results
+    /// (including a table inferred for editing) and Redis key pages have no table design to open.
+    pub(super) fn open_design(&mut self, cx: &mut Context<'_, Self>) {
+        if self.state.sql.is_some()
+            || self.state.key_status.is_some()
+            || self.state.table.is_empty()
+        {
+            return;
+        }
+        if self.cell_editor.is_some() {
+            self.finish_cell_editor(cx);
+        }
+        let connection = self.state.connection.clone();
+        let database = self.state.database.clone();
+        let table = self.state.table.clone();
+        let is_view = self.state.is_view;
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        app.update(cx, |app, cx| {
+            app.open_page_design(&connection, &database, &table, is_view, cx);
+        });
+    }
+
     /// The key-value detail header above the grid: type badge, key name, type, TTL and memory.
     /// Shown only for a Redis key (a SQL table grid has no `key_status`).
     fn render_key_header(&self, theme: Theme) -> AnyElement {
@@ -1412,6 +1436,7 @@ impl Render for GridView {
                 .on_action(cx.listener(|this, _: &GridEditValue, window, cx| {
                     this.open_value_editor(window, cx)
                 }))
+                .on_action(cx.listener(|this, _: &GridDesign, _window, cx| this.open_design(cx)))
                 .on_action(cx.listener(|this, _: &GridPageUp, _window, cx| {
                     this.grid_jump(super::grid_input::GridJump::PageUp, false, cx)
                 }))
