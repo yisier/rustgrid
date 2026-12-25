@@ -4083,4 +4083,32 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(path);
     }
+
+    /// Clicking a gutter run button on an unconnected query must be a no-op: the toolbar's Run
+    /// button is disabled, and opening a result panel with only "未连接" would look like a blank
+    /// page.
+    #[gpui_kit::test]
+    fn an_unconnected_gutter_run_does_nothing(cx: &mut gpui::TestAppContext) {
+        let path = std::env::temp_dir().join(format!(
+            "rustgrid-query-unconnected-gutter-{}-{}",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let config = Arc::new(ConfigStore::with_root(&path));
+        let registry = DriverRegistry::new();
+        let app = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.new(|cx| AppView::new(Arc::new(registry), config, Arc::new(Runtime::new()), cx))
+        });
+        app.update(cx, |app, cx| {
+            app.open_query_with(None, None, None, cx);
+            app.queries[0].sql = "SELECT now()".into();
+            app.active_query = None;
+            app.run_query_from_gutter(0, 0, cx);
+            assert_eq!(app.active_query, None, "the gutter run must be ignored");
+            assert!(app.queries[0].result_error.is_none());
+            assert!(app.queries[0].results.is_empty());
+        });
+        let _ = std::fs::remove_dir_all(path);
+    }
 }

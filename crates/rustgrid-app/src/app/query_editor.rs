@@ -21,6 +21,13 @@ impl AppView {
         let sql = tab.sql.clone();
         let batch = tab.batch.is_some();
         let plain_query = tab.routine.is_none() && tab.view.is_none() && tab.sequence.is_none();
+        // Gutter run buttons follow the toolbar's Run button: they need a live connection (or a
+        // group query, which connects its members on Run). An unconnected query stays editable but
+        // its gutter run buttons stay hidden, so clicking one cannot open an empty result panel.
+        let runnable = batch
+            || tab
+                .connection_index
+                .is_some_and(|index| self.connection_arc(index).is_some());
         let connection_index = if batch { None } else { tab.connection_index };
         let database = if batch { None } else { tab.database.clone() };
         let schema = if batch { None } else { tab.schema.clone() };
@@ -58,7 +65,8 @@ impl AppView {
                     key_value,
                     documents,
                     cx,
-                )
+                );
+                editor.set_run_enabled(runnable, cx);
             });
             return Some(editor);
         }
@@ -125,7 +133,10 @@ impl AppView {
                         .unwrap_or(false)
                 }))
         });
-        editor.update(cx, |editor, cx| editor.set_text(sql, cx));
+        editor.update(cx, |editor, cx| {
+            editor.set_run_enabled(runnable, cx);
+            editor.set_text(sql, cx);
+        });
         self.query_editors[index] = Some(editor.clone());
         Some(editor)
     }
@@ -138,6 +149,16 @@ impl AppView {
         offset: usize,
         cx: &mut Context<'_, Self>,
     ) {
+        let Some(tab) = self.queries.get(index) else {
+            return;
+        };
+        let runnable = tab.batch.is_some()
+            || tab
+                .connection_index
+                .is_some_and(|connection| self.connection_arc(connection).is_some());
+        if !runnable {
+            return;
+        }
         self.activate_query(index, cx);
         self.run_query(RunScope::StatementAt(offset), cx);
     }

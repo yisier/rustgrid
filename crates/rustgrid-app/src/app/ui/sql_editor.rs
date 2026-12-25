@@ -127,6 +127,9 @@ pub(crate) struct SqlEditor {
     dialect: DriverDialect,
     /// Show a run button in the gutter at the start of every statement (SQL query editors).
     run_buttons: bool,
+    /// Whether the gutter run buttons are currently active. Kept in step with the tab's
+    /// connection so an unconnected query does not offer a run action.
+    run_enabled: bool,
     /// Buffer row -> statement start offset for the gutter run buttons.
     run_rows: RunRows,
     /// Gutter run-button offset currently under the pointer, for cursor repaint tracking.
@@ -170,6 +173,7 @@ impl SqlEditor {
             on_zoom: None,
             dialect: DriverDialect::default(),
             run_buttons: false,
+            run_enabled: false,
             run_rows: Rc::new(RefCell::new(BTreeMap::new())),
             run_hover: Rc::new(Cell::new(None)),
             run_marks: None,
@@ -212,8 +216,19 @@ impl SqlEditor {
         on_run: impl Fn(usize, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.run_buttons = true;
+        self.run_enabled = true;
         self.on_run_statement = Some(Rc::new(on_run));
         self
+    }
+
+    /// Show or hide the gutter run buttons without rebuilding the inner editor. Used when the
+    /// query's connection goes away or comes back while the tab stays open.
+    pub(crate) fn set_run_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if !self.run_buttons || self.run_enabled == enabled {
+            return;
+        }
+        self.run_enabled = enabled;
+        self.refresh_run_rows(cx);
     }
 
     /// Change the font without touching the inner state: the render applies the wrapped options
@@ -481,6 +496,22 @@ impl SqlEditor {
     /// Recompute the gutter run-button rows from the current text and dialect.
     fn refresh_run_rows(&mut self, cx: &mut Context<Self>) {
         if !self.run_buttons {
+            return;
+        }
+        if !self.run_enabled {
+            let had_rows = {
+                let mut rows = self.run_rows.borrow_mut();
+                let had_rows = !rows.is_empty();
+                rows.clear();
+                had_rows
+            };
+            self.run_hover.set(None);
+            if had_rows {
+                if let Some(state) = &self.state {
+                    state.update(cx, |_, cx| cx.notify());
+                }
+                cx.notify();
+            }
             return;
         }
         let ranges = crate::sql::run_statement_ranges(&self.text, self.mysql, self.dialect);
@@ -1814,10 +1845,42 @@ mod tests {
         cx.simulate_mouse_down(first, MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_down(blank, MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_down(third, MouseButton::Left, Modifiers::default());
+        let ran = [0, sql.find("SELECT\n  2").unwrap()];
         assert_eq!(
             clicked.borrow().as_slice(),
-            [0, sql.find("SELECT\n  2").unwrap()],
+            ran,
             "row buttons run their own statement; a blank row does nothing"
+        );
+        // An unconnected tab hides the run buttons and ignores clicks on their old spot.
+        cx.update(|_window, cx| {
+            let editor = harness.read(cx).editor.clone();
+            editor.update(cx, |editor, cx| editor.set_run_enabled(false, cx));
+        });
+        assert!(
+            cx.update(|_window, cx| {
+                let editor = harness.read(cx).editor.clone();
+                editor.read(cx).run_rows.borrow().is_empty()
+            }),
+            "disabling run buttons removes the gutter icons"
+        );
+        cx.simulate_mouse_down(first, MouseButton::Left, Modifiers::default());
+        assert_eq!(
+            clicked.borrow().as_slice(),
+            ran,
+            "a disabled gutter run button does nothing"
+        );
+        // Once the tab can run again the buttons come back.
+        cx.update(|window, cx| {
+            let editor = harness.read(cx).editor.clone();
+            editor.update(cx, |editor, cx| editor.set_run_enabled(true, cx));
+            let _ = window.draw(cx);
+            let _ = window.draw(cx);
+        });
+        cx.simulate_mouse_down(third, MouseButton::Left, Modifiers::default());
+        assert_eq!(
+            clicked.borrow().as_slice(),
+            [ran[0], ran[1], ran[1]],
+            "re-enabling restores the gutter run buttons"
         );
     }
 
