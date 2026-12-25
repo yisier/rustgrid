@@ -12,19 +12,19 @@ const downloadItems = (source: ReleaseSource, chinese: boolean) =>
   }))
 
 export default defineUserConfig({
-  base: '/rustgrid/',
+  base: '/',
   lang: 'en-US',
   title: 'RustGrid',
   description: 'A lightweight, native, Navicat-style database GUI written in Rust.',
   head: [
-    ['link', { rel: 'icon', href: '/rustgrid/images/logo.png' }],
+    ['link', { rel: 'icon', href: '/images/logo.png' }],
     ['meta', { name: 'theme-color', content: '#3b82f6' }],
     [
       'script',
       {},
       `(function () {
   try {
-    var base = '/rustgrid/';
+    var base = '/';
     var pages = [
       '',
       'index.html',

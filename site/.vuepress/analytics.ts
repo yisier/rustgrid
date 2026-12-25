@@ -1,4 +1,4 @@
-// 51.LA traffic statistics for the docs site (https://yisier.github.io/rustgrid/).
+// 51.LA traffic statistics for the docs site (https://rustgrid.dev/).
 //
 // Nothing is loaded off the production host, and the SDK is injected only after the page has
 // loaded: local `npm run dev` / preview visits never reach 51.LA, an unreachable or blocked SDK
@@ -15,7 +15,7 @@ import { releaseSource } from './data/downloads'
 const LA_ID = '3SBXkRjX0rFDCQVr'
 const LA_CK = '3SBXkRjX0rFDCQVr'
 const LA_SDK_URL = 'https://sdk.51.la/js-sdk-pro.min.js'
-const LA_HOST = 'yisier.github.io'
+const LA_HOST = 'rustgrid.dev'
 
 const REPO_URL = 'https://github.com/yisier/rustgrid'
 

@@ -9,7 +9,7 @@ MongoDB, built with **Rust + GPUI**. Its layout and interactions follow Navicat,
 nothing: the connection tree, object lists, toolbars and dialogs all behave the way you already
 expect.
 
-Documentation, screenshots and the benchmark report: **<https://yisier.github.io/rustgrid/>**
+Documentation, screenshots and the benchmark report: **<https://rustgrid.dev/>**
 
 ## Screenshots
 

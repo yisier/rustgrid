@@ -1,7 +1,7 @@
 # rgbench
 
 The benchmark harness behind the performance report on the documentation site
-(<https://yisier.github.io/rustgrid/#benchmark>).
+(<https://rustgrid.dev/#benchmark>).
 
 It runs the operations a RustGrid grid performs, through RustGrid's own driver crates:
 first page (`fetch_page`, 1,000 rows + `COUNT(*)`), deep pages, a filtered + sorted page,
