@@ -92,6 +92,8 @@ impl GridView {
         // A key's detail grid is a content editor (hash fields, list items, ...), not a table:
         // WHERE/sort/field layout do not apply.
         let key_value = self.state.key_status.is_some();
+        // The whole-page JSON view has no cells to search/edit or fields to hide.
+        let document_view = self.document_view_active();
         div()
             .flex()
             .flex_row()
@@ -130,7 +132,7 @@ impl GridView {
                 "icons/search.svg",
                 t!("grid.find").to_string(),
                 theme.text,
-                !key_value,
+                !key_value && !document_view,
                 self.find.open,
                 false,
                 Some(&GridFind),
@@ -141,7 +143,10 @@ impl GridView {
                 "icons/text.svg",
                 t!("grid.cell_editor").to_string(),
                 theme.text,
-                !key_value && self.state.selection.is_some() && self.state.visible_columns > 0,
+                !key_value
+                    && !document_view
+                    && self.state.selection.is_some()
+                    && self.state.visible_columns > 0,
                 self.value_editor.is_some(),
                 false,
                 Some(&GridEditValue),
@@ -170,6 +175,7 @@ impl GridView {
                         t!("grid.fields").to_string(),
                         self.field_filter_color(),
                         !key_value
+                            && !document_view
                             && self.state.sql.is_none()
                             && !self.state.all_columns.is_empty(),
                         configured && self.field_filter_open,
@@ -200,6 +206,10 @@ impl GridView {
                 None,
                 cx.listener(|this, _event, _window, cx| this.open_grid_export(cx)),
             ))
+            .when(self.document_view_available(), |bar| {
+                bar.child(div().flex_1().min_w(px(0.0)))
+                    .child(self.render_document_view_switch(cx))
+            })
             .into_any_element()
     }
 
@@ -1635,10 +1645,16 @@ impl GridView {
         };
         let active = theme.text;
         let muted = theme.text_muted;
+        // The whole-page JSON view hides the table cells, so the table's selection, row actions
+        // and form toggle do not apply; the refresh button and pager stay live.
+        let document_view = self.document_view_active();
         // The selection summary sits at the left end of this record toolbar, right after the
         // actions, clear of the pager on the right. The Excel-style numeric sum follows it.
-        let selection_info = self.selection_info_text();
-        let sum = self.selection_sum();
+        let (selection_info, sum) = if document_view {
+            (None, None)
+        } else {
+            (self.selection_info_text(), self.selection_sum())
+        };
 
         // A read-only grid (a query result with no single table, a ClickHouse table, a permissive
         // key page) has no row actions at all: showing them disabled made them look like broken
@@ -1652,6 +1668,7 @@ impl GridView {
                     "icons/plus.svg",
                     theme.icon_connection,
                     !scalar_key
+                        && !document_view
                         && !self.state.loading
                         && !self.saving
                         && !busy
@@ -1665,6 +1682,7 @@ impl GridView {
                     "icons/copy.svg",
                     theme.icon_connection,
                     !scalar_key
+                        && !document_view
                         && !self.state.loading
                         && !self.saving
                         && !busy
@@ -1680,6 +1698,7 @@ impl GridView {
                     "icons/minus.svg",
                     theme.danger,
                     !scalar_key
+                        && !document_view
                         && !self.saving
                         && !busy
                         && self.state.selection.is_some()
@@ -1710,6 +1729,7 @@ impl GridView {
                         theme.icon_connection,
                         !self.saving
                             && !busy
+                            && !document_view
                             && (self
                                 .cell_editor
                                 .as_ref()
@@ -1728,6 +1748,7 @@ impl GridView {
                         theme.danger,
                         !self.saving
                             && !busy
+                            && !document_view
                             && (self
                                 .cell_editor
                                 .as_ref()
@@ -1886,12 +1907,13 @@ impl GridView {
     /// clickable) while a data row is selected, and opens the right-hand pane's row form.
     fn render_form_toggle(&self, cx: &mut Context<'_, Self>) -> Button {
         let theme = self.theme;
-        let has_row = self.state.selection.as_ref().is_some_and(|selection| {
-            selection
-                .row_indices()
-                .into_iter()
-                .any(|row| matches!(self.row_at(row), Some(GridRow::Data(_))))
-        });
+        let has_row = !self.document_view_active()
+            && self.state.selection.as_ref().is_some_and(|selection| {
+                selection
+                    .row_indices()
+                    .into_iter()
+                    .any(|row| matches!(self.row_at(row), Some(GridRow::Data(_))))
+            });
         let open = self.app.upgrade().is_some_and(|app| app.read(cx).form_open);
         let button = self.grid_icon_button(
             "grid-form",

@@ -154,6 +154,15 @@ impl GridView {
             key_string_saving: false,
             key_string_error: None,
             document_request: None,
+            document_view: false,
+            document_view_editor: None,
+            document_view_docs: Vec::new(),
+            document_view_page: None,
+            document_view_requested: None,
+            document_view_error: None,
+            document_view_formatted: true,
+            document_view_text: String::new(),
+            document_view_text_dirty: false,
             inserts: Vec::new(),
             column_resize: None,
             sort_hover: None,
@@ -312,7 +321,7 @@ impl GridView {
     }
 
     /// Whether a fetch or a write is running, so the body shows the loading card.
-    fn is_busy(&self) -> bool {
+    pub(super) fn is_busy(&self) -> bool {
         self.state.loading || self.busy.is_some()
     }
 
@@ -335,6 +344,9 @@ impl GridView {
 impl Render for GridView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.prepare_frame(window, cx);
+        if self.document_view_active() {
+            return self.render_document_view(window, cx);
+        }
         let theme = self.theme;
         let key_page = self.is_key_page();
         if key_page && self.is_string_key_page() {

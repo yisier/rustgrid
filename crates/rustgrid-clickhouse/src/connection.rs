@@ -174,6 +174,11 @@ impl ClickHouseConnection {
         let mut statuses = Vec::with_capacity(decoded.rows.len());
         for row in &decoded.rows {
             let name = text_at(&decoded.columns, row, "name").unwrap_or_default();
+            let engine = text_at(&decoded.columns, row, "engine");
+            let view_engine = matches!(
+                engine.as_deref(),
+                Some("View" | "MaterializedView" | "LiveView" | "WindowView")
+            );
             let mut create_options = Vec::new();
             if let Some(partition) = text_at(&decoded.columns, row, "partition_key")
                 && !partition.is_empty()
@@ -185,11 +190,31 @@ impl ClickHouseConnection {
             {
                 create_options.push(format!("ORDER BY {sorting}"));
             }
+            // Some table engines (e.g. Memory/Log) do not record `total_rows` in system.tables;
+            // count those directly so the object list still has a row count.
+            let rows = match u64_at(&decoded.columns, row, "total_rows") {
+                Some(rows) => Some(rows),
+                None if !view_engine => {
+                    let count_sql = format!(
+                        "SELECT count() AS total FROM {}.{}",
+                        helpers::quote_identifier(database),
+                        helpers::quote_identifier(&name)
+                    );
+                    match self.fetch_rows(&count_sql).await {
+                        Ok(count) => count
+                            .rows
+                            .first()
+                            .and_then(|row| u64_at(&count.columns, row, "total")),
+                        Err(_) => None,
+                    }
+                }
+                None => None,
+            };
             statuses.push((
                 name,
                 TableStatus {
-                    engine: text_at(&decoded.columns, row, "engine"),
-                    rows: u64_at(&decoded.columns, row, "total_rows"),
+                    engine,
+                    rows,
                     data_length: u64_at(&decoded.columns, row, "total_bytes"),
                     updated: text_at(&decoded.columns, row, "metadata_modification_time"),
                     comment: text_at(&decoded.columns, row, "comment"),

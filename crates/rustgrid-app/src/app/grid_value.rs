@@ -608,6 +608,22 @@ impl GridView {
         }
     }
 
+    /// Whether the open cell editor panel holds unsaved text. Switching to the whole-page JSON
+    /// view drops the panel, so it blocks the switch like a staged cell edit.
+    pub(super) fn value_editor_dirty(&self, cx: &App) -> bool {
+        let Some(panel) = self.value_editor.as_ref() else {
+            return false;
+        };
+        panel.text_dirty
+            || panel.json_dirty
+            || panel.editor.read(cx).live_text(cx) != panel.original.as_str()
+            || (panel.active_tab == EditorTab::Json
+                && panel.json_error.is_none()
+                && panel.json_editor.as_ref().is_some_and(|editor| {
+                    editor.read(cx).live_text(cx) != panel.json_baseline.as_str()
+                }))
+    }
+
     /// Close the cell editor without saving.
     fn close_value_editor(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let sql_grid = self.state.sql.is_some();

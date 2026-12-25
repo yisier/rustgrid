@@ -1015,19 +1015,7 @@ impl Connection for SqlServerConnection {
         Ok(result
             .rows
             .iter()
-            .map(|row| {
-                (
-                    format!("{}.{}", text_cell(row, 0), text_cell(row, 1)),
-                    TableStatus {
-                        engine: Some("SQL Server".to_string()),
-                        rows: u64_cell(row, 1),
-                        data_length: u64_cell(row, 2),
-                        created: Some(text_cell(row, 3)).filter(|value| !value.is_empty()),
-                        updated: Some(text_cell(row, 4)).filter(|value| !value.is_empty()),
-                        ..Default::default()
-                    },
-                )
-            })
+            .map(|row| table_status_from_overview_row(row))
             .collect())
     }
 
@@ -2855,6 +2843,22 @@ fn normalize_action(action: &str) -> String {
     }
 }
 
+/// Map one row of the bulk overview query:
+/// `(schema, name, SUM(row_count), SUM(used_page_count) * 8192, create_date, modify_date)`.
+fn table_status_from_overview_row(row: &[CellValue]) -> (String, TableStatus) {
+    (
+        format!("{}.{}", text_cell(row, 0), text_cell(row, 1)),
+        TableStatus {
+            engine: Some("SQL Server".to_string()),
+            rows: u64_cell(row, 2),
+            data_length: u64_cell(row, 3),
+            created: Some(text_cell(row, 4)).filter(|value| !value.is_empty()),
+            updated: Some(text_cell(row, 5)).filter(|value| !value.is_empty()),
+            ..Default::default()
+        },
+    )
+}
+
 fn text_cell(row: &[CellValue], index: usize) -> String {
     match row.get(index) {
         None | Some(CellValue::Null) => String::new(),
@@ -3925,6 +3929,24 @@ pub(crate) fn privilege_set(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overview_rows_map_row_count_and_data_length_to_their_own_columns() {
+        let row = vec![
+            CellValue::Text("dbo".to_string()),
+            CellValue::Text("gen_table".to_string()),
+            CellValue::Uint(3),
+            CellValue::Uint(16_384),
+            CellValue::Text("2026-01-02 03:04:05".to_string()),
+            CellValue::Text("2026-01-06 07:08:09".to_string()),
+        ];
+        let (name, status) = table_status_from_overview_row(&row);
+        assert_eq!(name, "dbo.gen_table");
+        assert_eq!(status.rows, Some(3));
+        assert_eq!(status.data_length, Some(16_384));
+        assert_eq!(status.created.as_deref(), Some("2026-01-02 03:04:05"));
+        assert_eq!(status.updated.as_deref(), Some("2026-01-06 07:08:09"));
+    }
 
     #[test]
     fn creates_a_table_mapped_from_mysql() {

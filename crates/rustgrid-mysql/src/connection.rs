@@ -2987,11 +2987,11 @@ const MYSQL_STORAGE_ENGINES: [&str; 9] = [
 /// Read a nullable numeric `information_schema` column, tolerating both its signed and unsigned
 /// `BIGINT` representations.
 fn optional_u64(row: &MySqlRow, index: usize) -> Option<u64> {
-    if let Ok(value) = row.try_get::<Option<u64>, _>(index) {
-        return value;
+    if let Ok(Some(value)) = row.try_get::<Option<u64>, _>(index) {
+        return Some(value);
     }
-    if let Ok(value) = row.try_get::<Option<i64>, _>(index) {
-        return value.filter(|value| *value >= 0).map(|value| value as u64);
+    if let Ok(Some(value)) = row.try_get::<Option<i64>, _>(index) {
+        return u64::try_from(value).ok();
     }
     None
 }

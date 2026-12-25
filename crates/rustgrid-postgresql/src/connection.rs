@@ -931,7 +931,8 @@ impl Connection for PostgresConnection {
         let (schema, bare) = self.resolve_object(database, table).await?;
         let pool = self.pool(Some(database)).await?;
         let row = sqlx::query(
-            "SELECT GREATEST(c.reltuples, 0)::bigint, \
+            "SELECT CASE WHEN c.reltuples < 0 THEN pg_stat_get_live_tuples(c.oid) \
+                         ELSE GREATEST(c.reltuples, 0)::bigint END, \
                     pg_total_relation_size(c.oid), \
                     pg_relation_size(c.oid), \
                     pg_indexes_size(c.oid), \
@@ -970,7 +971,9 @@ impl Connection for PostgresConnection {
     async fn table_statuses(&self, database: &str) -> Result<Vec<(String, TableStatus)>> {
         let pool = self.pool(Some(database)).await?;
         let rows = sqlx::query(
-            "SELECT n.nspname, c.relname, GREATEST(c.reltuples, 0)::bigint, \
+            "SELECT n.nspname, c.relname, \
+                    CASE WHEN c.reltuples < 0 THEN pg_stat_get_live_tuples(c.oid) \
+                         ELSE GREATEST(c.reltuples, 0)::bigint END, \
                     pg_total_relation_size(c.oid), pg_relation_size(c.oid), \
                     pg_indexes_size(c.oid), obj_description(c.oid, 'pg_class') \
              FROM pg_class c \

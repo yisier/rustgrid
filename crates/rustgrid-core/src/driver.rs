@@ -469,6 +469,22 @@ pub trait Connection: Send + Sync {
         ))
     }
 
+    /// The full documents behind one table page, as pretty JSON text, for a **document-store**
+    /// engine (MongoDB).
+    ///
+    /// The grid's columns are only a projection of the fields a sample found; this returns one
+    /// complete document per row of [`Connection::fetch_page`] for the same request (same
+    /// filter, sort and slice), in the same order. The whole-page JSON view loads these on
+    /// demand. Engines whose rows are not documents keep the default `Ok(None)`.
+    async fn page_documents(
+        &self,
+        _database: &str,
+        _table: &str,
+        _page: PageRequest,
+    ) -> Result<Option<Vec<String>>> {
+        Ok(None)
+    }
+
     /// Run an arbitrary SQL statement (or script) in the context of `database`, if given.
     ///
     /// Implementations must use the text protocol so that DDL and other statements that

@@ -276,6 +276,30 @@ impl MongoConnection {
         Ok(columns)
     }
 
+    /// The filter, sort, slice offset and clamped page size shared by `fetch_page` and
+    /// `page_documents`: both read the same page of a collection in the same order.
+    fn page_query(columns: &[ColumnInfo], page: &PageRequest) -> (Document, Document, u64, u64) {
+        let query = filter::build(&page.filter, columns);
+        let page_size = page.page_size.clamp(1, MAX_PAGE_SIZE);
+
+        let mut sort = Document::new();
+        for column in &page.order_by {
+            sort.insert(
+                column.column.clone(),
+                if column.descending {
+                    Bson::Int32(-1)
+                } else {
+                    Bson::Int32(1)
+                },
+            );
+        }
+        // A stable tie-breaker keeps pagination coherent when the sort column repeats.
+        if !sort.contains_key("_id") {
+            sort.insert("_id", Bson::Int32(1));
+        }
+        (query, sort, page.page.saturating_mul(page_size), page_size)
+    }
+
     /// The BSON value for one edited cell, using the column's inferred type.
     fn parse_for(columns: &[ColumnInfo], field: &str, text: &str) -> Bson {
         let column_type = columns
@@ -574,28 +598,57 @@ impl MongoConnection {
         }
     }
 
+    async fn count_for(&self, database: &str, collection: &str) -> Option<u64> {
+        self.database(database)
+            .run_command(doc! { "count": collection })
+            .await
+            .ok()
+            .and_then(|reply| command_i64(&reply, "n"))
+            .filter(|value| *value >= 0)
+            .map(|value| value as u64)
+    }
+
     async fn status_for(&self, database: &str, collection: &str, view: bool) -> TableStatus {
+        let engine = Some(if view { "view" } else { "collection" }.to_string());
         let stats = self
             .database(database)
             .run_command(doc! { "collStats": collection, "scale": 1 })
             .await;
         match stats {
-            Ok(stats) => TableStatus {
-                engine: Some(if view { "view" } else { "collection" }.to_string()),
-                rows: command_i64(&stats, "count").map(|value| value as u64),
-                data_length: command_i64(&stats, "storageSize")
+            Ok(stats) => {
+                let rows = command_i64(&stats, "count")
+                    .filter(|value| *value >= 0)
+                    .map(|value| value as u64);
+                let data_length = command_i64(&stats, "storageSize")
                     .or_else(|| command_i64(&stats, "size"))
-                    .map(|value| value as u64),
-                index_length: command_i64(&stats, "totalIndexSize").map(|value| value as u64),
-                row_format: stats
+                    .map(|value| value as u64);
+                let index_length = command_i64(&stats, "totalIndexSize").map(|value| value as u64);
+                let row_format = stats
                     .get_bool("capped")
                     .ok()
                     .filter(|capped| *capped)
-                    .map(|_| "capped".to_string()),
-                ..TableStatus::default()
-            },
+                    .map(|_| "capped".to_string());
+                let rows = match rows {
+                    Some(rows) => Some(rows),
+                    None if !view => self.count_for(database, collection).await,
+                    None => None,
+                };
+                TableStatus {
+                    engine,
+                    rows,
+                    data_length,
+                    index_length,
+                    row_format,
+                    ..TableStatus::default()
+                }
+            }
             Err(_) => TableStatus {
-                engine: Some(if view { "view" } else { "collection" }.to_string()),
+                rows: if view {
+                    None
+                } else {
+                    self.count_for(database, collection).await
+                },
+                engine,
                 ..TableStatus::default()
             },
         }
@@ -659,31 +712,13 @@ impl Connection for MongoConnection {
         page: PageRequest,
     ) -> Result<TablePage> {
         let columns = self.schema(database, table).await?;
-        let query = filter::build(&page.filter, &columns);
-        let page_index = page.page;
-        let page_size = page.page_size.clamp(1, MAX_PAGE_SIZE);
-
-        let mut sort = Document::new();
-        for column in &page.order_by {
-            sort.insert(
-                column.column.clone(),
-                if column.descending {
-                    Bson::Int32(-1)
-                } else {
-                    Bson::Int32(1)
-                },
-            );
-        }
-        // A stable tie-breaker keeps pagination coherent when the sort column repeats.
-        if !sort.contains_key("_id") {
-            sort.insert("_id", Bson::Int32(1));
-        }
+        let (query, sort, offset, page_size) = Self::page_query(&columns, &page);
 
         let collection = self.collection(database, table);
         let find = collection
             .find(query.clone())
             .sort(sort)
-            .skip(page_index.saturating_mul(page_size))
+            .skip(offset)
             .limit(page_size as i64);
         let cursor = find.await.map_err(query_error)?;
         let documents = collect(cursor, page_size as usize).await?;
@@ -714,7 +749,7 @@ impl Connection for MongoConnection {
         Ok(TablePage {
             columns: columns.as_ref().clone(),
             rows,
-            page: page_index,
+            page: page.page,
             page_size,
             total_rows,
         })
@@ -929,6 +964,30 @@ impl Connection for MongoConnection {
         // A replaced document may add or remove fields; rebuild the sampled column set.
         self.forget(database, table);
         Ok(())
+    }
+
+    async fn page_documents(
+        &self,
+        database: &str,
+        table: &str,
+        page: PageRequest,
+    ) -> Result<Option<Vec<String>>> {
+        let columns = self.schema(database, table).await?;
+        let (query, sort, offset, page_size) = Self::page_query(&columns, &page);
+        let collection = self.collection(database, table);
+        let find = collection
+            .find(query)
+            .sort(sort)
+            .skip(offset)
+            .limit(page_size as i64);
+        let cursor = find.await.map_err(query_error)?;
+        let documents = collect(cursor, page_size as usize).await?;
+        Ok(Some(
+            documents
+                .into_iter()
+                .map(|document| value::pretty_json(&Bson::Document(document)))
+                .collect(),
+        ))
     }
 
     async fn execute_query(&self, database: Option<&str>, sql: &str) -> Result<QueryResult> {
@@ -1647,5 +1706,20 @@ mod tests {
         assert_eq!(columns[0].name, "_id");
         assert_eq!(columns[0].data_type, "int");
         assert!(columns.iter().any(|column| column.name == "active"));
+    }
+
+    #[test]
+    fn page_query_keeps_sort_and_id_tiebreaker() {
+        let columns = columns_for_documents(&[doc! { "_id": 1i32, "name": "a" }]);
+        let request = PageRequest::new(2, 10).with_order_by(vec![SortColumn {
+            column: "name".to_string(),
+            descending: true,
+        }]);
+        let (filter, sort, offset, page_size) = MongoConnection::page_query(&columns, &request);
+        assert!(filter.is_empty());
+        assert_eq!(offset, 20);
+        assert_eq!(page_size, 10);
+        assert_eq!(sort.get("name"), Some(&Bson::Int32(-1)));
+        assert_eq!(sort.get("_id"), Some(&Bson::Int32(1)));
     }
 }

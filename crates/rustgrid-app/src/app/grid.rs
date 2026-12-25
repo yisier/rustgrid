@@ -601,6 +601,9 @@ impl GridView {
 
         self.load_epoch = self.load_epoch.wrapping_add(1);
         let load_epoch = self.load_epoch;
+        // The whole-page JSON view (document stores) reads the same page request, so it reloads
+        // its documents alongside the rows while it is showing.
+        self.ensure_document_view_documents(cx);
         self.selecting_cells = false;
         self.cell_editor = None;
         self.cell_editor_blur_subscription = None;

@@ -1499,6 +1499,24 @@ impl Connection for OdbcConnection {
     }
 
     async fn table_status(&self, database: &str, table: &str) -> Result<TableStatus> {
+        if !matches!(
+            self.engine.to_ascii_lowercase().as_str(),
+            "mysql" | "mariadb"
+        ) {
+            let qualified = self.qualify(database, table);
+            let rows = self
+                .run_prepared(&format!("SELECT COUNT(*) FROM {qualified}"), &[])
+                .ok()
+                .and_then(|(_columns, rows, _affected)| {
+                    rows.first()
+                        .and_then(|row| row.first())
+                        .and_then(|value| value.as_display().trim().parse::<u64>().ok())
+                });
+            return Ok(TableStatus {
+                rows,
+                ..TableStatus::default()
+            });
+        }
         Ok(self
             .table_statuses(database)
             .await?
@@ -1513,7 +1531,31 @@ impl Connection for OdbcConnection {
             self.engine.to_ascii_lowercase().as_str(),
             "mysql" | "mariadb"
         ) {
-            return Ok(Vec::new());
+            // Generic ODBC engines (Dameng, DB2, ...) have no portable catalog overview, so count
+            // each base table directly; that keeps the object list's 行 column populated.
+            let mut statuses = Vec::new();
+            for table in self.list_tables(database).await? {
+                if table.kind != ObjectKind::Table {
+                    continue;
+                }
+                let qualified = self.qualify(database, &table.name);
+                let rows = self
+                    .run_prepared(&format!("SELECT COUNT(*) FROM {qualified}"), &[])
+                    .ok()
+                    .and_then(|(_columns, rows, _affected)| {
+                        rows.first()
+                            .and_then(|row| row.first())
+                            .and_then(|value| value.as_display().trim().parse::<u64>().ok())
+                    });
+                statuses.push((
+                    table.name,
+                    TableStatus {
+                        rows,
+                        ..TableStatus::default()
+                    },
+                ));
+            }
+            return Ok(statuses);
         }
         let sql = if database.is_empty() {
             "SHOW TABLE STATUS".to_string()

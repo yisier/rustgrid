@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -839,41 +840,101 @@ impl Connection for OracleConnection {
 
     async fn table_statuses(&self, _database: &str) -> Result<Vec<(String, TableStatus)>> {
         self.with_conn(|connection| {
-            let cursor = connection
-                .query(
-                    "SELECT t.owner, t.table_name, t.num_rows, c.comments \
-                     FROM all_tables t \
-                     LEFT JOIN all_tab_comments c \
-                       ON c.owner = t.owner AND c.table_name = t.table_name \
-                     ORDER BY t.owner, t.table_name",
-                    &[],
-                )
-                .map_err(map_query_error)?;
-            let mut statuses = Vec::new();
-            for row in cursor {
-                let row = row.map_err(map_query_error)?;
-                let owner = row
-                    .get::<Option<String>>(0)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default();
-                let name = row
-                    .get::<Option<String>>(1)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default();
-                if owner.is_empty() || name.is_empty() {
-                    continue;
+            let raw = {
+                let cursor = connection
+                    .query(
+                        "SELECT t.owner, t.table_name, t.num_rows, c.comments, t.blocks \
+                         FROM all_tables t \
+                         LEFT JOIN all_tab_comments c \
+                           ON c.owner = t.owner AND c.table_name = t.table_name \
+                         ORDER BY t.owner, t.table_name",
+                        &[],
+                    )
+                    .map_err(map_query_error)?;
+                let mut raw = Vec::new();
+                for row in cursor {
+                    let row = row.map_err(map_query_error)?;
+                    let owner = row
+                        .get::<Option<String>>(0)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default();
+                    let name = row
+                        .get::<Option<String>>(1)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default();
+                    if owner.is_empty() || name.is_empty() {
+                        continue;
+                    }
+                    raw.push((
+                        owner,
+                        name,
+                        number_from_row(&row, 2),
+                        row.get::<Option<String>>(3).ok().flatten(),
+                        number_from_row(&row, 4),
+                    ));
                 }
-                statuses.push((
-                    format!("{owner}.{name}"),
-                    TableStatus {
-                        rows: number_from_row(&row, 2),
-                        comment: row.get::<Option<String>>(3).ok().flatten(),
-                        ..Default::default()
-                    },
-                ));
+                raw
+            };
+            // Segment sizes are read in one grouped pass, and best-effort: an account without
+            // access to `ALL_SEGMENTS` still gets the row estimates, comments and the
+            // `ALL_TABLES.BLOCKS`-based estimate. Running a per-table count here would stall on
+            // large schemas (and on 10M-row benchmark tables), so the bulk overview relies on
+            // `ALL_TABLES.NUM_ROWS`; the info pane counts a table directly when its statistics are
+            // missing.
+            let block_size = oracle_block_size(connection);
+            let mut segment_sizes: HashMap<(String, String), u64> = HashMap::new();
+            if let Ok(cursor) = connection.query(
+                "SELECT owner, segment_name, SUM(bytes) FROM all_segments \
+                 WHERE segment_type IN ('TABLE', 'TABLE PARTITION', 'TABLE SUBPARTITION') \
+                 GROUP BY owner, segment_name",
+                &[],
+            ) {
+                for row in cursor {
+                    let Ok(row) = row else {
+                        continue;
+                    };
+                    let owner = row
+                        .get::<Option<String>>(0)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default();
+                    let name = row
+                        .get::<Option<String>>(1)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default();
+                    if owner.is_empty() || name.is_empty() {
+                        continue;
+                    }
+                    if let Some(bytes) = number_from_row(&row, 2) {
+                        segment_sizes.insert((owner, name), bytes);
+                    }
+                }
             }
+            let statuses = raw
+                .into_iter()
+                .map(|(owner, name, rows, comment, blocks)| {
+                    let data_length = segment_sizes
+                        .get(&(owner.clone(), name.clone()))
+                        .copied()
+                        .or_else(|| {
+                            blocks
+                                .filter(|blocks| *blocks > 0)
+                                .map(|blocks| blocks.saturating_mul(block_size))
+                        });
+                    (
+                        format!("{owner}.{name}"),
+                        TableStatus {
+                            rows,
+                            data_length,
+                            comment,
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect();
             Ok(statuses)
         })
         .await
@@ -1248,30 +1309,80 @@ fn table_status_for(
     schema: &str,
     table: &str,
 ) -> Result<TableStatus> {
+    let (rows, comment, blocks) = {
+        let binds: Vec<String> = vec![schema.to_string(), table.to_string()];
+        let refs = bind_refs(&binds);
+        let mut cursor = connection
+            .query(
+                "SELECT t.num_rows, c.comments, t.blocks \
+                 FROM all_tables t \
+                 LEFT JOIN all_tab_comments c \
+                   ON c.owner = t.owner AND c.table_name = t.table_name \
+                 WHERE t.owner = :1 AND t.table_name = :2",
+                &refs,
+            )
+            .map_err(map_query_error)?;
+        match cursor.next() {
+            Some(row) => {
+                let row = row.map_err(map_query_error)?;
+                (
+                    number_from_row(&row, 0),
+                    row.get::<Option<String>>(1).ok().flatten(),
+                    number_from_row(&row, 2),
+                )
+            }
+            None => return Ok(TableStatus::default()),
+        }
+    };
+    let mut status = TableStatus {
+        rows,
+        comment,
+        ..Default::default()
+    };
     let binds: Vec<String> = vec![schema.to_string(), table.to_string()];
     let refs = bind_refs(&binds);
-    let mut cursor = connection
-        .query(
-            "SELECT t.num_rows, c.comments, s.bytes \
-             FROM all_tables t \
-             LEFT JOIN all_tab_comments c \
-               ON c.owner = t.owner AND c.table_name = t.table_name \
-             LEFT JOIN all_segments s \
-               ON s.owner = t.owner AND s.segment_name = t.table_name \
-             WHERE t.owner = :1 AND t.table_name = :2",
-            &refs,
-        )
-        .map_err(map_query_error)?;
-    if let Some(row) = cursor.next() {
-        let row = row.map_err(map_query_error)?;
-        return Ok(TableStatus {
-            rows: number_from_row(&row, 0),
-            comment: row.get::<Option<String>>(1).ok().flatten(),
-            data_length: number_from_row(&row, 2),
-            ..Default::default()
-        });
+    if let Ok(mut cursor) = connection.query(
+        "SELECT SUM(bytes) FROM all_segments \
+         WHERE owner = :1 AND segment_name = :2 \
+           AND segment_type IN ('TABLE', 'TABLE PARTITION', 'TABLE SUBPARTITION')",
+        &refs,
+    ) {
+        if let Some(Ok(row)) = cursor.next() {
+            status.data_length = number_from_row(&row, 0);
+        }
     }
-    Ok(TableStatus::default())
+    if status.data_length.is_none()
+        && let Some(blocks) = blocks.filter(|blocks| *blocks > 0)
+    {
+        status.data_length = Some(blocks.saturating_mul(oracle_block_size(connection)));
+    }
+    if status.rows.is_none() {
+        status.rows = count_rows_for(connection, schema, table);
+    }
+    Ok(status)
+}
+
+/// Oracle's database block size, falling back to the 8 KB default when the account cannot read
+/// `v$parameter`.
+fn oracle_block_size(connection: &OracleRawConnection) -> u64 {
+    connection
+        .query_row(
+            "SELECT TO_NUMBER(value) FROM v$parameter WHERE name = 'db_block_size'",
+            &[],
+        )
+        .ok()
+        .and_then(|row| number_from_row(&row, 0))
+        .filter(|size| *size > 0)
+        .unwrap_or(8192)
+}
+
+/// The exact row count of one Oracle table, used only when `ALL_TABLES.NUM_ROWS` has never been
+/// gathered for it (which is the normal case until optimizer statistics are collected).
+fn count_rows_for(connection: &OracleRawConnection, schema: &str, table: &str) -> Option<u64> {
+    let sql = format!("SELECT COUNT(*) FROM {}", qualify(schema, table));
+    let mut cursor = connection.query(&sql, &[]).ok()?;
+    let row = cursor.next()?.ok()?;
+    number_from_row(&row, 0)
 }
 
 /// Read a NUMBER-ish column as a `u64` (Oracle reports counts/bytes as `NUMBER`).

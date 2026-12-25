@@ -2066,6 +2066,28 @@ struct GridView {
     /// start a second request for the same row and a late response can be dropped.
     document_request: Option<String>,
 
+    /// Whether this grid's body shows the document-store whole-page JSON view instead of the
+    /// table (MongoDB collection pages; see `grid_document_view.rs`).
+    document_view: bool,
+    /// The whole-page JSON view's read-only editor, created on first use.
+    document_view_editor: Option<Entity<ui::SqlEditor>>,
+    /// The full documents of the page the JSON view shows, in page order (pretty Extended JSON).
+    document_view_docs: Vec<String>,
+    /// The `load_epoch` the cached documents belong to; `None` until they are loaded.
+    document_view_page: Option<u64>,
+    /// The `load_epoch` whose document request was issued (in flight, loaded or failed), so a
+    /// render does not request the same page again.
+    document_view_requested: Option<u64>,
+    /// The last document fetch's error, shown in place of the JSON body.
+    document_view_error: Option<String>,
+    /// `true` = pretty-print each document (the 格式化 switch on); `false` = one line per document.
+    document_view_formatted: bool,
+    /// The text last pushed into `document_view_editor`, so renders do not reset the editor.
+    document_view_text: String,
+    /// Whether `document_view_docs`/`document_view_formatted` changed since `document_view_text`
+    /// was built, so large pages are not re-joined on every render.
+    document_view_text_dirty: bool,
+
     /// Pending rows that have not been written to the database yet. A row added with the "+"
     /// button appends after the page; 复制行 (duplicate) anchors its row under the record it was
     /// cloned from. They carry the gutter's `*` and are flushed by Save. Each row maps a column
@@ -3466,6 +3488,7 @@ mod grid;
 mod grid_cell;
 mod grid_commit;
 mod grid_document;
+mod grid_document_view;
 mod grid_fields;
 mod grid_fill;
 mod grid_find;
