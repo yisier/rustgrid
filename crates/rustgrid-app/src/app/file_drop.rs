@@ -1,12 +1,13 @@
 //! Opening files by dragging them onto the window (or launching RustGrid with one as its argument).
 //!
 //! The drop frame itself is deliberately generic: it says only that the file will be opened, so a
-//! future format plugs into [`classify_dropped_file`] instead of needing its own overlay. SQLite is
-//! the format implemented today: a dropped database file becomes an ordinary connection named after
-//! the file, added to the tree and opened. A file that already has a connection is not added twice:
-//! its connection is selected and opened again. While a file is dragged over the window, a scrim
-//! shows where it will land; the overlay is one element with a short opacity animation, so the
-//! indicator costs nothing per mouse move.
+//! format plugs into [`classify_dropped_file`] instead of needing its own overlay. Two formats are
+//! implemented today: a dropped SQLite database becomes an ordinary connection named after the
+//! file, added to the tree and opened (a file that already has a connection is not added twice: its
+//! connection is selected and opened again), and a dropped `.sql` file fills a new query tab (or
+//! activates the tab already bound to that file) without running it. While a file is dragged over
+//! the window, a scrim shows where it will land; the overlay is one element with a short opacity
+//! animation, so the indicator costs nothing per mouse move.
 
 use std::path::{Path, PathBuf};
 
@@ -27,6 +28,61 @@ const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 /// formats: add a variant, classify it below, and handle it in [`AppView::open_dropped_file`].
 enum DroppedFile {
     SqliteDatabase(PathBuf),
+    SqlFile(PathBuf),
+}
+
+/// The extension of a SQL script. Like SQLite's header check below, the extension is what says
+/// the user meant to open the file in the query editor.
+const SQL_EXTENSION: &str = "sql";
+
+fn has_sql_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case(SQL_EXTENSION))
+}
+
+/// Decode an external `.sql` file for the query editor. UTF-8 (with or without BOM) is preferred;
+/// scripts saved in the legacy Windows Chinese code page fall back to GB18030 (a GBK superset).
+fn read_sql_text(path: &Path) -> std::io::Result<String> {
+    let bytes = std::fs::read(path)?;
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return Ok(text.to_string());
+    }
+    let (text, _, _) = encoding_rs::GB18030.decode(bytes);
+    Ok(text.into_owned())
+}
+
+/// A query tab name for an external SQL file: its stem, else its full file name.
+fn sql_file_name(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.trim().is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| "SQL".to_string())
+}
+
+/// Whether two paths point at the same file, tolerating Windows' case-insensitive paths and
+/// relative-vs-canonical spellings.
+fn same_path(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    if cfg!(windows)
+        && left
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    {
+        return true;
+    }
+    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
 }
 
 /// Whether `path` carries one of SQLite's conventional extensions. The header is authoritative for
@@ -48,6 +104,9 @@ fn has_sqlite_extension(path: &Path) -> bool {
 fn classify_dropped_file(path: &Path) -> Option<DroppedFile> {
     if is_sqlite_file(path) || has_sqlite_extension(path) {
         return Some(DroppedFile::SqliteDatabase(path.to_path_buf()));
+    }
+    if has_sql_extension(path) {
+        return Some(DroppedFile::SqlFile(path.to_path_buf()));
     }
     None
 }
@@ -149,23 +208,79 @@ impl AppView {
     fn open_dropped_file(&mut self, file: DroppedFile, cx: &mut Context<'_, Self>) {
         match file {
             DroppedFile::SqliteDatabase(path) => self.open_sqlite_file(path, cx),
+            DroppedFile::SqlFile(path) => self.open_sql_file(path, cx),
         }
     }
 
-    /// Open a dropped (or command-line) SQLite file: reuse its connection when the file is already
-    /// configured, otherwise add and connect a new one named after the file. Command-line paths
-    /// have not been classified, so they are checked here; a dropped file already passed
-    /// [`classify_dropped_file`] and must not be rejected again by the header check.
-    pub(crate) fn open_sqlite_path(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
-        if !is_sqlite_file(&path) {
-            self.toast(
-                ToastKind::Error,
-                t!("file_drop.unsupported").to_string(),
-                cx,
-            );
+    /// A path handed to the app from outside (dropped onto the window, passed on the command line,
+    /// or forwarded by a second instance): classify it and open what this build recognises.
+    pub(crate) fn open_external_path(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
+        match classify_dropped_file(&path) {
+            Some(file) => self.open_dropped_file(file, cx),
+            None => {
+                self.toast(
+                    ToastKind::Error,
+                    t!("file_drop.unsupported").to_string(),
+                    cx,
+                );
+                cx.notify();
+            }
+        }
+    }
+
+    /// Open an external `.sql` file in the query editor: reuse the tab already bound to the file,
+    /// otherwise open a new query tab scoped to the current connection/database and fill it with
+    /// the file's text. The tab is bound to the file (Save overwrites it in place) and starts
+    /// clean, since its text matches what is on disk.
+    fn open_sql_file(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
+        if let Some(index) = self.queries.iter().position(|tab| {
+            tab.saved_path
+                .as_deref()
+                .is_some_and(|saved| same_path(saved, &path))
+        }) {
+            self.activate_query(index, cx);
             return;
         }
-        self.open_sqlite_file(path, cx);
+        let sql = match read_sql_text(&path) {
+            Ok(sql) => sql,
+            Err(_) => {
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                self.error_dialog = Some(t!("file_drop.read_failed", name = name).to_string());
+                cx.notify();
+                return;
+            }
+        };
+        let connection_index = self.default_query_connection(cx);
+        let database = connection_index.and_then(|index| self.default_query_database(index, cx));
+        let schema = connection_index
+            .and_then(|index| self.default_query_schema(cx, index, database.as_deref()));
+        self.open_query_with(connection_index, database, schema, cx);
+        let name = sql_file_name(&path);
+        if let Some(active) = self.active_query
+            && let Some(tab) = self.queries.get_mut(active)
+        {
+            tab.sql = sql;
+            tab.baseline = tab.sql.clone();
+            tab.name = Some(name);
+            tab.saved_path = Some(path);
+            tab.caret = tab.sql.len();
+            tab.anchor = tab.caret;
+        }
+        if let Some(active) = self.active_query {
+            self.sync_query_editor_text(active, cx);
+        }
+        if let Some(index) = connection_index
+            && !matches!(
+                self.connections.get(index).map(|node| &node.status),
+                Some(ConnectionStatus::Connected(_))
+            )
+        {
+            self.connect(index, cx);
+        }
+        cx.notify();
     }
 
     /// Open a file already known to be a SQLite database.
@@ -485,6 +600,35 @@ mod tests {
         let other = dir.join("notes.txt");
         std::fs::write(&other, b"not a database").unwrap();
         assert!(classify_dropped_file(&other).is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_sql_file_is_classified_case_insensitively() {
+        let dir =
+            std::env::temp_dir().join(format!("rustgrid-sql-drop-{}", crate::form::now_nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("report.SQL");
+        std::fs::write(&file, "SELECT 1;").unwrap();
+        assert!(matches!(
+            classify_dropped_file(&file),
+            Some(DroppedFile::SqlFile(path)) if path == file
+        ));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_external_sql_file_is_decoded_with_utf8_bom_and_gbk_fallback() {
+        let dir =
+            std::env::temp_dir().join(format!("rustgrid-sql-drop-{}", crate::form::now_nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let utf8 = dir.join("utf8.sql");
+        std::fs::write(&utf8, b"\xEF\xBB\xBFSELECT 1;").unwrap();
+        assert_eq!(read_sql_text(&utf8).unwrap(), "SELECT 1;");
+        let gbk = dir.join("gbk.sql");
+        // "查询" in GBK, followed by ASCII SQL.
+        std::fs::write(&gbk, b"-- \xB2\xE9\xD1\xAF\nSELECT 1;").unwrap();
+        assert_eq!(read_sql_text(&gbk).unwrap(), "-- 查询\nSELECT 1;");
         std::fs::remove_dir_all(&dir).ok();
     }
 

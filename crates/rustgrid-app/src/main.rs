@@ -31,8 +31,9 @@ use crate::assets::Assets;
 use crate::runtime::Runtime;
 
 fn main() {
-    // Dropping a SQLite database onto RustGrid.exe launches the executable with the file as its
-    // argument; the running copy opens it when one exists, so a second process never starts.
+    // Dropping a file (a SQLite database or a `.sql` script) onto RustGrid.exe launches the
+    // executable with the file as its argument; the running copy opens it when one exists, so a
+    // second process never starts.
     let startup_paths: Vec<std::path::PathBuf> = std::env::args_os()
         .skip(1)
         .map(std::path::PathBuf::from)
@@ -130,12 +131,12 @@ fn main() {
                         cx,
                     )
                 });
-                // A database file the app was launched with (dragged onto the executable, or
-                // opened through the shell's "Open with") becomes a connection like a dropped one.
+                // A file the app was launched with (dragged onto the executable, or opened through
+                // the shell's "Open with") opens the same way as a dropped one.
                 if !startup_paths.is_empty() {
                     view.update(cx, |app, cx| {
                         for path in startup_paths {
-                            app.open_sqlite_path(path, cx);
+                            app.open_external_path(path, cx);
                         }
                     });
                 }

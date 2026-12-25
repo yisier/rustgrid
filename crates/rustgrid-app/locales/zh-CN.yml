@@ -2057,6 +2057,7 @@ file_drop.title: "打开文件"
 file_drop.hint: "松开即可打开该文件"
 file_drop.unsupported: "不支持通过拖拽打开该文件类型。"
 file_drop.opened: "已打开 %{name}"
+file_drop.read_failed: "无法读取 %{name}。"
 
 common.sequence: "序列"
 common.sequences: "序列"

@@ -3732,8 +3732,8 @@ impl AppView {
             })
             .detach();
         }
-        // A later launch that was handed a SQLite file (dragging it onto RustGrid.exe) cannot open
-        // a window of its own — the single-instance guard stops it — so it drops the path into a
+        // A later launch that was handed a file (dragging it onto RustGrid.exe) cannot open a
+        // window of its own — the single-instance guard stops it — so it drops the path into a
         // small temp file for this instance to pick up (see `single_instance`). The file usually
         // does not exist, so the poll costs one failed `exists` check every 300 ms.
         cx.spawn(async move |this, cx| {
@@ -3748,7 +3748,7 @@ impl AppView {
                 let opened = this.update(cx, |view, cx| {
                     view.pending_activate = true;
                     for path in paths {
-                        view.open_sqlite_path(path, cx);
+                        view.open_external_path(path, cx);
                     }
                     cx.notify();
                 });
@@ -6114,7 +6114,7 @@ impl Render for AppView {
             .rounded_br(window_radii.bottom_right)
             .text_color(rgb(theme.text))
             .text_size(px(12.5))
-            // A file dragged onto the window opens through the generic drop frame (SQLite today).
+            // A file dragged onto the window opens through the generic drop frame (SQLite or SQL).
             // The move handler only flips the scrim on a change, so a drag over the window costs no
             // repaints beyond the one it needs; `on_drop` receives the platform paths through
             // gpui's `ExternalPaths` payload.
@@ -6192,7 +6192,7 @@ impl Render for AppView {
             root = root.child(ui::popup_menu_layer(view.clone(), menu.position));
         }
 
-        // The SQLite file-drag scrim sits above every pane (but under `Root`'s dialogs).
+        // The file-drag scrim sits above every pane (but under `Root`'s dialogs).
         if self.file_drop_active {
             root = root.child(self.render_file_drop_overlay(theme, cx));
         }

@@ -2057,6 +2057,7 @@ file_drop.title: "파일 열기"
 file_drop.hint: "파일을 열려면 놓으세요"
 file_drop.unsupported: "이 파일 형식은 여기에 드롭하여 열 수 없습니다."
 file_drop.opened: "열림 %{name}"
+file_drop.read_failed: "%{name}을(를) 읽을 수 없습니다."
 
 common.sequence: "시퀀스"
 common.sequences: "시퀀스"

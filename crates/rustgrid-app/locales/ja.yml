@@ -2057,6 +2057,7 @@ file_drop.title: "ファイルを開く"
 file_drop.hint: "ファイルを開くにはリリースしてください"
 file_drop.unsupported: "このファイルタイプはここにドロップして開くことはできません。"
 file_drop.opened: "開いた %{name}"
+file_drop.read_failed: "%{name} を読み込めませんでした。"
 
 common.sequence: "シーケンス"
 common.sequences: "シーケンス"

@@ -2057,6 +2057,7 @@ file_drop.title: "Open File"
 file_drop.hint: "Release to open the file"
 file_drop.unsupported: "This file type cannot be opened by dropping it here."
 file_drop.opened: "Opened %{name}"
+file_drop.read_failed: "Could not read %{name}."
 
 common.sequence: "Sequence"
 common.sequences: "Sequences"

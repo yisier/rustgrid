@@ -2056,6 +2056,7 @@ file_drop.title: "Открыть файл"
 file_drop.hint: "Отпустите, чтобы открыть файл"
 file_drop.unsupported: "Этот тип файла нельзя открыть перетаскиванием."
 file_drop.opened: "Открыт %{name}"
+file_drop.read_failed: "Не удалось прочитать %{name}."
 
 common.sequence: "Последовательность"
 common.sequences: "Последовательности"
