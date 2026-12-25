@@ -278,6 +278,7 @@ impl AppView {
         self.delete_confirm = Some(DeleteConfirm::Database {
             connection_index,
             name,
+            deleting: false,
         });
         cx.notify();
     }
@@ -469,6 +470,13 @@ impl AppView {
         cx: &mut Context<'_, Self>,
     ) {
         let Some(connection) = self.connection_arc(connection_index) else {
+            if matches!(
+                self.delete_confirm,
+                Some(DeleteConfirm::Database { deleting: true, .. })
+            ) {
+                self.delete_confirm = None;
+                cx.notify();
+            }
             return;
         };
         let runtime = self.runtime.clone();
@@ -486,6 +494,8 @@ impl AppView {
             let _ = this.update(cx, |view, cx| {
                 match result {
                     Ok(()) => {
+                        // Close the busy confirmation dialog before refreshing the tree.
+                        view.delete_confirm = None;
                         if let Some(database_index) =
                             view.database_index_by_name(connection_index, &close_database)
                         {
@@ -534,9 +544,10 @@ impl AppView {
                         }
                         view.load_databases(connection_index, cx);
                     }
-                    // The confirmation is already gone, so a failed drop reports through the
-                    // shared error dialog like every other destructive action.
+                    // Dismiss the busy confirmation and report a failed drop through the shared
+                    // error dialog like every other destructive action.
                     Err(error) => {
+                        view.delete_confirm = None;
                         view.error_dialog = Some(error.to_string());
                     }
                 }

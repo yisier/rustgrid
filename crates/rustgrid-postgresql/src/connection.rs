@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -65,8 +65,9 @@ impl CatalogFeatures {
 pub struct PostgresConnection {
     /// Pool template: host/port/user/password/TLS/timeouts/session settings.
     options: sqlx::postgres::PgConnectOptions,
-    /// The profile's default database (falling back to `postgres`).
-    default_database: String,
+    /// The profile's default database (falling back to `postgres`). Replaced by the maintenance
+    /// database when the default database itself is dropped.
+    default_database: RwLock<String>,
     /// Per-database pools, created on demand.
     pools: Arc<tokio::sync::Mutex<HashMap<String, PgPool>>>,
     /// The pool options used to create sharded pools.
@@ -92,7 +93,7 @@ impl PostgresConnection {
         pools.insert(default_database.clone(), default_pool);
         Self {
             options,
-            default_database,
+            default_database: RwLock::new(default_database),
             pools: Arc::new(tokio::sync::Mutex::new(pools)),
             pool_options,
             schemas: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
@@ -108,10 +109,11 @@ impl PostgresConnection {
 
     /// The pool for `database` (or the default database when `None`/empty), created on demand.
     async fn pool(&self, database: Option<&str>) -> Result<PgPool> {
+        let default_database = self.default_database_name();
         let target = database
             .map(str::trim)
             .filter(|database| !database.is_empty())
-            .unwrap_or(&self.default_database)
+            .unwrap_or(&default_database)
             .to_string();
 
         {
@@ -122,7 +124,7 @@ impl PostgresConnection {
         }
 
         let options = self.options.clone().database(&target);
-        let builder = if target == self.default_database {
+        let builder = if target == default_database {
             self.pool_options.clone()
         } else {
             // Sharded pools stay small and short-lived so expanding many databases in the tree
@@ -142,7 +144,7 @@ impl PostgresConnection {
             && !pools.contains_key(&target)
             && let Some(key) = pools
                 .keys()
-                .find(|key| key.as_str() != self.default_database)
+                .find(|key| key.as_str() != default_database.as_str())
                 .cloned()
         {
             pools.remove(&key);
@@ -157,8 +159,35 @@ impl PostgresConnection {
     }
 
     /// The profile's default database name (roles are server-wide, so most account queries use it).
-    pub(crate) fn default_database_name(&self) -> &str {
-        &self.default_database
+    pub(crate) fn default_database_name(&self) -> String {
+        self.default_database
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Point the connection's default database at `database` (after dropping the previous default).
+    fn set_default_database(&self, database: &str) {
+        *self
+            .default_database
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = database.to_string();
+    }
+
+    /// Close and evict the cached pool for `database` and forget its cached `current_schema()`.
+    /// PostgreSQL rejects `DROP DATABASE` while any session is connected to the target (SQLSTATE
+    /// 55006), and this driver's cached pool keeps idle RustGrid sessions there.
+    async fn disconnect_database_pool(&self, database: &str) {
+        let pool = {
+            let mut pools = self.pools.lock().await;
+            pools.remove(database)
+        };
+        if let Some(pool) = pool {
+            // Wait for checked-out connections to finish and close every pooled connection
+            // before the server runs `DROP DATABASE`.
+            pool.close().await;
+        }
+        self.schemas.lock().await.remove(database);
     }
 
     /// The schema that owns unqualified names in `database` (its `current_schema()`), cached.
@@ -739,9 +768,25 @@ impl Connection for PostgresConnection {
     }
 
     async fn drop_database(&self, name: &str) -> Result<()> {
-        let sql = format!("DROP DATABASE {}", quote_identifier(name));
+        let default_database = self.default_database_name();
         let database = self.maintenance_database(name);
-        self.run_text(Some(&database), &sql).await.map(|_| ())
+        // Release RustGrid's own sessions first: expanding or opening the target in the tree
+        // leaves idle connections in its cached pool, which make `DROP DATABASE` fail with
+        // 55006 ("database is being accessed by other users").
+        self.disconnect_database_pool(name).await;
+        // When the target is this connection's default database, point the default at the
+        // maintenance database for the duration of the drop so `pool(None)` cannot reconnect to
+        // the target; restore it if the drop fails.
+        let was_default = default_database == name;
+        if was_default {
+            self.set_default_database(&database);
+        }
+        let sql = format!("DROP DATABASE {}", quote_identifier(name));
+        let result = self.run_text(Some(&database), &sql).await;
+        if result.is_err() && was_default {
+            self.set_default_database(name);
+        }
+        result.map(|_| ())
     }
 
     async fn drop_table(&self, database: &str, table: &str) -> Result<()> {
@@ -1374,8 +1419,9 @@ impl PostgresConnection {
         if target != "postgres" {
             return "postgres".to_string();
         }
-        if self.default_database != target {
-            return self.default_database.clone();
+        let default_database = self.default_database_name();
+        if default_database != target {
+            return default_database;
         }
         "template1".to_string()
     }

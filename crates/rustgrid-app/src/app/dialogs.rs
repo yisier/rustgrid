@@ -200,7 +200,10 @@ impl AppView {
     fn open_confirm_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let app = cx.entity();
         window.open_dialog(cx, move |dialog, _window, cx| {
-            let (title, message, confirm_label) = app.update(cx, |app, _| app.confirm_texts());
+            let (title, message, confirm_label, deleting) = app.update(cx, |app, _| {
+                let (title, message, confirm_label) = app.confirm_texts();
+                (title, message, confirm_label, app.confirm_deleting())
+            });
             let theme = app.read(cx).theme;
             let on_ok = app.downgrade();
             let on_cancel = app.downgrade();
@@ -208,39 +211,76 @@ impl AppView {
             let footer_ok = app.downgrade();
             let footer_cancel = app.downgrade();
             let ok_label = confirm_label.clone();
+            let busy_label = confirm_label.clone();
 
-            dialog
+            let dialog = dialog
                 .entrance(DIALOG_ENTRANCE)
                 .title(title)
                 .centered()
-                .content(move |content, _window, _cx| content.child(message.clone()))
-                .footer(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .justify_end()
-                        .gap_2()
-                        .w_full()
-                        .child(ui::button(
-                            "confirm-cancel",
-                            t!("form.cancel").to_string(),
-                            ButtonKind::Normal,
-                            theme,
-                            move |_event, _window, cx| {
-                                let _ = footer_cancel.update(cx, |app, cx| app.cancel_delete(cx));
-                            },
-                        ))
-                        .child(ui::button(
-                            "confirm-ok",
-                            ok_label,
-                            ButtonKind::Danger,
-                            theme,
-                            move |_event, _window, cx| {
-                                let _ = footer_ok.update(cx, |app, cx| app.confirm_delete(cx));
-                            },
-                        )),
+                .content(move |content, _window, _cx| content.child(message.clone()));
+            // A database drop in flight keeps this dialog open with a busy footer: no close
+            // button, backdrop dismiss, Esc, Cancel, or repeat Confirm until the request ends.
+            let dialog = if deleting {
+                dialog
+                    .close_button(false)
+                    .overlay_closable(false)
+                    .keyboard(false)
+            } else {
+                dialog
+            };
+            let footer = if deleting {
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap_2()
+                    .w_full()
+                    .child(ui::button(
+                        "confirm-deleting",
+                        ok_label,
+                        ButtonKind::Disabled,
+                        theme,
+                        |_event, _window, _cx| {},
+                    ))
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap_2()
+                    .w_full()
+                    .child(ui::button(
+                        "confirm-cancel",
+                        t!("form.cancel").to_string(),
+                        ButtonKind::Normal,
+                        theme,
+                        move |_event, _window, cx| {
+                            let _ = footer_cancel.update(cx, |app, cx| app.cancel_delete(cx));
+                        },
+                    ))
+                    .child(ui::button(
+                        "confirm-ok",
+                        ok_label,
+                        ButtonKind::Danger,
+                        theme,
+                        move |_event, _window, cx| {
+                            let _ = footer_ok.update(cx, |app, cx| app.confirm_delete(cx));
+                        },
+                    ))
+                    .into_any_element()
+            };
+            let dialog = dialog.footer(footer);
+            let dialog = if deleting {
+                dialog.button_props(
+                    DialogButtonProps::default()
+                        .ok_text(busy_label)
+                        .show_cancel(false)
+                        .on_ok(|_, _, _| false)
+                        .on_cancel(|_, _, _| false),
                 )
-                .button_props(
+            } else {
+                dialog.button_props(
                     DialogButtonProps::default()
                         .ok_text(confirm_label)
                         .ok_variant(ButtonVariant::Danger)
@@ -255,9 +295,10 @@ impl AppView {
                             true
                         }),
                 )
-                .on_close(move |_, _, cx| {
-                    let _ = on_close.update(cx, |app, cx| app.cancel_delete(cx));
-                })
+            };
+            dialog.on_close(move |_, _, cx| {
+                let _ = on_close.update(cx, |app, cx| app.cancel_delete(cx));
+            })
         });
     }
 
@@ -2222,6 +2263,14 @@ impl AppView {
         cx.notify();
     }
 
+    /// Whether the pending destructive action is a database drop still in flight.
+    fn confirm_deleting(&self) -> bool {
+        matches!(
+            self.delete_confirm,
+            Some(DeleteConfirm::Database { deleting: true, .. })
+        )
+    }
+
     /// The title/message/confirm label for the pending destructive action.
     fn confirm_texts(&self) -> (String, String, String) {
         match self.delete_confirm.as_ref() {
@@ -2503,10 +2552,18 @@ impl AppView {
                 t!("database.schema_delete_confirm", name = schema.clone()).to_string(),
                 t!("database.schema_delete_button").to_string(),
             ),
-            Some(DeleteConfirm::Database { name, .. }) => (
+            Some(DeleteConfirm::Database { name, deleting, .. }) => (
                 t!("database.delete").to_string(),
-                t!("database.delete_message", name = name.clone()).to_string(),
-                t!("database.delete").to_string(),
+                if *deleting {
+                    t!("database.deleting", name = name.clone()).to_string()
+                } else {
+                    t!("database.delete_message", name = name.clone()).to_string()
+                },
+                if *deleting {
+                    t!("database.deleting_button").to_string()
+                } else {
+                    t!("database.delete").to_string()
+                },
             ),
             None => (String::new(), String::new(), t!("form.ok").to_string()),
         }

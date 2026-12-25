@@ -267,9 +267,8 @@ fn account_columns(connection: &PostgresConnection) -> &'static str {
 }
 
 pub(crate) async fn list_users(connection: &PostgresConnection) -> Result<Vec<UserAccount>> {
-    let pool = connection
-        .pool_for(connection.default_database_name())
-        .await?;
+    let database = connection.default_database_name();
+    let pool = connection.pool_for(&database).await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {} FROM pg_roles \
          WHERE rolname NOT LIKE 'pg\\_%' ORDER BY rolname",
@@ -285,9 +284,8 @@ pub(crate) async fn user_details(
     connection: &PostgresConnection,
     user: &str,
 ) -> Result<UserDetails> {
-    let pool = connection
-        .pool_for(connection.default_database_name())
-        .await?;
+    let database = connection.default_database_name();
+    let pool = connection.pool_for(&database).await?;
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {} FROM pg_roles WHERE rolname = $1",
         account_columns(connection)
@@ -318,7 +316,7 @@ pub(crate) async fn user_details(
 
     let roles = role_edges(&pool, "am.member", user).await?;
     let members = role_edges(&pool, "am.roleid", user).await?;
-    let grants = object_grants(&pool, connection.default_database_name(), user).await?;
+    let grants = object_grants(&pool, &database, user).await?;
     let default_privileges = default_privileges(&pool, user).await?;
 
     Ok(UserDetails {
@@ -459,9 +457,8 @@ async fn default_privileges(pool: &sqlx::PgPool, user: &str) -> Result<Vec<Defau
 pub(crate) async fn default_privilege_schemas(
     connection: &PostgresConnection,
 ) -> Result<Vec<String>> {
-    let pool = connection
-        .pool_for(connection.default_database_name())
-        .await?;
+    let database = connection.default_database_name();
+    let pool = connection.pool_for(&database).await?;
     let rows = sqlx::query(
         "SELECT nspname FROM pg_namespace \
          WHERE nspname NOT LIKE 'pg\\_%' AND nspname <> 'information_schema' \
@@ -769,7 +766,9 @@ pub(crate) async fn save_user(connection: &PostgresConnection, edit: &UserEdit) 
     let database = connection.default_database_name();
     for (_, statements) in edit_groups(edit) {
         for statement in statements {
-            connection.run_text(Some(database), &statement).await?;
+            connection
+                .run_text(Some(database.as_str()), &statement)
+                .await?;
         }
     }
     Ok(())
@@ -778,7 +777,10 @@ pub(crate) async fn save_user(connection: &PostgresConnection, edit: &UserEdit) 
 pub(crate) async fn drop_user(connection: &PostgresConnection, user: &str) -> Result<()> {
     let database = connection.default_database_name();
     let sql = format!("DROP ROLE {}", quote_identifier(user));
-    connection.run_text(Some(database), &sql).await.map(|_| ())
+    connection
+        .run_text(Some(database.as_str()), &sql)
+        .await
+        .map(|_| ())
 }
 
 pub(crate) async fn rename_user(
@@ -792,7 +794,10 @@ pub(crate) async fn rename_user(
         quote_identifier(user),
         quote_identifier(new_user)
     );
-    connection.run_text(Some(database), &sql).await.map(|_| ())
+    connection
+        .run_text(Some(database.as_str()), &sql)
+        .await
+        .map(|_| ())
 }
 
 /// The privilege manager's selected target: the whole database, a schema (`name` = `schema.*`), or

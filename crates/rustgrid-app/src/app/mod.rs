@@ -2296,6 +2296,9 @@ enum DeleteConfirm {
     Database {
         connection_index: usize,
         name: String,
+        /// The asynchronous drop is in flight: the confirmation dialog stays open showing
+        /// progress and ignores confirm/cancel/close until the request finishes.
+        deleting: bool,
     },
     /// Delete the connection tree's multi-selection: the named connections plus the named groups
     /// (each group is removed with everything left inside it).

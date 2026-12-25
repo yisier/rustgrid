@@ -164,11 +164,26 @@ impl AppView {
     }
 
     pub(super) fn cancel_delete(&mut self, cx: &mut Context<'_, Self>) {
+        // A database drop in flight owns the dialog until it completes.
+        if matches!(
+            self.delete_confirm,
+            Some(DeleteConfirm::Database { deleting: true, .. })
+        ) {
+            return;
+        }
         self.delete_confirm = None;
         cx.notify();
     }
 
     pub(super) fn confirm_delete(&mut self, cx: &mut Context<'_, Self>) {
+        // A database drop keeps its confirmation dialog open showing progress; ignore repeated
+        // Confirm/Cancel/close requests while the request is in flight.
+        if matches!(
+            self.delete_confirm,
+            Some(DeleteConfirm::Database { deleting: true, .. })
+        ) {
+            return;
+        }
         let Some(confirm) = self.delete_confirm.take() else {
             return;
         };
@@ -188,7 +203,19 @@ impl AppView {
             DeleteConfirm::Database {
                 connection_index,
                 name,
-            } => self.delete_database(connection_index, name, cx),
+                ..
+            } => {
+                // Keep the dialog open in its deleting state until the async drop reports back
+                // (`delete_database` clears `delete_confirm` on either outcome).
+                if self.connection_arc(connection_index).is_some() {
+                    self.delete_confirm = Some(DeleteConfirm::Database {
+                        connection_index,
+                        name: name.clone(),
+                        deleting: true,
+                    });
+                    self.delete_database(connection_index, name, cx);
+                }
+            }
             DeleteConfirm::TreeSelection {
                 connections,
                 groups,
