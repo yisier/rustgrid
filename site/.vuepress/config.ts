@@ -2,6 +2,9 @@ import { defineUserConfig } from 'vuepress'
 import { defaultTheme } from '@vuepress/theme-default'
 import { viteBundler } from '@vuepress/bundler-vite'
 import { docTopAdPlugin } from './markdown/docTopAd'
+import { mediaPlugin } from './markdown/media'
+import { GUIDE_GROUPS } from './data/navigation'
+import type { Locale } from './data/navigation'
 import { PLATFORM_ORDER, platformDownloadUrl, platformLabel } from './data/downloads'
 import type { ReleaseSource } from './data/downloads'
 
@@ -11,6 +14,14 @@ const downloadItems = (source: ReleaseSource, chinese: boolean) =>
     link: platformDownloadUrl(source, platform),
   }))
 
+const sidebarFor = (locale: Locale) => {
+  const groups = GUIDE_GROUPS[locale].map((group) => ({
+    text: group.text,
+    children: group.items.map((item) => ({ text: item.text, link: item.link })),
+  }))
+  return { [locale === 'zh' ? '/zh/guide/' : '/guide/']: groups }
+}
+
 export default defineUserConfig({
   base: '/',
   lang: 'en-US',
@@ -18,7 +29,20 @@ export default defineUserConfig({
   description: 'A lightweight, native, Navicat-style database GUI written in Rust.',
   head: [
     ['link', { rel: 'icon', href: '/images/logo.png' }],
-    ['meta', { name: 'theme-color', content: '#3b82f6' }],
+    ['meta', { name: 'theme-color', content: '#e65012' }],
+    [
+      'script',
+      {},
+      `(function () {
+  try {
+    var saved = window.localStorage.getItem('vuepress-color-scheme');
+    var dark = saved === 'dark' || (!saved && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  } catch (error) {
+    /* storage or matchMedia unavailable: fall back to the light theme */
+  }
+})();`,
+    ],
     [
       'script',
       {},
@@ -80,6 +104,7 @@ export default defineUserConfig({
 
   extendsMarkdown: (md) => {
     md.use(docTopAdPlugin)
+    md.use(mediaPlugin)
   },
 
   theme: defaultTheme({
@@ -87,61 +112,21 @@ export default defineUserConfig({
     logoDark: '/images/logo.png',
     repo: 'yisier/rustgrid',
     docsDir: '.',
-    sidebarDepth: 0,
+    sidebarDepth: 2,
     editLink: false,
     contributors: false,
     lastUpdated: false,
+    colorMode: 'auto',
+    colorModeSwitch: true,
     navbar: [
       { text: 'Guide', link: '/guide/install.html' },
       { text: 'Benchmark', link: '/#benchmark' },
       { text: 'Download', children: downloadItems('github', false) },
     ],
-    sidebar: {
-      '/guide/': [
-        {
-          text: 'Getting Started',
-          children: [
-            '/guide/install.html',
-            '/guide/workspace.html',
-            '/guide/connections.html',
-          ],
-        },
-        {
-          text: 'Data',
-          children: [
-            '/guide/tables.html',
-            '/guide/table-designer.html',
-            '/guide/queries.html',
-            '/guide/import-export.html',
-            '/guide/redis.html',
-          ],
-        },
-        {
-          text: 'Operations',
-          children: ['/guide/backup.html', '/guide/sync.html'],
-        },
-        {
-          text: 'Objects',
-          children: [
-            '/guide/views.html',
-            '/guide/functions.html',
-            '/guide/users.html',
-            '/guide/extensions.html',
-          ],
-        },
-        {
-          text: 'Reference',
-          children: [
-            '/guide/engines.html',
-            '/guide/settings.html',
-            '/guide/shortcuts.html',
-          ],
-        },
-      ],
-    },
+    sidebar: sidebarFor('en'),
     locales: {
       '/': {
-        sidebarDepth: 0,
+        sidebarDepth: 2,
         selectLanguageName: 'English',
         selectLanguageText: 'Languages',
         navbar: [
@@ -149,52 +134,10 @@ export default defineUserConfig({
           { text: 'Benchmark', link: '/#benchmark' },
           { text: 'Download', children: downloadItems('github', false) },
         ],
-        sidebar: {
-          '/guide/': [
-            {
-              text: 'Getting Started',
-              children: [
-                '/guide/install.html',
-                '/guide/workspace.html',
-                '/guide/connections.html',
-              ],
-            },
-            {
-              text: 'Data',
-              children: [
-                '/guide/tables.html',
-                '/guide/table-designer.html',
-                '/guide/queries.html',
-                '/guide/import-export.html',
-                '/guide/redis.html',
-              ],
-            },
-            {
-              text: 'Operations',
-              children: ['/guide/backup.html', '/guide/sync.html'],
-            },
-            {
-              text: 'Objects',
-              children: [
-                '/guide/views.html',
-                '/guide/functions.html',
-                '/guide/users.html',
-                '/guide/extensions.html',
-              ],
-            },
-            {
-              text: 'Reference',
-              children: [
-                '/guide/engines.html',
-                '/guide/settings.html',
-                '/guide/shortcuts.html',
-              ],
-            },
-          ],
-        },
+        sidebar: sidebarFor('en'),
       },
       '/zh/': {
-        sidebarDepth: 0,
+        sidebarDepth: 2,
         selectLanguageName: '简体中文',
         selectLanguageText: '选择语言',
         navbar: [
@@ -202,49 +145,7 @@ export default defineUserConfig({
           { text: '性能报告', link: '/zh/#benchmark' },
           { text: '下载', children: downloadItems('cnb', true) },
         ],
-        sidebar: {
-          '/zh/guide/': [
-            {
-              text: '开始使用',
-              children: [
-                '/zh/guide/install.html',
-                '/zh/guide/workspace.html',
-                '/zh/guide/connections.html',
-              ],
-            },
-            {
-              text: '数据',
-              children: [
-                '/zh/guide/tables.html',
-                '/zh/guide/table-designer.html',
-                '/zh/guide/queries.html',
-                '/zh/guide/import-export.html',
-                '/zh/guide/redis.html',
-              ],
-            },
-            {
-              text: '运维',
-              children: ['/zh/guide/backup.html', '/zh/guide/sync.html'],
-            },
-            {
-              text: '对象',
-              children: [
-                '/zh/guide/views.html',
-                '/zh/guide/functions.html',
-                '/zh/guide/users.html',
-                '/zh/guide/extensions.html',
-              ],
-            },
-            {
-              text: '参考',
-              children: [
-                '/zh/guide/engines.html',
-                '/zh/guide/settings.html',
-                '/zh/guide/shortcuts.html',
-              ],
-            },
-          ],
-        },
+        sidebar: sidebarFor('zh'),
       },
     },
   }),

@@ -4,9 +4,11 @@ import { usePageData } from 'vuepress/client'
 import bench from '../data/bench.json'
 import releases from '../data/releases.json'
 import { directDownloadUrl } from '../data/downloads'
+import RgIcon from './RgIcon.vue'
+import SectionHeading from './home/SectionHeading.vue'
 
 const page = usePageData()
-const zh = computed(() => page.value.path.startsWith('/zh/'))
+const zh = computed(() => page.value.path === '/zh' || page.value.path.startsWith('/zh/'))
 const t = (en, cn) => (zh.value ? cn : en)
 
 const ENGINE_LABELS = {
@@ -19,11 +21,11 @@ const ENGINE_LABELS = {
 }
 const ENGINE_ORDER = ['mysql', 'postgresql', 'clickhouse', 'mongodb', 'oracle', 'sqlite']
 const ENGINE_COLORS = {
-  mysql: '#0891b2',
-  postgresql: '#3b82f6',
-  clickhouse: '#ca8a04',
+  mysql: '#0ea5b7',
+  postgresql: '#3b6cff',
+  clickhouse: '#d9a400',
   mongodb: '#16a34a',
-  oracle: '#dc2626',
+  oracle: '#e5484d',
   sqlite: '#64748b',
 }
 
@@ -32,65 +34,69 @@ const engines = computed(() =>
     id,
     label: ENGINE_LABELS[id],
     version: bench.engines[id].version,
+    color: ENGINE_COLORS[id],
   })),
 )
 
 const dataset = ref('orders_10m')
+
 const datasetLabel = (key) =>
-  key === 'orders_10m' ? t('10,000,000 rows', '1,000 万行') : t('1,000,000 rows', '100 万行')
+  key === 'orders_10m' ? t('10 million rows', '1,000 万行') : t('1 million rows', '100 万行')
 
 const metrics = computed(() => {
   const list = [
     {
       key: 'first_page_ms',
-      name: t('First page · 1,000 rows', '首屏 · 1,000 行'),
-      hint: t('rows only; COUNT is separate', '仅取行，总数为独立操作'),
-      short: t('First page', '首屏加载'),
+      name: t('First page — 1,000 rows', '首屏 — 1,000 行'),
+      hint: t('rows shown before COUNT(*) finishes', '先显示数据，COUNT(*) 在后台统计'),
+      short: t('First page', '首屏'),
     },
     {
       key: 'deep_100k_ms',
-      name: t('Page 101 · offset 100,000', '第 101 页 · 偏移 100,000'),
-      hint: t('deep pagination', '深翻页'),
-      short: t('Offset 100k', '深翻页 10 万'),
+      name: t('Page 101 — offset 100,000', '第 101 页 — 偏移 100,000'),
+      hint: t('deep pagination', '深分页'),
+      short: t('Offset 100k', '偏移 10 万'),
     },
     ...(dataset.value === 'orders_10m'
       ? [
           {
             key: 'deep_1m_ms',
-            name: t('Page 1,001 · offset 1,000,000', '第 1,001 页 · 偏移 1,000,000'),
-            hint: t('deep pagination', '深翻页'),
-            short: t('Offset 1M', '深翻页 100 万'),
+            name: t('Page 1,001 — offset 1,000,000', '第 1,001 页 — 偏移 1,000,000'),
+            hint: t('deepest page in the run', '最深的翻页'),
+            short: t('Offset 1M', '偏移 100 万'),
           },
         ]
       : []),
     {
       key: 'point_ms',
-      name: t('Primary-key lookup', '主键点查'),
-      hint: t('average of 30 lookups', '30 次平均'),
-      short: t('Point lookup', '主键点查'),
+      name: t('Primary-key lookup', '主键查找'),
+      hint: t('average of 30 lookups', '30 次查询取平均'),
+      short: t('Point lookup', '主键查找'),
     },
     {
       key: 'filtered_ms',
-      name: t('Filter + sort · 100 rows', '过滤 + 排序 · 100 行'),
+      name: t('Filter + sort — 100 rows', '筛选 + 排序 — 100 行'),
       hint: t('status = paid, newest first', 'status = paid，按时间倒序'),
-      short: t('Filter + sort', '过滤排序'),
+      short: t('Filter + sort', '筛选排序'),
     },
     {
       key: 'count_ms',
       name: 'COUNT(*)',
-      hint: t('full table', '全表'),
+      hint: t('full table', '全表统计'),
       short: 'COUNT(*)',
     },
   ]
   return list
 })
 
-const tableData = computed(() => bench.engines?.[dataset.value] ?? {})
-const tableRows = computed(() => bench.engines?.[dataset.value]?.tables?.[dataset.value]?.ops ?? {})
+const tableRows = computed(() => bench.engines?.['mysql']?.tables?.[dataset.value]?.rows ?? null)
+const rowCountText = computed(() =>
+  typeof tableRows.value === 'number' ? tableRows.value.toLocaleString('en-US') : '',
+)
 
 function valueFor(engineId, key) {
-  const tables = bench.engines?.[engineId]?.tables?.[dataset.value]
-  return tables?.ops?.[key] ?? null
+  const ops = bench.engines?.[engineId]?.tables?.[dataset.value]?.ops
+  return ops?.[key] ?? null
 }
 
 function bestOf(key) {
@@ -128,12 +134,17 @@ function versionLabel(engine) {
   return engine.version
 }
 
-function fmtInt(value) {
-  return typeof value === 'number' ? value.toLocaleString('en-US') : '—'
-}
-
 function fmtMb(bytes) {
   return (bytes / 1_000_000).toFixed(1)
+}
+
+const zhPlatform = {
+  'Windows x64': 'Windows x64',
+  'Windows ARM64': 'Windows ARM64',
+  'Linux x64': 'Linux x64',
+  'Linux ARM64': 'Linux ARM64',
+  'macOS Intel': 'macOS Intel',
+  'macOS Apple Silicon': 'macOS Apple Silicon',
 }
 
 const sizes = computed(() => {
@@ -142,6 +153,7 @@ const sizes = computed(() => {
   const max = Math.max(...rows.map((row) => row.bytes), 1)
   return rows.map((row) => ({
     ...row,
+    label: zh.value ? (zhPlatform[row.platform] ?? row.platform) : row.platform,
     mb: fmtMb(row.bytes),
     width: Math.max(4, (row.bytes / max) * 100),
     url: directDownloadUrl(source, row.file),
@@ -152,527 +164,755 @@ const windowsSize = computed(() => {
   const row = (releases.assets ?? []).find((asset) => asset.file.includes('windows-x64'))
   return row ? fmtMb(row.bytes) : '—'
 })
+
 const runtime = computed(() => releases.runtime ?? {})
 const startupText = computed(() => {
   const value = runtime.value.startup_ms
-  if (!value) return null
+  if (!value) return '—'
   return value >= 1000 ? `${(value / 1000).toFixed(2)} s` : `${Math.round(value)} ms`
 })
 const memoryText = computed(() => {
   const value = runtime.value.idle_memory_mb
-  return value ? `${Math.round(value)} MB` : null
+  return value ? `${value.toFixed(1)} MB` : '—'
+})
+const installedText = computed(() => {
+  const value = runtime.value.installed_mb
+  return value ? `${value.toFixed(1)} MB` : '—'
 })
 
-const totalRows = computed(() => {
-  const rows = bench.engines?.['mysql']?.tables?.[dataset.value]?.rows
-  return fmtInt(rows)
-})
+const facts = computed(() => [
+  {
+    key: 'download',
+    value: `~${windowsSize.value}`,
+    unit: 'MB',
+    label: t('Windows x64 archive', 'Windows x64 压缩包'),
+    note: t('direct download from Releases', '从 Releases 直接下载'),
+    accent: true,
+  },
+  {
+    key: 'startup',
+    value: startupText.value,
+    unit: '',
+    label: t('Cold start', '冷启动'),
+    note: t('until the main window appears', '直到主窗口出现'),
+  },
+  {
+    key: 'memory',
+    value: memoryText.value,
+    unit: '',
+    label: t('Idle memory', '空闲内存'),
+    note: t('working set with one connection', '保持一条连接时的工作集'),
+  },
+  {
+    key: 'installed',
+    value: installedText.value,
+    unit: '',
+    label: t('Installed size', '安装体积'),
+    note: t('one RustGrid executable', '只有一个 RustGrid 可执行文件'),
+  },
+])
+
+const envItems = computed(() => [
+  {
+    label: t('Machine', '测试机器'),
+    value: 'Windows 11 · WSL2 · 6 vCPU · 12 GB RAM',
+  },
+  {
+    label: t('Table', '数据表'),
+    value: t(
+      'orders — id, user_id, status, amount, created_at, note',
+      'orders — id, user_id, status, amount, created_at, note',
+    ),
+  },
+  {
+    label: t('Index & rows', '索引与行数'),
+    value: `(status, created_at) · ${rowCountText.value} ${t('rows', '行')}`,
+  },
+  {
+    label: t('Engines', '参与引擎'),
+    value: engines.value.map((engine) => engine.label).join(' · '),
+  },
+  {
+    label: t('Method', '测试方法'),
+    value: t('1 warm-up + 3 runs, median · tools/rgbench', '1 次预热 + 3 次运行，取中位数 · tools/rgbench'),
+  },
+])
+
+const heading = computed(() => ({
+  eyebrow: '03 / PERFORMANCE',
+  title: zh.value ? '为千万行数据而设计。' : 'Measured on ten million rows.',
+  description: zh.value
+    ? '每个数字都通过 RustGrid 自己的驱动栈执行：同一张六列表、同一台机器，每组 1 次预热加 3 次运行取中位数。首屏时间不包含 COUNT(*)。'
+    : 'Every number runs through RustGrid’s own driver stack on the same six-column table and the same machine: one warm-up plus three runs, median reported. First-page time excludes COUNT(*).',
+}))
 </script>
 
 <template>
-  <div class="report">
-    <section class="block" id="size">
-      <div class="block-head">
-        <h2>{{ t('Size', '体积') }}</h2>
-        <span class="muted">{{ t(`release ${releases.version}`, `版本 ${releases.version}`) }}</span>
-      </div>
-      <p class="lede">
-        {{ t(
-          'The complete desktop build ships as one native executable — no runtime, no Electron.',
-          '完整桌面端只有一个原生可执行文件，不带运行时，也不是 Electron。'
-        ) }}
-      </p>
-      <div class="size-grid">
-        <div class="stat">
-          <span class="stat-value">{{ windowsSize }}</span>
-          <span class="stat-unit">MB</span>
-          <span class="stat-label">{{ t('Windows x64 download', 'Windows x64 安装包') }}</span>
+  <section id="benchmark" class="rg-bench">
+    <div class="rg-container">
+      <SectionHeading :eyebrow="heading.eyebrow" :title="heading.title" :description="heading.description">
+        <div class="bench-controls">
+          <div class="bench-seg" role="group" :aria-label="t('Dataset size', '数据规模')">
+            <button
+              v-for="key in ['orders_1m', 'orders_10m']"
+              :key="key"
+              type="button"
+              :class="{ 'is-active': dataset === key }"
+              :aria-pressed="dataset === key"
+              @click="dataset = key"
+            >
+              {{ datasetLabel(key) }}
+            </button>
+          </div>
+          <span class="bench-controls__meta">orders · {{ rowCountText }} {{ t('rows', '行') }}</span>
         </div>
-        <div class="size-bars">
-          <a
-            v-for="row in sizes"
-            :key="row.file"
-            class="bar-row size-link"
-            :href="row.url"
-            :title="t(`Download ${row.file}`, `下载 ${row.file}`)"
-          >
-            <span class="bar-label">{{ row.platform }}</span>
-            <span class="bar-track"><span class="bar-fill" :style="{ width: `${row.width}%` }" /></span>
-            <span class="bar-value">{{ row.mb }} MB</span>
-          </a>
-        </div>
-      </div>
-      <div v-if="runtime.installed_mb || startupText || memoryText" class="runtime">
-        <div v-if="runtime.installed_mb" class="runtime-item">
-          <span class="runtime-label">{{ t('Installed', '安装后') }}</span>
-          <b>{{ runtime.installed_mb }} MB</b>
-          <span class="muted">{{ t('one executable', '单个可执行文件') }}</span>
-        </div>
-        <div v-if="startupText" class="runtime-item">
-          <span class="runtime-label">{{ t('Cold start', '冷启动') }}</span>
-          <b>{{ startupText }}</b>
-          <span class="muted">{{ t('until the window appears', '到窗口出现') }}</span>
-        </div>
-        <div v-if="memoryText" class="runtime-item">
-          <span class="runtime-label">{{ t('Idle memory', '空闲内存') }}</span>
-          <b>{{ memoryText }}</b>
-          <span class="muted">{{ t('working set', '工作集') }}</span>
-        </div>
-      </div>
-      <p class="footnote">
-        {{ t(
-          `Archive (zip / tar.gz) sizes from GitHub Releases (version ${releases.version}); each row downloads that archive directly. Unpacked, the Windows build is a single RustGrid.exe.`,
-          `以上为 CNB Releases（版本 ${releases.version}）中压缩包（zip / tar.gz）的大小，点击条目直接下载；解压后 Windows 版只有一个 RustGrid.exe。`
-        ) }}
-      </p>
-    </section>
+      </SectionHeading>
 
-    <section class="block" id="benchmark">
-      <div class="block-head">
-        <h2>{{ t('Performance', '性能') }}</h2>
-        <span class="muted">{{ t('grid operations, lower is better', '网格操作，越低越好') }}</span>
-      </div>
-      <p class="lede">
-        {{ t(
-          'Every number is a grid operation through RustGrid’s own driver stack, on the same six-column table and the same machine.',
-          '所有数字都通过 RustGrid 自己的驱动执行，使用同一张六列表结构和同一台机器。'
-        ) }}
-      </p>
-      <p class="footnote">
-        {{ t(
-          'RustGrid paints the page first and counts the total in a separate task, so first-page time excludes COUNT(*).',
-          'RustGrid 先显示当页数据，再在后台统计总数，因此首屏时间不含 COUNT(*)。'
-        ) }}
-      </p>
-
-      <div class="dataset-toggle">
-        <button
-          v-for="key in ['orders_1m', 'orders_10m']"
-          :key="key"
-          type="button"
-          :class="{ active: dataset === key }"
-          @click="dataset = key"
-        >
-          {{ datasetLabel(key) }}
-        </button>
-        <span class="muted rows">{{ t(`${totalRows} rows`, `${totalRows} 行`) }}</span>
+      <div class="bench-facts">
+        <div v-for="fact in facts" :key="fact.key" class="bench-fact" :class="{ 'bench-fact--accent': fact.accent }">
+          <span class="bench-fact__label">{{ fact.label }}</span>
+          <span class="bench-fact__value">{{ fact.value }}<small v-if="fact.unit"> {{ fact.unit }}</small></span>
+          <span class="bench-fact__note">{{ fact.note }}</span>
+        </div>
       </div>
 
-      <div v-if="engines.length" class="metric-grid">
-        <div v-for="metric in metrics" :key="metric.key" class="metric-card">
-          <div class="metric-head">
-            <div>
-              <div class="metric-name">{{ metric.name }}</div>
-              <div class="metric-hint">{{ metric.hint }}</div>
+      <div v-if="engines.length" class="bench-metrics">
+        <article v-for="metric in metrics" :key="metric.key" class="bench-card">
+          <header class="bench-card__head">
+            <h3>{{ metric.name }}</h3>
+            <span>{{ metric.hint }}</span>
+          </header>
+          <div class="bench-bars">
+            <div v-for="row in barsFor(metric.key)" :key="row.id" class="bench-bar">
+              <span class="bench-bar__label">
+                <i :style="{ background: row.color }" aria-hidden="true" />
+                <span class="bench-bar__name">{{ row.label }}</span>
+                <em v-if="valueFor(row.id, metric.key) === bestOf(metric.key)">{{ t('fastest', '最快') }}</em>
+              </span>
+              <span class="bench-bar__track">
+                <span class="bench-bar__fill" :style="{ width: `${row.width}%`, background: row.color }" />
+              </span>
+              <span class="bench-bar__value">{{ fmtMs(row.value) }}<small>ms</small></span>
             </div>
           </div>
-          <div class="metric-bars">
-            <div v-for="row in barsFor(metric.key)" :key="row.id" class="bar-row">
-              <span class="bar-label engine">
-                <i class="dot" :style="{ background: ENGINE_COLORS[row.id] }" />
-                {{ row.label }}
-                <em v-if="valueFor(row.id, metric.key) === bestOf(metric.key)" class="fastest">
-                  {{ t('fastest', '最快') }}
-                </em>
-              </span>
-              <span class="bar-track">
-                <span
-                  class="bar-fill"
-                  :style="{ width: `${row.width}%`, background: ENGINE_COLORS[row.id] }"
-                />
-              </span>
-              <span class="bar-value">{{ fmtMs(row.value) }} ms</span>
-            </div>
+        </article>
+      </div>
+      <p v-else class="bench-empty">{{ t('Run tools/rgbench to fill this report.', '运行 tools/rgbench 生成这份报告。') }}</p>
+
+      <div class="bench-details">
+        <details class="bench-detail">
+          <summary>
+            <span>
+              <b>{{ t('All operations', '全部操作明细') }}</b>
+              <small>{{ t('Every metric and engine in this run', '本次测试的所有指标与引擎') }}</small>
+            </span>
+            <RgIcon name="chevron-down" :size="17" />
+          </summary>
+          <div class="bench-table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>{{ t('Engine', '引擎') }}</th>
+                  <th v-for="metric in metrics" :key="metric.key" class="is-num">{{ metric.short }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="engine in engines" :key="engine.id">
+                  <td>
+                    <i :style="{ background: engine.color }" aria-hidden="true" />
+                    <span class="bench-table-engine">{{ engine.label }}</span>
+                    <span class="bench-table-version" :title="engine.version">{{ versionLabel(engine) }}</span>
+                  </td>
+                  <td v-for="metric in metrics" :key="metric.key" class="is-num">
+                    {{ fmtMs(valueFor(engine.id, metric.key)) }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
           </div>
+        </details>
+
+        <details class="bench-detail">
+          <summary>
+            <span>
+              <b>{{ t('Download sizes', '各平台安装包') }}</b>
+              <small>{{ t(`Release ${releases.version} archives, click to download`, `版本 ${releases.version} 压缩包，点击直接下载`) }}</small>
+            </span>
+            <RgIcon name="chevron-down" :size="17" />
+          </summary>
+          <div class="bench-sizes">
+            <a
+              v-for="row in sizes"
+              :key="row.file"
+              class="bench-size"
+              :href="row.url"
+              :title="t(`Download ${row.file}`, `下载 ${row.file}`)"
+            >
+              <span class="bench-size__label">{{ row.label }}</span>
+              <span class="bench-size__track"><span class="bench-size__fill" :style="{ width: `${row.width}%` }" /></span>
+              <span class="bench-size__value">{{ row.mb }} MB</span>
+            </a>
+          </div>
+        </details>
+      </div>
+
+      <div class="bench-env">
+        <div v-for="item in envItems" :key="item.label" class="bench-env__item">
+          <span class="bench-env__label">{{ item.label }}</span>
+          <span class="bench-env__value">{{ item.value }}</span>
         </div>
       </div>
-      <p v-else class="footnote">{{ t('Run tools/rgbench to fill this report.', '运行 tools/rgbench 生成数据。') }}</p>
 
-      <details class="all-ops">
-        <summary>{{ t('All operations', '完整数据') }}</summary>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>{{ t('Engine', '数据库') }}</th>
-                <th v-for="metric in metrics" :key="metric.key">{{ metric.short }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="engine in engines" :key="engine.id">
-                <td>
-                  <i class="dot" :style="{ background: ENGINE_COLORS[engine.id] }" />
-                  {{ engine.label }} <span class="muted" :title="engine.version">{{ versionLabel(engine) }}</span>
-                </td>
-                <td v-for="metric in metrics" :key="metric.key" class="num">
-                  {{ fmtMs(valueFor(engine.id, metric.key)) }}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </details>
-
-      <div class="env">
-        <div class="env-item"><b>{{ t('Machine', '机器') }}</b> Windows 11 · WSL2 · 12 GB RAM · 6 vCPU</div>
-        <div class="env-item"><b>{{ t('Table', '表结构') }}</b> id, user_id, status, amount, created_at, note</div>
-        <div class="env-item"><b>{{ t('Data', '数据') }}</b> 1,000,000 / 10,000,000 rows · index (status, created_at)</div>
-        <div class="env-item"><b>{{ t('Engines', '数据库') }}</b> {{ engines.map((e) => e.label).join(' · ') }}</div>
-        <div class="env-item"><b>{{ t('Method', '方法') }}</b> 1 warm-up + 3 runs, median · <code>tools/rgbench</code></div>
-      </div>
-      <p class="footnote">
-        {{ t(
-          'Databases ran one at a time in Docker on one machine, each with a warm-up; numbers are indicative, not production absolutes.',
-          '各数据库在 Docker 中逐个单独启动并预热后测量。数据用于横向对比，不代表生产服务器上的绝对值。'
-        ) }}
+      <p class="bench-footnote">
+        {{
+          t(
+            'SQL Server, MariaDB and Redis are not part of this run. Databases ran one at a time in Docker on one machine; numbers are indicative comparisons, not production guarantees.',
+            '本次测试不包含 SQL Server、MariaDB 与 Redis。各数据库在同一台机器的 Docker 中依次运行，数据用于横向参考，不代表生产环境的绝对性能。',
+          )
+        }}
       </p>
-      <p class="footnote">
-        {{ t(
-          'SQL Server, MariaDB and Redis are not part of this run.',
-          '本次未测试 SQL Server、MariaDB 与 Redis。'
-        ) }}
-      </p>
-    </section>
-  </div>
+    </div>
+  </section>
 </template>
 
 <style scoped>
-.report {
+.rg-bench {
+  padding: 92px 0 88px;
+  border-top: 1px solid var(--rg-line);
+  border-bottom: 1px solid var(--rg-line);
+  background: var(--rg-bg-alt);
+  scroll-margin-top: 64px;
+}
+
+.bench-controls {
   display: flex;
-  flex-direction: column;
-  gap: 3rem;
-  margin-top: 1rem;
-}
-
-.block-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 1rem;
-  border-bottom: 1px solid var(--vp-c-border);
-  padding-bottom: 0.5rem;
-}
-
-.block-head h2 {
-  margin: 0;
-  font-size: 1.35rem;
-  letter-spacing: -0.01em;
-}
-
-.muted {
-  color: var(--vp-c-text-mute);
-  font-size: 0.78rem;
-  font-weight: 400;
-}
-
-.lede {
-  margin: 0.75rem 0 1.25rem;
-  color: var(--vp-c-text-2);
-  font-size: 0.9rem;
-}
-
-.size-grid {
-  display: grid;
-  grid-template-columns: 170px minmax(0, 1fr);
-  gap: 1.5rem;
+  flex-wrap: wrap;
   align-items: center;
+  gap: 10px 14px;
+  margin-top: 18px;
 }
 
-.stat {
-  border: 1px solid var(--vp-c-border);
+.bench-seg {
+  display: inline-flex;
+  padding: 3px;
+  border: 1px solid var(--rg-line);
   border-radius: 10px;
-  padding: 1rem 1.1rem;
-  background: var(--vp-c-bg-alt);
+  background: var(--rg-surface);
 }
 
-.stat-value {
-  font-size: 2.4rem;
-  font-weight: 650;
-  letter-spacing: -0.04em;
-  color: var(--vp-c-text-1);
-  line-height: 1;
+.bench-seg button {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--rg-muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color 0.16s ease,
+    color 0.16s ease;
 }
 
-.stat-unit {
-  margin-left: 0.25rem;
-  color: var(--vp-c-text-mute);
-  font-size: 0.8rem;
+.bench-seg button:hover {
+  color: var(--rg-ink);
 }
 
-.stat-label {
-  display: block;
-  margin-top: 0.45rem;
-  color: var(--vp-c-text-2);
-  font-size: 0.76rem;
+.bench-seg button.is-active {
+  background: var(--rg-ink);
+  color: var(--rg-bg);
 }
 
-.size-bars,
-.metric-bars {
+.bench-controls__meta {
+  color: var(--rg-faint);
+  font-family: var(--rg-font-mono);
+  font-size: 10.5px;
+}
+
+/* Headline facts */
+.bench-facts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 40px;
+}
+
+.bench-fact {
   display: flex;
   flex-direction: column;
-  gap: 0.45rem;
+  min-width: 0;
+  padding: 18px 18px 17px;
+  border: 1px solid var(--rg-line);
+  border-radius: 14px;
+  background: var(--rg-surface);
 }
 
-.bar-row {
-  display: grid;
-  grid-template-columns: 130px minmax(60px, 1fr) 72px;
-  align-items: center;
-  gap: 0.6rem;
-  font-size: 0.76rem;
+.bench-fact__label {
+  color: var(--rg-muted);
+  font-size: 11.5px;
+  font-weight: 550;
 }
 
-.bar-label {
-  color: var(--vp-c-text-2);
+.bench-fact__value {
+  margin-top: 12px;
+  color: var(--rg-ink);
+  font-family: var(--rg-font-mono);
+  font-size: clamp(1.45rem, 2.2vw, 1.85rem);
+  font-weight: 650;
+  letter-spacing: -0.045em;
+  line-height: 1.1;
   white-space: nowrap;
+}
+
+.bench-fact__value small {
+  color: var(--rg-muted);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.bench-fact__note {
+  margin-top: 7px;
   overflow: hidden;
+  color: var(--rg-faint);
+  font-size: 11px;
+  line-height: 1.45;
   text-overflow: ellipsis;
 }
 
-.bar-label.engine {
-  display: flex;
-  align-items: center;
-  gap: 0.35rem;
+.bench-fact--accent {
+  border-color: transparent;
+  background:
+    radial-gradient(120% 150% at 100% 0%, rgb(255 255 255 / 20%), transparent 55%),
+    var(--rg-accent);
+  box-shadow: 0 16px 30px -20px rgb(230 80 18 / 70%);
 }
 
-.bar-label em {
-  font-style: normal;
-  font-size: 0.62rem;
-  color: var(--vp-c-accent);
-  border: 1px solid var(--vp-c-accent);
-  border-radius: 999px;
-  padding: 0 0.3rem;
-  line-height: 1.3;
+.bench-fact--accent .bench-fact__label,
+.bench-fact--accent .bench-fact__note,
+.bench-fact--accent .bench-fact__value small {
+  color: rgb(255 255 255 / 78%);
 }
 
-.bar-track {
-  display: block;
-  height: 8px;
-  background: var(--vp-c-bg-soft);
-  border-radius: 999px;
-  overflow: hidden;
-}
-
-.bar-fill {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: var(--vp-c-accent);
-  transition: width 0.25s ease;
-}
-
-.bar-value {
-  text-align: right;
-  color: var(--vp-c-text-1);
-  font-variant-numeric: tabular-nums;
-  font-size: 0.72rem;
-}
-
-.size-link {
-  color: inherit;
-  text-decoration: none;
-}
-
-.size-link:hover {
-  color: var(--vp-c-text-1);
-  text-decoration: none;
-}
-
-.size-link:hover .bar-label {
-  color: var(--vp-c-accent);
-}
-
-.size-link .bar-track {
-  transition: background-color 0.15s ease;
-}
-
-.size-link:hover .bar-track {
-  background: var(--vp-c-accent-soft);
-}
-
-.dot {
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex: none;
-}
-
-.dataset-toggle {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  margin-bottom: 1rem;
-}
-
-.dataset-toggle button {
-  border: 1px solid var(--vp-c-border);
-  background: transparent;
-  color: var(--vp-c-text-2);
-  border-radius: 999px;
-  padding: 0.2rem 0.7rem;
-  font-size: 0.75rem;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.dataset-toggle button.active {
-  background: var(--vp-c-accent-bg);
-  border-color: var(--vp-c-accent-bg);
+.bench-fact--accent .bench-fact__value {
   color: #fff;
 }
 
-.dataset-toggle .rows {
-  margin-left: auto;
+/* Metric cards */
+.bench-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
 }
 
-.metric-grid {
+.bench-card {
+  min-width: 0;
+  padding: 18px 18px 16px;
+  border: 1px solid var(--rg-line);
+  border-radius: 14px;
+  background: var(--rg-surface);
+}
+
+.bench-card__head {
+  margin-bottom: 16px;
+}
+
+.bench-card__head h3 {
+  margin: 0;
+  color: var(--rg-ink);
+  font-size: 13.5px;
+  font-weight: 660;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+}
+
+.bench-card__head span {
+  display: block;
+  margin-top: 3px;
+  color: var(--rg-faint);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.bench-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bench-bar {
+  display: grid;
+  grid-template-columns: 108px minmax(40px, 1fr) 60px;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.bench-bar__label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--rg-text);
+}
+
+.bench-bar__label > i {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.bench-bar__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bench-bar__label em {
+  flex: none;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--rg-accent-soft);
+  color: var(--rg-accent-text);
+  font-family: var(--rg-font-mono);
+  font-size: 8px;
+  font-style: normal;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.bench-bar__track {
+  display: block;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--rg-track);
+}
+
+.bench-bar__fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  opacity: 0.9;
+  transition: width 0.25s ease;
+}
+
+.bench-bar__value {
+  color: var(--rg-ink);
+  font-family: var(--rg-font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.bench-bar__value small {
+  margin-left: 2px;
+  color: var(--rg-faint);
+  font-size: 8.5px;
+}
+
+.bench-empty {
+  margin: 24px 0 0;
+  color: var(--rg-muted);
+  font-size: 13px;
+}
+
+/* Expandable tables */
+.bench-details {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1rem;
+  gap: 12px;
+  margin-top: 12px;
 }
 
-.metric-card {
-  border: 1px solid var(--vp-c-border);
-  border-radius: 10px;
-  padding: 0.8rem 0.9rem;
-  background: var(--vp-c-bg);
+.bench-detail {
+  border: 1px solid var(--rg-line);
+  border-radius: 14px;
+  background: var(--rg-surface);
 }
 
-.metric-head {
+.bench-detail summary {
   display: flex;
+  align-items: center;
   justify-content: space-between;
-  margin-bottom: 0.6rem;
-}
-
-.metric-name {
-  font-size: 0.8rem;
-  font-weight: 600;
-  color: var(--vp-c-text-1);
-}
-
-.metric-hint {
-  font-size: 0.68rem;
-  color: var(--vp-c-text-mute);
-}
-
-.all-ops {
-  margin-top: 1.5rem;
-  border-top: 1px solid var(--vp-c-border);
-  padding-top: 0.8rem;
-}
-
-.all-ops summary {
+  gap: 12px;
+  padding: 14px 18px;
+  border-radius: 14px;
   cursor: pointer;
-  font-size: 0.8rem;
-  color: var(--vp-c-text-2);
-  user-select: none;
+  list-style: none;
 }
 
-.table-wrap {
+.bench-detail summary::-webkit-details-marker {
+  display: none;
+}
+
+.bench-detail summary:hover {
+  background: var(--rg-hover);
+}
+
+.bench-detail summary:focus-visible {
+  outline: 2px solid var(--rg-accent);
+  outline-offset: 2px;
+}
+
+.bench-detail summary span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bench-detail summary b {
+  color: var(--rg-ink);
+  font-size: 13px;
+  font-weight: 640;
+}
+
+.bench-detail summary small {
+  color: var(--rg-faint);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.bench-detail summary :deep(.rg-icon) {
+  flex: none;
+  color: var(--rg-muted);
+  transition: transform 0.18s ease;
+}
+
+.bench-detail[open] summary {
+  border-bottom: 1px solid var(--rg-line);
+  border-radius: 14px 14px 0 0;
+}
+
+.bench-detail[open] summary :deep(.rg-icon) {
+  transform: rotate(180deg);
+}
+
+.bench-table-wrap {
+  padding: 6px 10px 10px;
   overflow-x: auto;
-  margin-top: 0.7rem;
 }
 
-.all-ops table {
+.bench-table-wrap table {
+  display: table;
   width: 100%;
-  font-size: 0.74rem;
   border-collapse: collapse;
+  font-size: 11.5px;
 }
 
-.all-ops th,
-.all-ops td {
-  padding: 0.35rem 0.5rem;
-  border-bottom: 1px solid var(--vp-c-border);
+.bench-table-wrap th,
+.bench-table-wrap td {
+  padding: 8px 8px;
+  border-bottom: 1px solid var(--rg-line-soft);
   text-align: left;
   white-space: nowrap;
 }
 
-.all-ops th {
-  color: var(--vp-c-text-mute);
+.bench-table-wrap th {
+  color: var(--rg-faint);
+  font-family: var(--rg-font-mono);
+  font-size: 9.5px;
   font-weight: 500;
+  letter-spacing: 0.02em;
 }
 
-.all-ops .num {
-  text-align: right;
+.bench-table-wrap tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.bench-table-wrap td {
+  color: var(--rg-text);
+  font-family: var(--rg-font-mono);
+  font-size: 10.5px;
   font-variant-numeric: tabular-nums;
 }
 
-.env {
+.bench-table-wrap .is-num {
+  text-align: right;
+}
+
+.bench-table-wrap td > i {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  border-radius: 50%;
+  vertical-align: 1px;
+}
+
+.bench-table-engine {
+  color: var(--rg-ink);
+  font-family: var(--rg-font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.bench-table-version {
+  margin-left: 5px;
+  color: var(--rg-faint);
+  font-size: 9px;
+}
+
+.bench-sizes {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 18px 16px;
+}
+
+.bench-size {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.4rem 1rem;
-  margin-top: 1.2rem;
-  padding: 0.9rem 1rem;
-  border-radius: 10px;
-  background: var(--vp-c-bg-soft);
-  font-size: 0.72rem;
-  color: var(--vp-c-text-2);
+  grid-template-columns: 128px minmax(40px, 1fr) 62px;
+  align-items: center;
+  gap: 10px;
+  color: var(--rg-text);
+  font-size: 11.5px;
+  text-decoration: none;
 }
 
-.runtime {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem 1.6rem;
-  margin-top: 1rem;
-  padding: 0.7rem 0.9rem;
-  border: 1px solid var(--vp-c-border);
-  border-radius: 10px;
+.bench-size:hover {
+  color: var(--rg-ink);
+  text-decoration: none;
 }
 
-.runtime-item {
-  display: flex;
-  align-items: baseline;
-  gap: 0.4rem;
-  font-size: 0.74rem;
-  color: var(--vp-c-text-2);
+.bench-size__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.runtime-item b {
-  color: var(--vp-c-text-1);
-  font-size: 0.85rem;
-}
-
-.runtime-label {
-  color: var(--vp-c-text-mute);
-  font-size: 0.68rem;
-}
-
-.env b {
+.bench-size__track {
   display: block;
-  color: var(--vp-c-text-mute);
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--rg-track);
+}
+
+.bench-size__fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--rg-accent);
+  opacity: 0.85;
+}
+
+.bench-size:hover .bench-size__fill {
+  opacity: 1;
+}
+
+.bench-size__value {
+  color: var(--rg-muted);
+  font-family: var(--rg-font-mono);
+  font-size: 10px;
+  text-align: right;
+}
+
+/* Environment card */
+.bench-env {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 18px 22px;
+  margin-top: 12px;
+  padding: 18px 20px;
+  border: 1px solid var(--rg-line);
+  border-radius: 14px;
+  background: var(--rg-surface);
+}
+
+.bench-env__item {
+  min-width: 0;
+}
+
+.bench-env__label {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--rg-faint);
+  font-family: var(--rg-font-mono);
+  font-size: 9px;
   font-weight: 500;
-  font-size: 0.66rem;
-  margin-bottom: 0.1rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
-code {
-  background: var(--vp-c-bg-alt);
-  border-radius: 4px;
-  padding: 0.05rem 0.3rem;
-  font-size: 0.9em;
+.bench-env__value {
+  display: block;
+  color: var(--rg-muted);
+  font-size: 11.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
 }
 
-.footnote {
-  margin: 0.8rem 0 0;
-  color: var(--vp-c-text-mute);
-  font-size: 0.7rem;
-  line-height: 1.6;
+.bench-footnote {
+  margin: 16px 0 0;
+  color: var(--rg-faint);
+  font-size: 11px;
+  line-height: 1.65;
 }
 
-@media (max-width: 860px) {
-  .size-grid,
-  .metric-grid,
-  .env {
-    grid-template-columns: minmax(0, 1fr);
+@media (max-width: 1120px) {
+  .bench-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .bar-row {
-    grid-template-columns: 105px minmax(40px, 1fr) 62px;
+  .bench-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .bench-env {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .rg-bench {
+    padding: 72px 0 68px;
+  }
+
+  .bench-details {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 680px) {
+  .rg-bench {
+    padding: 56px 0 52px;
+  }
+
+  .bench-facts,
+  .bench-metrics {
+    grid-template-columns: minmax(0, 1fr);
+    margin-top: 28px;
+  }
+
+  .bench-metrics {
+    margin-top: 12px;
+  }
+
+  .bench-env {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .bench-bar {
+    grid-template-columns: 100px minmax(40px, 1fr) 58px;
+  }
+
+  .bench-size {
+    grid-template-columns: 108px minmax(40px, 1fr) 56px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .size-link .bar-track {
+  .bench-bar__fill,
+  .bench-seg button,
+  .bench-detail summary :deep(.rg-icon) {
     transition: none;
   }
 }

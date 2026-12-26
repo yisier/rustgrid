@@ -2,7 +2,8 @@ import { defineClientConfig } from 'vuepress/client'
 import BenchReport from './components/BenchReport.vue'
 import DownloadMenu from './components/DownloadMenu.vue'
 import AdSlot from './components/AdSlot.vue'
-import AdLayout from './layouts/Layout.vue'
+import SiteLayout from './layouts/Layout.vue'
+import NotFound from './layouts/NotFound.vue'
 import { initAnalytics } from './analytics'
 import './styles/index.scss'
 
@@ -29,6 +30,7 @@ export default defineClientConfig({
     }
   },
   layouts: {
-    Layout: AdLayout,
+    Layout: SiteLayout,
+    NotFound,
   },
 })

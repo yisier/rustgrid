@@ -75,11 +75,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div id="download" ref="root" class="rg-download">
+  <div ref="root" class="rg-download">
     <div class="rg-download__bar">
       <a class="rg-download__main" :href="mainUrl">
         <span class="rg-download__logo">
-          <img :src="logoUrl" alt="" />
+          <img :src="logoUrl" alt="" width="28" height="28" />
         </span>
         <span class="rg-download__copy">
           <span class="rg-download__title">{{ t('Download RustGrid', '下载 RustGrid') }}</span>
@@ -153,7 +153,7 @@ onBeforeUnmount(() => {
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
-              stroke-width="2"
+              stroke-width="1.9"
               stroke-linecap="round"
               stroke-linejoin="round"
             >
@@ -173,71 +173,69 @@ onBeforeUnmount(() => {
   position: relative;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  margin: 0 auto 2.75rem;
+  align-items: flex-start;
   width: 100%;
+  max-width: 348px;
 }
 
 .rg-download__bar {
   display: flex;
   align-items: stretch;
-  width: min(100%, 460px);
-  border: 1px solid var(--vp-c-border);
-  border-radius: 26px;
-  background: var(--vp-c-bg-alt);
-  box-shadow: 0 10px 30px rgb(15 23 42 / 12%);
+  width: 100%;
   overflow: hidden;
+  border-radius: 12px;
+  background: var(--rg-accent);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 18%),
+    0 12px 28px -14px rgb(230 80 18 / 62%);
   transition:
-    border-color 0.2s ease,
-    box-shadow 0.2s ease;
+    background-color 0.18s ease,
+    box-shadow 0.18s ease,
+    transform 0.18s ease;
 }
 
 .rg-download__bar:hover {
-  border-color: var(--vp-c-accent);
-  box-shadow: 0 12px 32px rgb(37 99 235 / 16%);
+  background: var(--rg-accent-hover);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 16%),
+    0 16px 32px -14px rgb(230 80 18 / 68%);
+  transform: translateY(-1px);
 }
 
 .rg-download__main {
   display: flex;
-  align-items: center;
-  gap: 0.85rem;
   flex: 1;
+  align-items: center;
+  gap: 11px;
   min-width: 0;
-  padding: 0.75rem 1.1rem 0.75rem 0.85rem;
-  color: var(--vp-c-text-1);
+  padding: 9px 14px 9px 10px;
+  color: #fff;
   text-decoration: none;
+  transition: background-color 0.16s ease;
 }
 
 .rg-download__main:hover {
-  color: var(--vp-c-text-1);
+  background: rgb(0 0 0 / 9%);
+  color: #fff;
   text-decoration: none;
-  background: var(--vp-c-accent-soft);
 }
 
 .rg-download__logo {
   display: grid;
-  place-items: center;
-  width: 46px;
-  height: 46px;
   flex: none;
-  border-radius: 13px;
-  background: linear-gradient(145deg, #dbeafe, #eff6ff);
-  border: 1px solid rgb(37 99 235 / 15%);
-}
-
-html.dark .rg-download__logo {
-  background: linear-gradient(145deg, #1e3a8a, #172554);
-  border-color: rgb(96 165 250 / 25%);
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 14%);
 }
 
 .rg-download__logo img {
   display: block;
-  width: 32px;
-  height: 32px;
-  margin: 0;
-  border: 0;
-  border-radius: 0;
-  box-shadow: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 5px;
 }
 
 .rg-download__copy {
@@ -250,50 +248,49 @@ html.dark .rg-download__logo {
 }
 
 .rg-download__title {
-  font-size: 1.12rem;
-  font-weight: 700;
+  color: #fff;
+  font-size: 14.5px;
+  font-weight: 690;
   letter-spacing: -0.01em;
-  color: var(--vp-c-text-1);
 }
 
 .rg-download__subtitle {
-  margin-top: 0.22rem;
-  font-size: 0.8rem;
-  color: var(--vp-c-text-2);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
   max-width: 100%;
+  margin-top: 2px;
+  overflow: hidden;
+  color: rgb(255 255 255 / 82%);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .rg-download__toggle {
   display: grid;
-  place-items: center;
-  width: 58px;
   flex: none;
+  place-items: center;
+  width: 46px;
+  padding: 0;
   border: 0;
-  border-left: 1px solid var(--vp-c-border);
+  border-left: 1px solid rgb(255 255 255 / 24%);
   background: transparent;
-  color: var(--vp-c-text-2);
+  color: #fff;
   cursor: pointer;
-  transition:
-    background-color 0.15s ease,
-    color 0.15s ease;
+  transition: background-color 0.16s ease;
 }
 
 .rg-download__toggle:hover {
-  background: var(--vp-c-accent-soft);
-  color: var(--vp-c-accent);
+  background: rgb(0 0 0 / 10%);
 }
 
 .rg-download__toggle:focus-visible {
-  outline: 2px solid var(--vp-c-accent);
-  outline-offset: -3px;
+  outline: 2px solid #fff;
+  outline-offset: -4px;
 }
 
 .rg-download__chevron {
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   transition: transform 0.2s ease;
 }
 
@@ -302,59 +299,63 @@ html.dark .rg-download__logo {
 }
 
 .rg-download__menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 45;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  width: min(100%, 470px);
-  margin-top: 0.65rem;
-  padding: 0.45rem;
-  border: 1px solid var(--vp-c-border);
-  border-radius: 18px;
-  background: var(--vp-c-bg-alt);
-  box-shadow: 0 18px 46px rgb(15 23 42 / 20%);
+  width: min(360px, calc(100vw - 32px));
+  padding: 6px;
+  border: 1px solid var(--rg-line);
+  border-radius: 14px;
+  background: var(--rg-surface);
+  box-shadow: var(--rg-shadow-lg);
   text-align: left;
-}
-
-html.dark .rg-download__menu {
-  background: #18181b;
-  box-shadow: 0 18px 46px rgb(0 0 0 / 45%);
 }
 
 .rg-download__item {
   display: grid;
-  grid-template-columns: 38px minmax(0, 1fr) 26px;
+  grid-template-columns: 32px minmax(0, 1fr) 24px;
   align-items: center;
-  gap: 0.75rem;
-  padding: 0.62rem 0.7rem;
-  border-radius: 12px;
-  color: var(--vp-c-text-1);
+  gap: 10px;
+  padding: 8px 9px;
+  border-radius: 9px;
+  color: var(--rg-ink);
   text-decoration: none;
-  transition: background-color 0.15s ease;
+  transition: background-color 0.14s ease;
 }
 
 .rg-download__item:hover {
-  background: var(--vp-c-accent-soft);
-  color: var(--vp-c-text-1);
+  background: var(--rg-hover);
+  color: var(--rg-ink);
   text-decoration: none;
 }
 
 .rg-download__item:focus-visible {
-  outline: 2px solid var(--vp-c-accent);
+  outline: 2px solid var(--rg-accent);
   outline-offset: -2px;
 }
 
 .rg-download__os {
   display: grid;
   place-items: center;
-  width: 34px;
-  height: 34px;
-  color: var(--vp-c-text-1);
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  background: var(--rg-bg-alt);
+  color: var(--rg-ink);
 }
 
 .rg-download__os svg {
   display: block;
-  width: 26px;
-  height: 26px;
+  width: 20px;
+  height: 20px;
+}
+
+.rg-download__os.is-macos {
+  color: var(--rg-ink);
 }
 
 .rg-download__item-copy {
@@ -365,65 +366,59 @@ html.dark .rg-download__menu {
 }
 
 .rg-download__item-title {
-  font-size: 0.92rem;
+  color: var(--rg-ink);
+  font-size: 13px;
   font-weight: 600;
-  color: var(--vp-c-text-1);
 }
 
 .rg-download__item-meta {
-  margin-top: 0.12rem;
-  font-size: 0.73rem;
-  color: var(--vp-c-text-mute);
+  margin-top: 1px;
+  color: var(--rg-muted);
+  font-family: var(--rg-font-mono);
+  font-size: 10.5px;
   font-variant-numeric: tabular-nums;
 }
 
 .rg-download__action {
   display: grid;
   place-items: center;
-  color: var(--vp-c-text-mute);
-  transition: color 0.15s ease;
+  color: var(--rg-faint);
+  transition: color 0.14s ease;
 }
 
 .rg-download__action svg {
-  width: 20px;
-  height: 20px;
+  width: 17px;
+  height: 17px;
 }
 
 .rg-download__item:hover .rg-download__action {
-  color: var(--vp-c-accent);
+  color: var(--rg-accent-text);
 }
 
 .rg-download-pop-enter-active,
 .rg-download-pop-leave-active {
   transition:
-    opacity 0.16s ease,
-    transform 0.16s ease;
+    opacity 0.15s ease,
+    transform 0.15s ease;
 }
 
 .rg-download-pop-enter-from,
 .rg-download-pop-leave-to {
   opacity: 0;
-  transform: translateY(-6px) scale(0.98);
+  transform: translateY(-5px) scale(0.985);
 }
 
-@media (max-width: 520px) {
-  .rg-download__bar {
-    border-radius: 22px;
-  }
-
-  .rg-download__title {
-    font-size: 1rem;
-  }
-
-  .rg-download__toggle {
-    width: 50px;
+@media (max-width: 420px) {
+  .rg-download {
+    max-width: 100%;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .rg-download__bar,
+  .rg-download__main,
+  .rg-download__toggle,
   .rg-download__chevron,
-  .rg-download__menu,
   .rg-download__item,
   .rg-download__action,
   .rg-download-pop-enter-active,
