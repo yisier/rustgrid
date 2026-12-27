@@ -3,15 +3,16 @@ use std::collections::BTreeSet;
 
 use async_trait::async_trait;
 use futures_util::TryStreamExt;
+use rustgrid_core::read_only::{READ_ONLY_ERROR, sql_is_read_only};
 use rustgrid_core::spatial::decode_sqlserver_spatial;
 use rustgrid_core::{
     BackupObjectKind, CellValue, CheckDef, ColumnDef, ColumnInfo, Connection, DatabaseInfo,
-    DatabaseOptions, DriverId, Error, FilterNode, ForeignKeyDef, IndexColumnDef, IndexDef,
-    ObjectDump, ObjectKind, ObjectPrivilegeRow, PageRequest, PrivilegeCatalog, QueryResult, Result,
-    RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, SequenceInfo,
-    ServerSecurableGrant, TableInfo, TableOptions, TablePage, TableSchema, TableStatus, TriggerDef,
-    UniqueKeyDef, UserAccount, UserDetails, UserEdit, UserEditSection, UserMapping, ViewDetails,
-    ViewEdit, ViewInfo,
+    DatabaseOptions, DriverDialect, DriverId, Error, FilterNode, ForeignKeyDef, IndexColumnDef,
+    IndexDef, ObjectDump, ObjectKind, ObjectPrivilegeRow, PageRequest, PrivilegeCatalog,
+    QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert,
+    RowUpdate, SequenceInfo, ServerSecurableGrant, TableInfo, TableOptions, TablePage, TableSchema,
+    TableStatus, TriggerDef, UniqueKeyDef, UserAccount, UserDetails, UserEdit, UserEditSection,
+    UserMapping, ViewDetails, ViewEdit, ViewInfo,
 };
 use tiberius::{QueryItem, Row, ToSql};
 
@@ -29,6 +30,10 @@ const DEFAULT_SCHEMA: &str = "dbo";
 /// A connected SQL Server session pool, implementing the engine-agnostic [`Connection`].
 pub struct SqlServerConnection {
     pub(crate) pool: bb8::Pool<ConnectionManager>,
+    /// 只读安全模式: every write path and arbitrary SQL that is not provably read-only is
+    /// refused. The TDS `ApplicationIntent=ReadOnly` login flag is only a routing hint, so the
+    /// driver enforces read-only itself.
+    read_only: bool,
     /// The tunnel forwarding this connection, kept alive for as long as the connection is.
     _tunnel: Option<rustgrid_tunnel::Tunnel>,
 }
@@ -36,10 +41,12 @@ pub struct SqlServerConnection {
 impl SqlServerConnection {
     pub(crate) fn new(
         pool: bb8::Pool<ConnectionManager>,
+        read_only: bool,
         tunnel: Option<rustgrid_tunnel::Tunnel>,
     ) -> Self {
         Self {
             pool,
+            read_only,
             _tunnel: tunnel,
         }
     }
@@ -352,6 +359,26 @@ impl SqlServerConnection {
     }
 }
 
+/// Refuse a write operation in 只读安全模式. SQL Server has no session-level read-only switch
+/// (the TDS ApplicationIntent flag is only a routing hint), so the driver blocks every write
+/// path itself.
+pub(crate) fn ensure_writable(read_only: bool) -> Result<()> {
+    if read_only {
+        return Err(Error::Query(READ_ONLY_ERROR.to_string()));
+    }
+    Ok(())
+}
+
+/// Refuse arbitrary SQL that is not provably read-only in 只读安全模式. Batches with dynamic
+/// SQL, procedure calls or anything the parser cannot classify are refused along with plain
+/// writes.
+pub(crate) fn ensure_sql_read_only(read_only: bool, sql: &str) -> Result<()> {
+    if read_only && !sql_is_read_only(sql, DriverDialect::SqlServer) {
+        return Err(Error::Query(READ_ONLY_ERROR.to_string()));
+    }
+    Ok(())
+}
+
 #[async_trait]
 impl Connection for SqlServerConnection {
     fn driver_id(&self) -> DriverId {
@@ -559,6 +586,7 @@ impl Connection for SqlServerConnection {
     }
 
     async fn update_rows(&self, database: &str, table: &str, updates: &[RowUpdate]) -> Result<()> {
+        ensure_writable(self.read_only)?;
         if updates.is_empty() {
             return Ok(());
         }
@@ -590,6 +618,7 @@ impl Connection for SqlServerConnection {
     }
 
     async fn insert_rows(&self, database: &str, table: &str, rows: &[RowInsert]) -> Result<()> {
+        ensure_writable(self.read_only)?;
         if rows.is_empty() {
             return Ok(());
         }
@@ -656,6 +685,7 @@ impl Connection for SqlServerConnection {
         table: &str,
         keys: &[Vec<(String, Option<String>)>],
     ) -> Result<()> {
+        ensure_writable(self.read_only)?;
         if keys.is_empty() {
             return Ok(());
         }
@@ -684,6 +714,7 @@ impl Connection for SqlServerConnection {
     }
 
     async fn execute_query(&self, database: Option<&str>, sql: &str) -> Result<QueryResult> {
+        ensure_sql_read_only(self.read_only, sql)?;
         let mut client = self.acquire().await?;
         if let Some(database) = database {
             use_database(&mut client, database).await?;
@@ -741,6 +772,7 @@ impl Connection for SqlServerConnection {
         database: Option<&str>,
         sql: &str,
     ) -> Result<Vec<QueryResult>> {
+        ensure_sql_read_only(self.read_only, sql)?;
         let mut client = self.acquire().await?;
         if let Some(database) = database {
             use_database(&mut client, database).await?;
@@ -768,6 +800,7 @@ impl Connection for SqlServerConnection {
     }
 
     async fn create_database(&self, name: &str, options: &DatabaseOptions) -> Result<()> {
+        ensure_writable(self.read_only)?;
         let sql = create_database_sql(name, options);
         if !sql.is_empty() {
             self.execute_batch(None, &sql).await?;
@@ -785,6 +818,7 @@ impl Connection for SqlServerConnection {
     }
 
     async fn drop_database(&self, name: &str) -> Result<()> {
+        ensure_writable(self.read_only)?;
         let name = quote_identifier(name);
         let sql = format!(
             "ALTER DATABASE {name} SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE {name}"
@@ -793,18 +827,21 @@ impl Connection for SqlServerConnection {
     }
 
     async fn drop_table(&self, database: &str, table: &str) -> Result<()> {
+        ensure_writable(self.read_only)?;
         let (schema, bare) = self.resolve_object(database, table).await?;
         let sql = format!("DROP TABLE {}", qualified_name(database, &schema, &bare));
         self.execute_batch(None, &sql).await
     }
 
     async fn empty_table(&self, database: &str, table: &str) -> Result<()> {
+        ensure_writable(self.read_only)?;
         let (schema, bare) = self.resolve_object(database, table).await?;
         let sql = format!("DELETE FROM {}", qualified_name(database, &schema, &bare));
         self.execute_batch(None, &sql).await
     }
 
     async fn truncate_table(&self, database: &str, table: &str) -> Result<()> {
+        ensure_writable(self.read_only)?;
         let (schema, bare) = self.resolve_object(database, table).await?;
         let sql = format!(
             "TRUNCATE TABLE {}",
@@ -814,6 +851,7 @@ impl Connection for SqlServerConnection {
     }
 
     async fn rename_table(&self, database: &str, table: &str, new_name: &str) -> Result<()> {
+        ensure_writable(self.read_only)?;
         let (schema, bare) = self.resolve_object(database, table).await?;
         // sp_rename takes `schema.old` and a bare new name; names cannot be parameterized.
         let sql = format!(
@@ -832,6 +870,7 @@ impl Connection for SqlServerConnection {
         new_name: &str,
         include_data: bool,
     ) -> Result<()> {
+        ensure_writable(self.read_only)?;
         let (schema, bare) = self.resolve_object(database, table).await?;
         let (new_schema, new_bare) = match split_schema(new_name) {
             Some((new_schema, new_bare)) => (new_schema.to_string(), new_bare.to_string()),
@@ -1075,6 +1114,7 @@ impl Connection for SqlServerConnection {
         original: &DatabaseOptions,
         modified: &DatabaseOptions,
     ) -> Result<()> {
+        ensure_writable(self.read_only)?;
         let sql = alter_database_sql(name, original, modified);
         if !sql.is_empty() {
             self.execute_batch(None, &sql).await?;
@@ -1120,6 +1160,7 @@ impl Connection for SqlServerConnection {
     }
 
     async fn create_schema(&self, database: &str, schema: &str) -> Result<()> {
+        ensure_writable(self.read_only)?;
         let sql = format!(
             "USE {}; EXEC('CREATE SCHEMA {}')",
             quote_identifier(database),
@@ -1129,6 +1170,7 @@ impl Connection for SqlServerConnection {
     }
 
     async fn drop_schema(&self, database: &str, schema: &str) -> Result<()> {
+        ensure_writable(self.read_only)?;
         let sql = format!(
             "USE {}; EXEC('DROP SCHEMA {}')",
             quote_identifier(database),
@@ -1184,6 +1226,7 @@ impl Connection for SqlServerConnection {
         modified: &SequenceInfo,
         reset: bool,
     ) -> Result<()> {
+        ensure_writable(self.read_only)?;
         for statement in crate::sequence::sequence_update_sql(database, original, modified, reset) {
             self.execute_batch(Some(database), &statement).await?;
         }
@@ -1346,6 +1389,7 @@ impl Connection for SqlServerConnection {
     }
 
     async fn restore_object(&self, database: &str, object: &ObjectDump) -> Result<()> {
+        ensure_writable(self.read_only)?;
         // `object.name` may be schema-qualified (`dbo.users`); split it back apart.
         let (schema, object_name) = match object.kind {
             BackupObjectKind::Table | BackupObjectKind::View => self
@@ -1644,6 +1688,7 @@ impl Connection for SqlServerConnection {
         original: Option<&TableSchema>,
         modified: &TableSchema,
     ) -> Result<()> {
+        ensure_writable(self.read_only)?;
         let sql = self.table_schema_sql(database, table, original, modified);
         if !sql.trim().is_empty() {
             self.execute_batch(Some(database), &sql).await?;
@@ -1732,6 +1777,7 @@ impl Connection for SqlServerConnection {
         original: Option<&str>,
         edit: &ViewEdit,
     ) -> Result<()> {
+        ensure_writable(self.read_only)?;
         let (schema, original) = match original {
             Some(name) => self
                 .resolve_object(database, name)
@@ -1758,6 +1804,7 @@ impl Connection for SqlServerConnection {
     }
 
     async fn drop_view(&self, database: &str, name: &str) -> Result<()> {
+        ensure_writable(self.read_only)?;
         let (schema, name) = self
             .resolve_object(database, name)
             .await
@@ -1871,6 +1918,7 @@ impl Connection for SqlServerConnection {
         original: Option<(&str, RoutineKind)>,
         edit: &RoutineEdit,
     ) -> Result<()> {
+        ensure_writable(self.read_only)?;
         let mut client = self.acquire().await?;
         use_database(&mut client, database).await?;
         if let Some((name, kind)) = original {
@@ -1895,6 +1943,7 @@ impl Connection for SqlServerConnection {
     }
 
     async fn drop_routine(&self, database: &str, kind: RoutineKind, name: &str) -> Result<()> {
+        ensure_writable(self.read_only)?;
         let (schema, name) = self
             .resolve_object(database, name)
             .await
@@ -1949,10 +1998,12 @@ impl Connection for SqlServerConnection {
     }
 
     async fn save_user(&self, edit: &UserEdit) -> Result<()> {
+        ensure_writable(self.read_only)?;
         user::save_user(self, edit).await
     }
 
     async fn drop_user(&self, user_name: &str, host: &str) -> Result<()> {
+        ensure_writable(self.read_only)?;
         user::drop_user(self, user_name, host).await
     }
 
@@ -1963,6 +2014,7 @@ impl Connection for SqlServerConnection {
         new_user: &str,
         new_host: &str,
     ) -> Result<()> {
+        ensure_writable(self.read_only)?;
         user::rename_user(self, user_name, host, new_user, new_host).await
     }
 
@@ -1988,6 +2040,7 @@ impl Connection for SqlServerConnection {
         name: &str,
         rows: &[ObjectPrivilegeRow],
     ) -> Result<()> {
+        ensure_writable(self.read_only)?;
         user::set_object_privileges(self, database, name, rows).await
     }
 
@@ -4499,5 +4552,24 @@ mod tests {
             create_index_statements("dbo.[t]", &[index]),
             vec!["CREATE CLUSTERED INDEX [ix_code] ON dbo.[t] ([id])".to_string()]
         );
+    }
+
+    #[test]
+    fn read_only_mode_refuses_writes_but_allows_reads() {
+        assert!(ensure_writable(false).is_ok());
+        assert_eq!(
+            ensure_writable(true).unwrap_err().to_string(),
+            READ_ONLY_ERROR
+        );
+        assert!(ensure_sql_read_only(false, "DELETE FROM t").is_ok());
+        assert!(ensure_sql_read_only(true, "SELECT TOP 5 * FROM t").is_ok());
+        assert_eq!(
+            ensure_sql_read_only(true, "DELETE FROM t")
+                .unwrap_err()
+                .to_string(),
+            READ_ONLY_ERROR
+        );
+        assert!(ensure_sql_read_only(true, "EXEC('DROP TABLE t')").is_err());
+        assert!(ensure_sql_read_only(true, "SELECT * INTO copy FROM t").is_err());
     }
 }

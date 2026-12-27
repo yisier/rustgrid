@@ -384,6 +384,8 @@ impl Driver for SqlServerDriver {
         let skip_login_encryption = settings.tls.mode == TlsMode::Disabled
             && option(config, "sqlserver.encryption").as_deref() == Some("none");
         server.encryption(encryption_level(settings.tls.mode, skip_login_encryption));
+        // The TDS login flag is only an ApplicationIntent routing hint (it does not stop writes on
+        // an ordinary server); `SqlServerConnection` enforces 只读安全模式 itself.
         server.readonly(settings.read_only);
 
         // Certificate trust.
@@ -428,7 +430,11 @@ impl Driver for SqlServerDriver {
         }
 
         let pool = builder.build(manager).await.map_err(map_connect_error)?;
-        Ok(Box::new(SqlServerConnection::new(pool, tunnel)))
+        Ok(Box::new(SqlServerConnection::new(
+            pool,
+            settings.read_only,
+            tunnel,
+        )))
     }
 }
 

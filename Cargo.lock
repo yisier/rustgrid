@@ -8174,6 +8174,7 @@ version = "0.1.31"
 dependencies = [
  "async-trait",
  "serde",
+ "sqlparser",
  "thiserror 2.0.20",
 ]
 

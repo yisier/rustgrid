@@ -217,7 +217,8 @@ gpui::actions!(
         GridPrevCell,
         GridFind,
         GridFindNext,
-        GridFindPrev
+        GridFindPrev,
+        GridColumns
     ]
 );
 
@@ -2237,6 +2238,19 @@ struct GridView {
     /// The grid pane's own window-space bounds, so the popup can be clamped inside it.
     grid_pane_bounds: Rc<RefCell<Bounds<Pixels>>>,
 
+    /// Whether the 列列表 quick picker (the `grid.columns` shortcut) is open.
+    columns_open: bool,
+    /// Focus the picker's search field on the next frame, once it is on screen.
+    columns_focus_pending: bool,
+    /// The picker's search text and its shared field.
+    columns_search: String,
+    columns_search_input: Entity<TextInput>,
+    /// The highlighted row of the filtered column list (keyboard Up/Down and Enter).
+    columns_active: usize,
+    /// Scroll position of the picker's column list, so keyboard navigation keeps the active row in
+    /// view.
+    columns_scroll: ScrollHandle,
+
     /// The status bar's SQL line is hand-selectable (drag, double-click to select all, Ctrl+C),
     /// mirroring the database dialog's SQL preview: the laid-out text is kept so a pointer
     /// position maps to a byte offset.
@@ -3535,6 +3549,7 @@ mod form;
 mod geometry_preview;
 mod grid;
 mod grid_cell;
+mod grid_columns;
 mod grid_commit;
 mod grid_document;
 mod grid_document_view;
@@ -5107,7 +5122,23 @@ impl AppView {
         let Some(driver) = self.registry.get(&node.profile.driver) else {
             return true;
         };
+        // 只读安全模式 (Advanced → Read-Only mode) turns every grid read-only the same way an
+        // engine whose rows cannot be edited does: the toolbar offers Refresh and 只读 instead of
+        // edit/insert/delete actions. The driver itself also refuses writes on the wire.
+        if capability == DriverCapability::ReadOnlyGrid && node.profile.settings.read_only {
+            return true;
+        }
         driver.capabilities_for(&node.profile).has(capability)
+    }
+
+    /// Whether the connection profile with `connection_id` was saved in 只读安全模式 (Advanced →
+    /// Read-Only mode). Empty ids (query results, previews) are never read-only profiles.
+    fn connection_is_read_only(&self, connection_id: &str) -> bool {
+        !connection_id.is_empty()
+            && self
+                .connections
+                .iter()
+                .any(|node| node.profile.id == connection_id && node.profile.settings.read_only)
     }
 
     /// Whether the connection may open the table designer (the MySQL driver's StarRocks
@@ -5116,6 +5147,9 @@ impl AppView {
         let Some(node) = self.connections.get(connection_index) else {
             return true;
         };
+        if node.profile.settings.read_only {
+            return false;
+        }
         let Some(driver) = self.registry.get(&node.profile.driver) else {
             return true;
         };

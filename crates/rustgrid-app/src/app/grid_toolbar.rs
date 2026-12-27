@@ -94,6 +94,11 @@ impl GridView {
         let key_value = self.state.key_status.is_some();
         // The whole-page JSON view has no cells to search/edit or fields to hide.
         let document_view = self.document_view_active();
+        // 只读安全模式 refuses writes in the driver, so 导入 (which inserts rows) is not offered.
+        let connection_read_only = self.app.upgrade().is_some_and(|app| {
+            app.read(cx)
+                .connection_is_read_only(&self.state.connection_id)
+        });
         div()
             .flex()
             .flex_row()
@@ -189,7 +194,7 @@ impl GridView {
                 "icons/import.svg",
                 t!("grid.import").to_string(),
                 theme.icon_views,
-                !key_value && self.state.sql.is_none(),
+                !key_value && self.state.sql.is_none() && !connection_read_only,
                 false,
                 false,
                 None,
@@ -217,6 +222,12 @@ impl GridView {
     /// the table the grid is showing. Table grids only (SQL result grids have no import target).
     fn open_grid_import(&mut self, cx: &mut Context<'_, Self>) {
         if self.state.sql.is_some() || self.state.key_status.is_some() {
+            return;
+        }
+        if self.app.upgrade().is_some_and(|app| {
+            app.read(cx)
+                .connection_is_read_only(&self.state.connection_id)
+        }) {
             return;
         }
         let connection = self.state.connection.clone();

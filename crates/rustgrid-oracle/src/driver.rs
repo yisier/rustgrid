@@ -319,10 +319,12 @@ impl Driver for OracleDriver {
                         required: false,
                     },
                 ],
-                // Oracle honors the query timeout and the session init SQL; it has no connect
-                // timeout, keep-alive or read-only session setting in this driver.
+                // Oracle honors the query timeout, the session init SQL and 只读安全模式 (enforced
+                // in this driver because Oracle has no session-level read-only switch); it has no
+                // connect timeout or keep-alive.
                 advanced: AdvancedFields {
                     query_timeout: true,
+                    read_only: true,
                     init_sql: true,
                     ..AdvancedFields::NONE
                 },
@@ -409,6 +411,7 @@ impl Driver for OracleDriver {
                 .query_timeout
                 .filter(|seconds| *seconds > 0)
                 .map(Duration::from_secs),
+            settings.read_only,
             tunnel,
         )))
     }
@@ -590,11 +593,12 @@ mod tests {
             form.options[2].visible_when,
             Some(("oracle.connect_type", "connect_string"))
         );
-        // Oracle honors only the query timeout and the session init SQL.
+        // Oracle honors the query timeout, the session init SQL and 只读安全模式.
         assert_eq!(
             form.advanced,
             AdvancedFields {
                 query_timeout: true,
+                read_only: true,
                 init_sql: true,
                 ..AdvancedFields::NONE
             }

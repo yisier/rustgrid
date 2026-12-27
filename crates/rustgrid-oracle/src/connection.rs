@@ -4,12 +4,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use oracledb::{Connection as OracleRawConnection, ToDbValue};
+use rustgrid_core::read_only::{READ_ONLY_ERROR, sql_is_read_only};
 use rustgrid_core::{
-    BackupObjectKind, ColumnInfo, Connection, DatabaseInfo, DatabaseOptions, DriverId, Error,
-    FilterNode, ObjectDump, ObjectKind, ObjectPrivilegeRow, PageRequest, PrivilegeCatalog,
-    QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert,
-    RowUpdate, SequenceInfo, TableInfo, TablePage, TableSchema, TableStatus, UserAccount,
-    UserDetails, UserEdit, UserEditSection, ViewDetails, ViewEdit,
+    BackupObjectKind, ColumnInfo, Connection, DatabaseInfo, DatabaseOptions, DriverDialect,
+    DriverId, Error, FilterNode, ObjectDump, ObjectKind, ObjectPrivilegeRow, PageRequest,
+    PrivilegeCatalog, QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind,
+    RowInsert, RowUpdate, SequenceInfo, TableInfo, TablePage, TableSchema, TableStatus,
+    UserAccount, UserDetails, UserEdit, UserEditSection, ViewDetails, ViewEdit,
 };
 
 use crate::helpers::{
@@ -29,6 +30,9 @@ pub struct OracleConnection {
     init_sql: String,
     /// Per-statement call timeout, when configured.
     query_timeout: Option<Duration>,
+    /// 只读安全模式: every write path and arbitrary SQL that is not provably read-only is
+    /// refused. Oracle has no session-level read-only switch, so the driver enforces it.
+    read_only: bool,
     /// The tunnel forwarding this connection, kept alive for as long as the connection is.
     _tunnel: Option<rustgrid_tunnel::Tunnel>,
 }
@@ -39,6 +43,7 @@ impl OracleConnection {
         default_schema: String,
         init_sql: String,
         query_timeout: Option<Duration>,
+        read_only: bool,
         tunnel: Option<rustgrid_tunnel::Tunnel>,
     ) -> Self {
         Self {
@@ -46,6 +51,7 @@ impl OracleConnection {
             default_schema,
             init_sql,
             query_timeout,
+            read_only,
             _tunnel: tunnel,
         }
     }
@@ -132,6 +138,24 @@ impl OracleConnection {
         })
         .await
     }
+}
+
+/// Refuse a write operation in 只读安全模式. Oracle has no session-level read-only switch, so
+/// the driver blocks every write path itself.
+pub(crate) fn ensure_writable(read_only: bool) -> Result<()> {
+    if read_only {
+        return Err(Error::Query(READ_ONLY_ERROR.to_string()));
+    }
+    Ok(())
+}
+
+/// Refuse arbitrary SQL that is not provably read-only in 只读安全模式. Procedural blocks,
+/// dynamic SQL and anything the parser cannot classify are refused along with plain writes.
+pub(crate) fn ensure_sql_read_only(read_only: bool, sql: &str) -> Result<()> {
+    if read_only && !sql_is_read_only(sql, DriverDialect::Oracle) {
+        return Err(Error::Query(READ_ONLY_ERROR.to_string()));
+    }
+    Ok(())
 }
 
 /// Execute a set of already-split statements on one connection, decoding the result sets.
@@ -295,6 +319,7 @@ impl Connection for OracleConnection {
     }
 
     async fn create_schema(&self, _database: &str, schema: &str) -> Result<()> {
+        ensure_writable(self.read_only)?;
         // Oracle's schema is its user, and `Connection::create_schema` carries no password, so this
         // creates an authentication-less user (a pure schema).
         let sql = format!("CREATE USER {} NO AUTHENTICATION", quote_identifier(schema));
@@ -302,6 +327,7 @@ impl Connection for OracleConnection {
     }
 
     async fn drop_schema(&self, _database: &str, schema: &str) -> Result<()> {
+        ensure_writable(self.read_only)?;
         // Deliberately no `CASCADE`: dropping a non-empty schema must fail with ORA-01922, matching
         // the trait's contract that engines reject dropping a non-empty schema.
         let sql = format!("DROP USER {}", quote_identifier(schema));
@@ -524,6 +550,7 @@ impl Connection for OracleConnection {
     }
 
     async fn update_rows(&self, database: &str, table: &str, updates: &[RowUpdate]) -> Result<()> {
+        ensure_writable(self.read_only)?;
         if updates.is_empty() {
             return Ok(());
         }
@@ -565,6 +592,7 @@ impl Connection for OracleConnection {
     }
 
     async fn insert_rows(&self, database: &str, table: &str, rows: &[RowInsert]) -> Result<()> {
+        ensure_writable(self.read_only)?;
         if rows.is_empty() {
             return Ok(());
         }
@@ -619,6 +647,7 @@ impl Connection for OracleConnection {
         table: &str,
         keys: &[Vec<(String, Option<String>)>],
     ) -> Result<()> {
+        ensure_writable(self.read_only)?;
         if keys.is_empty() {
             return Ok(());
         }
@@ -644,6 +673,7 @@ impl Connection for OracleConnection {
     }
 
     async fn execute_query(&self, _database: Option<&str>, sql: &str) -> Result<QueryResult> {
+        ensure_sql_read_only(self.read_only, sql)?;
         self.run_text(sql).await
     }
 
@@ -652,6 +682,7 @@ impl Connection for OracleConnection {
         _database: Option<&str>,
         sql: &str,
     ) -> Result<Vec<QueryResult>> {
+        ensure_sql_read_only(self.read_only, sql)?;
         let statements = split_statements(sql);
         if statements.is_empty() {
             return Ok(Vec::new());
@@ -677,24 +708,28 @@ impl Connection for OracleConnection {
     }
 
     async fn drop_table(&self, _database: &str, table: &str) -> Result<()> {
+        ensure_writable(self.read_only)?;
         let (schema, bare) = self.resolve(table);
         let sql = format!("DROP TABLE {}", qualify(&schema, &bare));
         self.run_text(&sql).await.map(|_| ())
     }
 
     async fn empty_table(&self, _database: &str, table: &str) -> Result<()> {
+        ensure_writable(self.read_only)?;
         let (schema, bare) = self.resolve(table);
         let sql = format!("DELETE FROM {}", qualify(&schema, &bare));
         self.run_text(&sql).await.map(|_| ())
     }
 
     async fn truncate_table(&self, _database: &str, table: &str) -> Result<()> {
+        ensure_writable(self.read_only)?;
         let (schema, bare) = self.resolve(table);
         let sql = format!("TRUNCATE TABLE {}", qualify(&schema, &bare));
         self.run_text(&sql).await.map(|_| ())
     }
 
     async fn rename_table(&self, _database: &str, table: &str, new_name: &str) -> Result<()> {
+        ensure_writable(self.read_only)?;
         let (schema, bare) = self.resolve(table);
         let new_bare = crate::helpers::split_qualified(new_name)
             .map(|(_, bare)| bare)
@@ -714,6 +749,7 @@ impl Connection for OracleConnection {
         new_name: &str,
         include_data: bool,
     ) -> Result<()> {
+        ensure_writable(self.read_only)?;
         let (schema, bare) = self.resolve(table);
         let (new_schema, new_bare) = match crate::helpers::split_qualified(new_name) {
             Some((new_schema, new_bare)) => (new_schema.to_string(), new_bare.to_string()),
@@ -1023,6 +1059,7 @@ impl Connection for OracleConnection {
         modified: &SequenceInfo,
         reset: bool,
     ) -> Result<()> {
+        ensure_writable(self.read_only)?;
         for statement in crate::sequence::sequence_update_sql(database, original, modified, reset) {
             self.run_text(&statement).await?;
         }
@@ -1048,6 +1085,7 @@ impl Connection for OracleConnection {
     }
 
     async fn restore_object(&self, database: &str, object: &ObjectDump) -> Result<()> {
+        ensure_writable(self.read_only)?;
         crate::backup::restore_object(self, database, object).await
     }
 
@@ -1103,10 +1141,12 @@ impl Connection for OracleConnection {
     }
 
     async fn save_user(&self, edit: &UserEdit) -> Result<()> {
+        ensure_writable(self.read_only)?;
         crate::user::save_user(self, edit).await
     }
 
     async fn drop_user(&self, user: &str, _host: &str) -> Result<()> {
+        ensure_writable(self.read_only)?;
         crate::user::drop_user(self, user).await
     }
 
@@ -1117,6 +1157,7 @@ impl Connection for OracleConnection {
         new_user: &str,
         _new_host: &str,
     ) -> Result<()> {
+        ensure_writable(self.read_only)?;
         // A role can be renamed. Oracle cannot rename a user: its objects belong to the schema, so
         // that would need creating a user and migrating everything.
         if crate::user::account_is_role(self, user).await {
@@ -1153,6 +1194,7 @@ impl Connection for OracleConnection {
         name: &str,
         rows: &[ObjectPrivilegeRow],
     ) -> Result<()> {
+        ensure_writable(self.read_only)?;
         crate::user::set_object_privileges(self, database, name, rows).await
     }
 
@@ -1196,10 +1238,12 @@ impl Connection for OracleConnection {
         original: Option<(&str, RoutineKind)>,
         edit: &RoutineEdit,
     ) -> Result<()> {
+        ensure_writable(self.read_only)?;
         crate::routine::save_routine(self, database, original, edit).await
     }
 
     async fn drop_routine(&self, database: &str, kind: RoutineKind, name: &str) -> Result<()> {
+        ensure_writable(self.read_only)?;
         crate::routine::drop_routine(self, database, kind, name).await
     }
 
@@ -1219,10 +1263,12 @@ impl Connection for OracleConnection {
         original: Option<&str>,
         edit: &ViewEdit,
     ) -> Result<()> {
+        ensure_writable(self.read_only)?;
         crate::view::save_view(self, database, original, edit).await
     }
 
     async fn drop_view(&self, database: &str, name: &str) -> Result<()> {
+        ensure_writable(self.read_only)?;
         crate::view::drop_view(self, database, name).await
     }
 }
@@ -1346,10 +1392,9 @@ fn table_status_for(
          WHERE owner = :1 AND segment_name = :2 \
            AND segment_type IN ('TABLE', 'TABLE PARTITION', 'TABLE SUBPARTITION')",
         &refs,
-    ) {
-        if let Some(Ok(row)) = cursor.next() {
-            status.data_length = number_from_row(&row, 0);
-        }
+    ) && let Some(Ok(row)) = cursor.next()
+    {
+        status.data_length = number_from_row(&row, 0);
     }
     if status.data_length.is_none()
         && let Some(blocks) = blocks.filter(|blocks| *blocks > 0)
@@ -1482,3 +1527,29 @@ const ORACLE_COLUMN_TYPES: [&str; 24] = [
     "JSON",
     "BOOLEAN",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_only_mode_refuses_writes_but_allows_reads() {
+        assert!(ensure_writable(false).is_ok());
+        assert_eq!(
+            ensure_writable(true).unwrap_err().to_string(),
+            READ_ONLY_ERROR
+        );
+        // With the flag off arbitrary SQL is unaffected.
+        assert!(ensure_sql_read_only(false, "DROP TABLE emp").is_ok());
+        // With it on, reads pass and writes or unclassifiable blocks fail.
+        assert!(ensure_sql_read_only(true, "SELECT * FROM emp").is_ok());
+        assert_eq!(
+            ensure_sql_read_only(true, "DROP TABLE emp")
+                .unwrap_err()
+                .to_string(),
+            READ_ONLY_ERROR
+        );
+        assert!(ensure_sql_read_only(true, "BEGIN NULL; END;").is_err());
+        assert!(ensure_sql_read_only(true, "CALL archive_data()").is_err());
+    }
+}

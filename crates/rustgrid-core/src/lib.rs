@@ -7,6 +7,7 @@ pub mod extension;
 pub mod model;
 pub mod options;
 pub mod portable;
+pub mod read_only;
 pub mod registry;
 pub mod routine;
 pub mod script;

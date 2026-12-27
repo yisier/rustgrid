@@ -47,7 +47,7 @@ pub(super) fn make_field_filter_search_input(
 }
 
 /// Whether a field's name or comment matches the popup's search text.
-fn field_matches(name: &str, comment: &str, needle: &str) -> bool {
+pub(super) fn field_matches(name: &str, comment: &str, needle: &str) -> bool {
     name.to_lowercase().contains(needle) || comment.to_lowercase().contains(needle)
 }
 
@@ -72,6 +72,8 @@ impl GridView {
         if self.state.sql.is_some() || self.state.all_columns.is_empty() {
             return;
         }
+        // Only one floating grid popup at a time: opening 字段筛选 dismisses the 列列表 picker.
+        self.close_grid_columns(cx);
         // The popup works on a draft copy: nothing reaches the grid until 确定. The draft shows the
         // effective display order (frozen fields pinned to the front), which is what the grid and
         // the header currently show.
@@ -94,6 +96,10 @@ impl GridView {
         let input = self.field_filter_search_input.clone();
         input.update(cx, |input, cx| {
             input.set_placeholder(t!("grid.field_filter_search").to_string(), cx);
+        });
+        let input = self.columns_search_input.clone();
+        input.update(cx, |input, cx| {
+            input.set_placeholder(t!("grid.columns_search").to_string(), cx);
         });
     }
 

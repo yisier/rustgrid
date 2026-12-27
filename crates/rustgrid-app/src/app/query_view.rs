@@ -56,17 +56,14 @@ impl AppView {
                 .and_then(|query| query.connection_index)
                 .is_some_and(|index| self.driver_supports(index, DriverCapability::Documents));
 
-        let mut toolbar = div()
+        // 保存 / 美化 / 导出结果 sit at the right end of the run bar (one toolbar row instead of
+        // two), leaving the freed height to the editor and the results.
+        let mut actions = div()
             .flex()
             .flex_row()
             .items_center()
             .gap_0p5()
-            .px_1()
-            .py_0p5()
             .flex_none()
-            .bg(rgb(theme.toolbar_bg))
-            .border_b_1()
-            .border_color(rgb(theme.border))
             .child(
                 self.query_tool_button(
                     "query-save",
@@ -86,7 +83,7 @@ impl AppView {
         // Redis commands and MongoDB JSON commands are not SQL: there is nothing for 美化SQL to
         // format.
         if !key_value && !documents {
-            toolbar = toolbar
+            actions = actions
                 .child(toolbar_separator(theme))
                 .child(self.query_tool_button(
                     "query-format",
@@ -98,7 +95,7 @@ impl AppView {
                     cx.listener(|this, _event, window, cx| this.format_query(window, cx)),
                 ));
         }
-        toolbar = toolbar
+        actions = actions
             .child(toolbar_separator(theme))
             .child(self.query_tool_button(
                 "query-export",
@@ -243,7 +240,10 @@ impl AppView {
                 running,
                 cx.listener(|this, _event, _window, cx| this.stop_query(cx)),
             ))
-            .child(self.query_timer(query_index, cx));
+            .child(self.query_timer(query_index, cx))
+            // Push the 保存 / 美化 / 导出结果 group to the right end of the same row.
+            .child(div().flex_1().min_w(px(0.0)))
+            .child(actions);
 
         let editor = self.render_query_editor(query_index, cx);
         let result_grid = grid_id.and_then(|id| {
@@ -367,7 +367,6 @@ impl AppView {
             .flex()
             .flex_col()
             .size_full()
-            .child(toolbar)
             .child(controls)
             .child(body)
             .into_any_element()
