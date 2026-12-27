@@ -230,7 +230,18 @@ impl GridView {
             else {
                 return;
             };
-            app.open_import_wizard(connection_index, database_index, Some(table.clone()), cx);
+            let schema = if app.driver_supports(connection_index, DriverCapability::Schemas) {
+                table.split_once('.').map(|(schema, _)| schema.to_string())
+            } else {
+                None
+            };
+            app.open_import_wizard(
+                connection_index,
+                database_index,
+                schema,
+                Some(table.clone()),
+                cx,
+            );
         });
     }
 

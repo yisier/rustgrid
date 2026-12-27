@@ -36,12 +36,16 @@ const IMPORT_ERROR_LOG_LIMIT: usize = 100;
 impl AppView {
     // ----- Opening -----------------------------------------------------------------------------
 
-    /// Open the import wizard for an open database. When `target_table` is set (the wizard was
-    /// launched from a table grid), a single source table defaults to that destination table.
+    /// Open the import wizard for an open database. `schema` is the schema selected in the tree or
+    /// object pane (schema-qualified engines), so under a selected schema the wizard matches and
+    /// creates tables there rather than in the engine's default schema. When `target_table` is set
+    /// (the wizard was launched from a table grid), a single source table defaults to that
+    /// destination table.
     pub(super) fn open_import_wizard(
         &mut self,
         connection_index: usize,
         database_index: usize,
+        schema: Option<String>,
         target_table: Option<String>,
         cx: &mut Context<'_, Self>,
     ) {
@@ -51,6 +55,9 @@ impl AppView {
         let Some(database) = self.database_name(connection_index, database_index) else {
             return;
         };
+        let schema = schema
+            .map(|schema| schema.trim().to_string())
+            .filter(|schema| !schema.is_empty());
         let dialect = self.driver_dialect(connection_index);
         let column_types = self
             .connection_arc(connection_index)
@@ -69,6 +76,7 @@ impl AppView {
             connection_index,
             database_index,
             database,
+            schema,
             dialect,
             column_types,
             designer,
@@ -462,23 +470,31 @@ impl AppView {
         }
         let theme = self.theme;
         let weak = cx.weak_entity();
-        let (existing, target_table) = self
+        let (existing, target_table, schema) = self
             .import_wizard
             .as_ref()
-            .map(|wizard| (wizard.existing_tables.clone(), wizard.target_table.clone()))
+            .map(|wizard| {
+                (
+                    wizard.existing_tables.clone(),
+                    wizard.target_table.clone(),
+                    wizard.schema.clone(),
+                )
+            })
             .unwrap_or_default();
         let mut sheets = Vec::with_capacity(names.len());
         let single_source = names.len() == 1;
         for name in names {
-            let (target, create) = match find_existing(&existing, &name) {
+            let scope = schema_for_target(schema.as_deref(), &name);
+            let existing_match = find_existing_in(&existing, scope, &name);
+            let (target, create) = match existing_match {
                 Some(table) => (table.to_string(), false),
                 // A wizard opened from a table grid imports into that table when the file holds a
                 // single source table; a multi-table source keeps its own names.
                 None if single_source => match target_table.as_deref() {
-                    Some(table) => (table.to_string(), false),
-                    None => (name.clone(), true),
+                    Some(table) => (qualify_target(schema.as_deref(), table), false),
+                    None => (qualify_target(schema.as_deref(), &name), true),
                 },
-                None => (name.clone(), true),
+                None => (qualify_target(schema.as_deref(), &name), true),
             };
             let input = make_import_target_input(theme, target.clone(), sheets.len(), &weak, cx);
             sheets.push(ImportSheetPlan {
@@ -500,20 +516,28 @@ impl AppView {
     }
 
     fn import_set_target(&mut self, index: usize, value: &str, cx: &mut Context<'_, Self>) {
-        let existing = self
+        let (existing, schema) = self
             .import_wizard
             .as_ref()
-            .map(|wizard| wizard.existing_tables.clone())
+            .map(|wizard| (wizard.existing_tables.clone(), wizard.schema.clone()))
             .unwrap_or_default();
+        let value = value.trim();
+        let scope = schema_for_target(schema.as_deref(), value);
+        let existing_match = find_existing_in(&existing, scope, value);
+        let target = match existing_match {
+            Some(table) => table.to_string(),
+            None => qualify_target(schema.as_deref(), value),
+        };
+        let create = existing_match.is_none();
         let mut invalidated = None;
         if let Some(wizard) = self.import_wizard.as_mut()
             && let Some(sheet) = wizard.sheets.get_mut(index)
         {
-            if sheet.target == value {
+            if sheet.target == target {
                 return;
             }
-            sheet.target = value.to_string();
-            sheet.create = find_existing(&existing, value).is_none();
+            sheet.target = target;
+            sheet.create = create;
             invalidated = Some(sheet.name.clone());
         }
         if let Some(name) = invalidated
@@ -2279,16 +2303,65 @@ fn normalize_key(value: &str) -> String {
         .collect()
 }
 
-/// The existing table whose normalised name matches `name`, if any. A schema-qualified
-/// existing name (`dbo.users`) is also matched by its bare object name.
-fn find_existing<'a>(existing: &'a [String], name: &str) -> Option<&'a str> {
+/// The schema prefix of a schema-qualified object name (`test2` in `test2.Sheet1`).
+fn object_schema(name: &str) -> Option<&str> {
+    let name = name.trim();
+    let (schema, object) = name.split_once('.')?;
+    (!schema.is_empty() && !object.is_empty()).then_some(schema)
+}
+
+/// The schema a target name belongs to: an explicit `schema.name` keeps its own schema, otherwise
+/// the schema selected in the wizard applies.
+fn schema_for_target<'a>(selected: Option<&'a str>, value: &'a str) -> Option<&'a str> {
+    object_schema(value).or(selected)
+}
+
+/// Qualify a bare target name with the selected schema, leaving an explicit `schema.name` (or an
+/// empty field) as written.
+fn qualify_target(selected: Option<&str>, value: &str) -> String {
+    let value = value.trim();
+    if value.is_empty() {
+        return String::new();
+    }
+    match selected {
+        Some(schema) if !schema.is_empty() && object_schema(value).is_none() => {
+            format!("{schema}.{value}")
+        }
+        _ => value.to_string(),
+    }
+}
+
+/// The existing table whose normalised name matches `name` in `schema` (when a schema is
+/// selected); a schema-qualified existing name (`dbo.users`) is also matched by its bare object
+/// name. With no schema selected the whole database is searched, as before.
+fn find_existing_in<'a>(
+    existing: &'a [String],
+    schema: Option<&str>,
+    name: &str,
+) -> Option<&'a str> {
+    let name = name.trim();
     let key = normalize_key(name);
+    if key.is_empty() {
+        return None;
+    }
+    let bare_key = name
+        .rsplit('.')
+        .next()
+        .map(normalize_key)
+        .unwrap_or_default();
     existing.iter().map(String::as_str).find(|table| {
+        if let Some(scope) = schema
+            && !object_schema(table)
+                .is_some_and(|table_schema| table_schema.eq_ignore_ascii_case(scope))
+        {
+            return false;
+        }
         normalize_key(table) == key
-            || table
-                .rsplit('.')
-                .next()
-                .is_some_and(|bare| normalize_key(bare) == key)
+            || (object_schema(table).is_some()
+                && table
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|bare| normalize_key(bare) == bare_key))
     })
 }
 
@@ -2405,6 +2478,51 @@ mod tests {
         assert_eq!(normalize_key("Order_ID"), "orderid");
         assert_eq!(normalize_key("order id"), "orderid");
         assert_eq!(normalize_key("Order-ID"), "orderid");
+    }
+
+    #[test]
+    fn targets_stay_in_the_selected_schema() {
+        assert_eq!(qualify_target(Some("test2"), "Sheet1"), "test2.Sheet1");
+        assert_eq!(
+            qualify_target(Some("test2"), "other.Sheet1"),
+            "other.Sheet1"
+        );
+        assert_eq!(qualify_target(None, "Sheet1"), "Sheet1");
+        assert_eq!(qualify_target(Some("test2"), ""), "");
+
+        let existing = vec![
+            "public.Sheet1".to_string(),
+            "test2.gen_table".to_string(),
+            "test2.Sheet1".to_string(),
+        ];
+        // A table with the same bare name in another schema is not a match under test2.
+        assert_eq!(
+            find_existing_in(&existing[..2], Some("test2"), "Sheet1"),
+            None
+        );
+        assert_eq!(
+            find_existing_in(&existing, Some("test2"), "Sheet1"),
+            Some("test2.Sheet1")
+        );
+        assert_eq!(
+            find_existing_in(&existing, Some("test2"), "gen_table"),
+            Some("test2.gen_table")
+        );
+        assert_eq!(
+            find_existing_in(&existing, Some("public"), "Sheet1"),
+            Some("public.Sheet1")
+        );
+        // No schema selected keeps the database-wide bare-name matching.
+        assert_eq!(
+            find_existing_in(&existing, None, "Sheet1"),
+            Some("public.Sheet1")
+        );
+        // An explicit schema in the target overrides the selected one for matching.
+        assert_eq!(
+            schema_for_target(Some("test2"), "public.Sheet1"),
+            Some("public")
+        );
+        assert_eq!(schema_for_target(Some("test2"), "Sheet1"), Some("test2"));
     }
 
     #[test]

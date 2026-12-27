@@ -1099,11 +1099,21 @@ impl AppView {
                             t!("object.import").to_string(),
                             import_enabled,
                             cx.listener(move |this, _event, _window, cx| {
-                                let (connection_index, database_index) = {
+                                let (connection_index, database_index, schema) = {
                                     let pane = pane_for_import.read(cx);
-                                    (pane.connection_index, pane.database_index)
+                                    (
+                                        pane.connection_index,
+                                        pane.database_index,
+                                        pane.schema.clone(),
+                                    )
                                 };
-                                this.open_import_wizard(connection_index, database_index, None, cx);
+                                this.open_import_wizard(
+                                    connection_index,
+                                    database_index,
+                                    schema,
+                                    None,
+                                    cx,
+                                );
                             }),
                         ))
                     })

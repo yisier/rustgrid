@@ -1028,6 +1028,13 @@ impl AppView {
                 } else if !is_view {
                     let export_names = selected_names.clone();
                     let import_target = name.clone();
+                    let import_schema = if self.driver_supports(ci, DriverCapability::Schemas) {
+                        import_target
+                            .split_once('.')
+                            .map(|(schema, _)| schema.to_string())
+                    } else {
+                        None
+                    };
                     let drop_names = selected_names.clone();
                     let empty_names = selected_names.clone();
                     let truncate_names = selected_names.clone();
@@ -1080,6 +1087,7 @@ impl AppView {
                                     this.open_import_wizard(
                                         ci,
                                         di,
+                                        import_schema.clone(),
                                         Some(import_target.clone()),
                                         cx,
                                     );
@@ -1257,7 +1265,7 @@ impl AppView {
             } => {
                 let ci = *connection_index;
                 let di = *database_index;
-                let _ = schema;
+                let schema = schema.clone();
                 let new_database = self.database_name(ci, di);
                 let documents = self.driver_supports(ci, DriverCapability::Documents);
                 if documents {
@@ -1292,7 +1300,7 @@ impl AppView {
                         t!("object.import_wizard").to_string(),
                         cx.listener(move |this, _event, _window, cx| {
                             this.context_menu = None;
-                            this.open_import_wizard(ci, di, None, cx);
+                            this.open_import_wizard(ci, di, schema.clone(), None, cx);
                         }),
                     ))
                     .child(self.context_item(

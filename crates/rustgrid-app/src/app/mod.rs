@@ -1257,6 +1257,10 @@ struct ImportWizard {
     connection_index: usize,
     database_index: usize,
     database: String,
+    /// The schema selected in the tree / object pane when the wizard was opened (schema-qualified
+    /// engines only), so new tables and target matching stay in that schema instead of defaulting
+    /// to the engine's first schema (e.g. PostgreSQL's `public`).
+    schema: Option<String>,
     /// The target connection's SQL dialect: new-table column types are inferred in it.
     dialect: DriverDialect,
     /// The target connection's type list, offered by the mapping page's type dropdowns.
