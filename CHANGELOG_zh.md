@@ -6,6 +6,32 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.31] - 2026-12-27
+
+### 新增
+
+- 导入：新建表按目标引擎自身的类型推断各列类型，映射列表新增「类型」列可逐个选择
+  （[#142](https://github.com/yisier/rustgrid/issues/142)）。
+
+### 变更
+
+- 文档：重新设计官网首页和文档页面布局。
+
+### 修复
+
+- 连接树：滚动列表不再弹回选中行，手动滚动会取消待执行的跳转
+  （[#147](https://github.com/yisier/rustgrid/issues/147)）。
+- 对象列表：详细列表和网格视图只渲染可见的行和列，数千张表的数据库保持流畅
+  （[#146](https://github.com/yisier/rustgrid/issues/146)）。
+- MySQL：`BIT` 列按数字显示和编辑，筛选和主键比较也按数值处理
+  （[#144](https://github.com/yisier/rustgrid/issues/144)）。
+- 软件更新：Windows 上安装更新后重启会正常关闭窗口退出，不再弹出崩溃提示
+  （[#143](https://github.com/yisier/rustgrid/issues/143)）。
+- 导入：选中模式时，新表创建在该模式下，已有表也只在该模式下匹配
+  （[#142](https://github.com/yisier/rustgrid/issues/142)）。
+- 连接树：伪装为 8.x 但实际连接 8.0 之前版本的代理 MySQL（如 JumpServer Magnus）改用 `SHOW`
+  语句读取目录元数据（[#139](https://github.com/yisier/rustgrid/issues/139)）。
+
 ## [0.1.30] - 2026-12-26
 
 ### 新增

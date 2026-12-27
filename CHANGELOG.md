@@ -10,6 +10,36 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [0.1.31] - 2026-12-27
+
+### Added
+
+- Import: new tables infer each column's type in the destination engine's own types, and the
+  mapping list adds a Type column to choose each column's type
+  ([#142](https://github.com/yisier/rustgrid/issues/142)).
+
+### Changed
+
+- Documentation: the website homepage and documentation layout are redesigned.
+
+### Fixed
+
+- Connection Tree: scrolling no longer snaps back to the selected row, and manual scrolling
+  cancels a pending jump ([#147](https://github.com/yisier/rustgrid/issues/147)).
+- Object List: large detailed lists and tile grids render only visible rows and columns, keeping
+  databases with thousands of tables responsive
+  ([#146](https://github.com/yisier/rustgrid/issues/146)).
+- MySQL: `BIT` columns display and edit as numbers, and filters and key comparisons treat them
+  numerically ([#144](https://github.com/yisier/rustgrid/issues/144)).
+- Software Update: restarting after installing an update on Windows closes the app's windows
+  cleanly instead of showing a crash dialog
+  ([#143](https://github.com/yisier/rustgrid/issues/143)).
+- Import: with a schema selected, new tables are created in it and existing tables only match in
+  it ([#142](https://github.com/yisier/rustgrid/issues/142)).
+- Connection Tree: proxied MySQL servers that hide a pre-8.0 backend behind an 8.x greeting load
+  catalog metadata through `SHOW` statements
+  ([#139](https://github.com/yisier/rustgrid/issues/139)).
+
 ## [0.1.30] - 2026-12-26
 
 ### Added
