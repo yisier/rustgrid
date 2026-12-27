@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use chrono::NaiveDateTime;
 use dtparse::Parser;
-use rustgrid_core::{ColumnDef, RowInsert, TableSchema};
+use rustgrid_core::{ColumnDef, DriverDialect, RowInsert, TableDesignerSpec, TableSchema};
 use rustgrid_import::{SheetData, infer_columns};
 
 use super::export::{
@@ -51,12 +51,27 @@ impl AppView {
         let Some(database) = self.database_name(connection_index, database_index) else {
             return;
         };
+        let dialect = self.driver_dialect(connection_index);
+        let column_types = self
+            .connection_arc(connection_index)
+            .map(|connection| {
+                connection
+                    .column_types()
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let designer = self.driver_table_designer(connection_index);
         let weak = cx.weak_entity();
         let file_input = make_import_file_input(self.theme, String::new(), &weak, cx);
         self.import_wizard = Some(ImportWizard {
             connection_index,
             database_index,
             database,
+            dialect,
+            column_types,
+            designer,
             step: ImportStep::Format,
             format: ImportFormat::Excel,
             file: String::new(),
@@ -521,10 +536,20 @@ impl AppView {
     }
 
     fn import_toggle_create(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+        let mut invalidated = None;
         if let Some(wizard) = self.import_wizard.as_mut()
             && let Some(sheet) = wizard.sheets.get_mut(index)
         {
             sheet.create = !sheet.create;
+            invalidated = Some(sheet.name.clone());
+        }
+        // The mapping fields depend on whether the table is new (inferred columns) or already
+        // exists (its catalog columns), so reload them with the new choice.
+        if let Some(name) = invalidated
+            && let Some(wizard) = self.import_wizard.as_mut()
+        {
+            wizard.fields.remove(&name);
+            wizard.mapping_rows.remove(&name);
         }
         cx.notify();
     }
@@ -600,6 +625,7 @@ impl AppView {
             wizard.sheet_combo = Some(combo);
         }
 
+        let column_types = wizard.column_types.clone();
         let mut rows = BTreeMap::new();
         for (_, sheet_name) in &selected {
             let Some(fields) = wizard.fields.get(sheet_name) else {
@@ -611,6 +637,8 @@ impl AppView {
             let source = fields.source.clone();
             let target_columns = fields.target_columns.clone();
             let mapped = fields.mapped.clone();
+            let create = fields.create;
+            let create_columns = fields.create_columns.clone();
             let mut sheet_rows = Vec::with_capacity(source.len());
             for (index, source_name) in source.into_iter().enumerate() {
                 let selected_value = mapped.get(index).cloned().unwrap_or_default();
@@ -628,9 +656,32 @@ impl AppView {
                             });
                         }))
                 });
+                let type_combo = if create {
+                    let current = create_columns
+                        .get(index)
+                        .map(|column| column.data_type.clone())
+                        .unwrap_or_default();
+                    let options = type_options(&column_types, &current);
+                    let type_weak = weak.clone();
+                    let type_sheet = sheet_name.clone();
+                    Some(cx.new(move |cx| {
+                        ComboBox::new(theme, options, current, 160.0, cx)
+                            .field_width(160.0)
+                            .on_select(Rc::new(move |value: &str, _window, cx| {
+                                let value = value.to_string();
+                                let sheet = type_sheet.clone();
+                                let _ = type_weak.update(cx, |app, cx| {
+                                    app.import_set_type(&sheet, index, &value, cx)
+                                });
+                            }))
+                    }))
+                } else {
+                    None
+                };
                 sheet_rows.push(ImportMappingRow {
                     source: source_name,
                     combo,
+                    type_combo,
                 });
             }
             rows.insert(sheet_name.clone(), sheet_rows);
@@ -661,6 +712,37 @@ impl AppView {
             && let Some(mapped) = fields.mapped.get_mut(index)
         {
             *mapped = value.to_string();
+        }
+        cx.notify();
+    }
+
+    /// Change the destination type of one column on a new table's mapping page.
+    fn import_set_type(
+        &mut self,
+        sheet: &str,
+        index: usize,
+        value: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(wizard) = self.import_wizard.as_mut() else {
+            return;
+        };
+        let dialect = wizard.dialect;
+        let designer = wizard.designer.clone();
+        if let Some(fields) = wizard.fields.get_mut(sheet)
+            && let Some(column) = fields.create_columns.get_mut(index)
+        {
+            apply_import_type(column, value, dialect, &designer);
+            let name = column.name.clone();
+            let data_type = column.data_type.clone();
+            if let Some(position) = fields
+                .target_columns
+                .iter()
+                .position(|column| *column == name)
+                && let Some(target_type) = fields.target_types.get_mut(position)
+            {
+                *target_type = data_type;
+            }
         }
         cx.notify();
     }
@@ -789,6 +871,11 @@ impl AppView {
         columns: Result<Option<Vec<rustgrid_core::ColumnInfo>>, String>,
         cx: &mut Context<'_, Self>,
     ) {
+        let dialect = self
+            .import_wizard
+            .as_ref()
+            .map(|wizard| wizard.dialect)
+            .unwrap_or_default();
         let fields = match columns {
             Ok(Some(columns)) => {
                 let primary_key = columns
@@ -808,6 +895,8 @@ impl AppView {
                     rows: data.rows,
                     target_columns,
                     target_types,
+                    create_columns: Vec::new(),
+                    create: false,
                     mapped,
                     primary_key,
                     loading: false,
@@ -815,19 +904,21 @@ impl AppView {
                 }
             }
             Ok(None) => {
-                let inferred = infer_columns(&data.headers, &data.rows);
+                let inferred = infer_columns(&data.headers, &data.rows, dialect);
                 let primary_key = primary_key_from(&data.headers);
                 let source = data.headers.clone();
                 let mapped = data.headers.clone();
                 let target_types: Vec<String> = inferred
-                    .into_iter()
-                    .map(|column| column.data_type)
+                    .iter()
+                    .map(|column| column.data_type.clone())
                     .collect();
                 ImportSheetFields {
                     source,
                     rows: data.rows,
                     target_columns: data.headers,
                     target_types,
+                    create_columns: inferred,
+                    create: true,
                     mapped,
                     primary_key,
                     loading: false,
@@ -879,6 +970,8 @@ impl AppView {
                         rows: fields.rows.clone(),
                         columns: fields.mapping_columns(),
                         primary_key: fields.primary_key.clone(),
+                        definitions: fields.create_columns.clone(),
+                        dialect: wizard.dialect,
                     })
                 })
                 .collect();
@@ -1552,6 +1645,12 @@ impl AppView {
         let mapped = fields
             .map(|fields| fields.mapped.clone())
             .unwrap_or_default();
+        let target_columns = fields
+            .map(|fields| fields.target_columns.clone())
+            .unwrap_or_default();
+        let target_types = fields
+            .map(|fields| fields.target_types.clone())
+            .unwrap_or_default();
 
         let header = div()
             .flex()
@@ -1574,6 +1673,12 @@ impl AppView {
                     .flex_none()
                     .child(t!("import.target_field").to_string()),
             )
+            .child(
+                div()
+                    .w(px(160.0))
+                    .flex_none()
+                    .child(t!("import.field_type").to_string()),
+            )
             .child(div().flex_1().child(t!("import.primary_key").to_string()));
 
         let body: AnyElement = match fields {
@@ -1595,10 +1700,26 @@ impl AppView {
             Some(_) => {
                 // Virtualize the mapping rows: a sheet with hundreds of columns would otherwise
                 // build (and lay out) every row's dropdown at once.
-                let rows: Arc<Vec<(String, Entity<ComboBox>)>> = Arc::new(
+                let rows: Arc<Vec<ImportMappingRow>> = Arc::new(
                     rows.into_iter()
                         .flatten()
-                        .map(|row| (row.source.clone(), row.combo.clone()))
+                        .cloned()
+                        .collect::<Vec<ImportMappingRow>>(),
+                );
+                let type_texts: Arc<Vec<String>> = Arc::new(
+                    (0..rows.len())
+                        .map(|index| {
+                            let target = mapped.get(index).map(String::as_str).unwrap_or_default();
+                            if target.is_empty() {
+                                return String::new();
+                            }
+                            target_columns
+                                .iter()
+                                .position(|column| column == target)
+                                .and_then(|position| target_types.get(position))
+                                .cloned()
+                                .unwrap_or_default()
+                        })
                         .collect(),
                 );
                 let mapped = Arc::new(mapped);
@@ -1606,11 +1727,12 @@ impl AppView {
                 let count = rows.len();
                 uniform_list("import-mapping-rows", count, move |range, _window, _cx| {
                     let rows = rows.clone();
+                    let type_texts = type_texts.clone();
                     let mapped = mapped.clone();
                     let primary_key = primary_key.clone();
                     range
                         .map(|index| {
-                            let (source, combo) = &rows[index];
+                            let row = &rows[index];
                             let is_key = mapped
                                 .get(index)
                                 .is_some_and(|target| primary_key.iter().any(|key| key == target));
@@ -1624,6 +1746,22 @@ impl AppView {
                                     .into_any_element()
                             } else {
                                 div().into_any_element()
+                            };
+                            let type_cell: AnyElement = match &row.type_combo {
+                                Some(combo) => div()
+                                    .w(px(160.0))
+                                    .flex_none()
+                                    .child(combo.clone())
+                                    .into_any_element(),
+                                None => div()
+                                    .w(px(160.0))
+                                    .flex_none()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(theme.text_muted))
+                                    .child(type_texts.get(index).cloned().unwrap_or_default())
+                                    .into_any_element(),
                             };
                             div()
                                 .flex()
@@ -1639,9 +1777,10 @@ impl AppView {
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .text_size(px(12.0))
-                                        .child(source.clone()),
+                                        .child(row.source.clone()),
                                 )
-                                .child(div().w(px(200.0)).flex_none().child(combo.clone()))
+                                .child(div().w(px(200.0)).flex_none().child(row.combo.clone()))
+                                .child(type_cell)
                                 .child(key)
                                 .into_any_element()
                         })
@@ -1928,6 +2067,11 @@ struct ImportRunSheet {
     /// `(source column index, destination column, destination type)`.
     columns: Vec<(usize, String, String)>,
     primary_key: Vec<String>,
+    /// For a new table: the column definitions chosen on the mapping page (already in the target
+    /// engine's types).
+    definitions: Vec<ColumnDef>,
+    /// The target connection's dialect, for normalising temporal values.
+    dialect: DriverDialect,
 }
 
 impl ImportRunSheet {
@@ -1939,7 +2083,7 @@ impl ImportRunSheet {
             .iter()
             .filter_map(|(index, target, data_type)| {
                 row.get(*index).cloned().map(|value| {
-                    let value = value.map(|value| normalize_value(&value, data_type));
+                    let value = value.map(|value| normalize_value(&value, data_type, self.dialect));
                     (target.clone(), value)
                 })
             })
@@ -1948,10 +2092,15 @@ impl ImportRunSheet {
     }
 }
 
-/// Build the `CREATE TABLE` columns for a sheet the wizard creates: inferred from the data, keeping
+/// Build the `CREATE TABLE` columns for a sheet the wizard creates: the chosen definitions (or,
+/// when none were recorded, freshly inferred ones) rendered in the target engine's types, keeping
 /// only the columns that are actually imported, with the inferred primary key flagged.
 fn create_columns(plan: &ImportRunSheet) -> Vec<ColumnDef> {
-    let mut columns = infer_columns(&plan.source, &plan.rows);
+    let mut columns = if plan.definitions.is_empty() {
+        infer_columns(&plan.source, &plan.rows, plan.dialect)
+    } else {
+        plan.definitions.clone()
+    };
     columns.retain(|column| {
         plan.columns
             .iter()
@@ -1967,27 +2116,93 @@ fn create_columns(plan: &ImportRunSheet) -> Vec<ColumnDef> {
     columns
 }
 
-/// Normalise a text value for a destination column so MySQL accepts it: date/time columns get the
-/// canonical `YYYY-MM-DD[ HH:MM:SS]` form (text sources use many conventions, e.g. `26/6/2025`),
-/// everything else is left untouched. An unparseable value is passed through so the server reports
-/// it rather than the wizard silently dropping data.
-fn normalize_value(value: &str, data_type: &str) -> String {
+/// Normalise a text value for a destination column: date/time columns get the canonical
+/// `YYYY-MM-DD[ HH:MM:SS]` form (text sources use many conventions, e.g. `26/6/2025`), everything
+/// else is left untouched. The base type is matched in every engine's spelling (`datetime2`,
+/// `timestamptz`, `timestamp without time zone`, ...); Oracle's DATE carries a time component.
+/// An unparseable value is passed through so the server reports it rather than the wizard
+/// silently dropping data.
+fn normalize_value(value: &str, data_type: &str, dialect: DriverDialect) -> String {
     let base = data_type
         .split('(')
         .next()
         .unwrap_or(data_type)
         .trim()
         .to_ascii_lowercase();
+    // Boolean literals from CSV/TXT become 1/0 for every target that is boolean or numeric:
+    // MySQL's tinyint(1) and Oracle/Dameng's NUMBER(1) reject 'true' outright, while PostgreSQL's
+    // boolean, SQL Server's bit and ClickHouse's Bool all accept 1/0. Text targets keep the word.
+    let boolean_target = matches!(
+        base.as_str(),
+        "bool"
+            | "boolean"
+            | "bit"
+            | "tinyint"
+            | "smallint"
+            | "mediumint"
+            | "int"
+            | "integer"
+            | "bigint"
+            | "int2"
+            | "int4"
+            | "int8"
+            | "smallserial"
+            | "serial"
+            | "bigserial"
+            | "serial2"
+            | "serial4"
+            | "serial8"
+            | "number"
+            | "numeric"
+            | "decimal"
+            | "dec"
+            | "money"
+            | "smallmoney"
+            | "real"
+            | "float"
+            | "float4"
+            | "float8"
+            | "double"
+            | "double precision"
+            | "binary_float"
+            | "binary_double"
+    );
+    if boolean_target {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "true" | "yes" => return "1".to_string(),
+            "false" | "no" => return "0".to_string(),
+            _ => {}
+        }
+    }
+    let oracle_date = base == "date" && dialect == DriverDialect::Oracle;
+    let datetime = oracle_date
+        || matches!(
+            base.as_str(),
+            "datetime"
+                | "datetime2"
+                | "smalldatetime"
+                | "timestamp"
+                | "timestamptz"
+                | "timestamp with time zone"
+                | "timestamp without time zone"
+                | "timestamp with local time zone"
+                | "datetimeoffset"
+                | "datetime64"
+        );
+    if datetime {
+        return parse_date_value(value)
+            .map(|parsed| parsed.format("%Y-%m-%d %H:%M:%S").to_string())
+            .unwrap_or_else(|| value.to_string());
+    }
     match base.as_str() {
         "date" => parse_date_value(value)
             .map(|parsed| parsed.format("%Y-%m-%d").to_string())
             .unwrap_or_else(|| value.to_string()),
-        "datetime" | "timestamp" => parse_date_value(value)
-            .map(|parsed| parsed.format("%Y-%m-%d %H:%M:%S").to_string())
-            .unwrap_or_else(|| value.to_string()),
-        "time" => parse_date_value(value)
-            .map(|parsed| parsed.format("%H:%M:%S").to_string())
-            .unwrap_or_else(|| value.to_string()),
+        "time" | "timetz" | "time with time zone" | "time without time zone" => {
+            parse_date_value(value)
+                .map(|parsed| parsed.format("%H:%M:%S").to_string())
+                .unwrap_or_else(|| value.to_string())
+        }
         _ => value.to_string(),
     }
 }
@@ -2121,6 +2336,66 @@ fn mapping_options(target_columns: &[String]) -> Vec<ComboOption> {
     options
 }
 
+/// The type dropdown options for a new table's column: the target engine's designer type list,
+/// ensuring an inferred type that is not spelled exactly like a list entry (ClickHouse's
+/// `Decimal` with separate precision) still has a selected row.
+fn type_options(types: &[String], current: &str) -> Vec<ComboOption> {
+    let mut options: Vec<ComboOption> = types
+        .iter()
+        .map(|data_type| ComboOption::plain(data_type.clone()))
+        .collect();
+    if !current.is_empty() && !options.iter().any(|option| option.value == current) {
+        options.push(ComboOption::plain(current.to_string()));
+    }
+    options
+}
+
+/// Apply a type picked on the mapping page to a column the wizard will create. A declaration that
+/// already carries parameters (`Decimal(18, 4)`, `DateTime64(3)`) is kept whole; a plain type
+/// clears the previous type's length/precision and gives character/binary types a usable default
+/// length (the engine's own designer default, else 255) so SQL Server never creates `nvarchar(1)`
+/// from a bare `nvarchar`, while SQLite and ClickHouse take no length.
+fn apply_import_type(
+    column: &mut ColumnDef,
+    data_type: &str,
+    dialect: DriverDialect,
+    designer: &TableDesignerSpec,
+) {
+    let data_type = data_type.trim();
+    if data_type.is_empty() {
+        return;
+    }
+    let mut next = ColumnDef {
+        name: column.name.clone(),
+        data_type: data_type.to_string(),
+        nullable: column.nullable,
+        ..Default::default()
+    };
+    if !data_type.contains('(')
+        && !matches!(dialect, DriverDialect::ClickHouse | DriverDialect::Sqlite)
+    {
+        let lower = data_type.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "varchar"
+                | "char"
+                | "nvarchar"
+                | "nchar"
+                | "varchar2"
+                | "nvarchar2"
+                | "varbinary"
+                | "binary"
+                | "raw"
+        ) {
+            next.length = designer
+                .default_length(data_type)
+                .map(str::to_string)
+                .unwrap_or_else(|| "255".to_string());
+        }
+    }
+    *column = next;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2170,6 +2445,8 @@ mod tests {
                 (1, "name".to_string(), "varchar".to_string()),
             ],
             primary_key: vec!["id".to_string()],
+            definitions: Vec::new(),
+            dialect: DriverDialect::Mysql,
         };
         let columns = create_columns(&plan);
         let id = columns.iter().find(|column| column.name == "id").unwrap();
@@ -2179,6 +2456,78 @@ mod tests {
         let name = columns.iter().find(|column| column.name == "name").unwrap();
         assert!(!name.primary_key);
         assert!(name.nullable);
+    }
+
+    #[test]
+    fn created_columns_use_the_chosen_definitions() {
+        let mut at = ColumnDef {
+            name: "at".to_string(),
+            data_type: "timestamp".to_string(),
+            nullable: true,
+            ..Default::default()
+        };
+        let designer = TableDesignerSpec::default();
+        apply_import_type(&mut at, "text", DriverDialect::Postgres, &designer);
+        let plan = ImportRunSheet {
+            sheet: "s".to_string(),
+            target: "t".to_string(),
+            create: true,
+            source: vec!["id".to_string(), "at".to_string()],
+            rows: vec![vec![
+                Some("1".to_string()),
+                Some("2025-06-26 14:02:23".to_string()),
+            ]],
+            columns: vec![
+                (0, "id".to_string(), "bigint".to_string()),
+                (1, "at".to_string(), "text".to_string()),
+            ],
+            primary_key: vec!["id".to_string()],
+            definitions: vec![
+                ColumnDef {
+                    name: "id".to_string(),
+                    data_type: "bigint".to_string(),
+                    nullable: true,
+                    ..Default::default()
+                },
+                at,
+            ],
+            dialect: DriverDialect::Postgres,
+        };
+        let columns = create_columns(&plan);
+        let at = columns.iter().find(|column| column.name == "at").unwrap();
+        assert_eq!(at.data_type, "text");
+        assert!(at.length.is_empty());
+    }
+
+    #[test]
+    fn picking_a_type_sets_engine_appropriate_defaults() {
+        let mysql = rustgrid_core::TableDesignerSpec::default();
+        let mut column = ColumnDef {
+            name: "a".to_string(),
+            data_type: "bigint".to_string(),
+            nullable: true,
+            ..Default::default()
+        };
+        apply_import_type(&mut column, "varchar", DriverDialect::Postgres, &mysql);
+        assert_eq!(column.data_type, "varchar");
+        assert_eq!(column.length, "255");
+        apply_import_type(&mut column, "decimal", DriverDialect::Postgres, &mysql);
+        assert_eq!(column.data_type, "decimal");
+        assert!(column.length.is_empty());
+        apply_import_type(&mut column, "integer", DriverDialect::SqlServer, &mysql);
+        assert_eq!(column.data_type, "integer");
+        assert!(column.length.is_empty());
+        apply_import_type(&mut column, "nvarchar", DriverDialect::SqlServer, &mysql);
+        assert_eq!(column.length, "255");
+        apply_import_type(
+            &mut column,
+            "Decimal(18, 4)",
+            DriverDialect::ClickHouse,
+            &mysql,
+        );
+        assert_eq!(column.data_type, "Decimal(18, 4)");
+        assert!(column.length.is_empty());
+        assert!(column.nullable);
     }
 
     #[test]
@@ -2194,24 +2543,111 @@ mod tests {
             "Jun 26, 2025 14:02:23",
         ] {
             assert_eq!(
-                normalize_value(value, "datetime"),
+                normalize_value(value, "datetime", DriverDialect::Mysql),
                 "2025-06-26 14:02:23",
                 "for {value:?}"
             );
         }
         // Ambiguous numeric dates read day-first locally.
-        assert_eq!(normalize_value("01/02/2025", "date"), "2025-02-01");
-        assert_eq!(normalize_value("26/6/2025", "date"), "2025-06-26");
+        assert_eq!(
+            normalize_value("01/02/2025", "date", DriverDialect::Mysql),
+            "2025-02-01"
+        );
+        assert_eq!(
+            normalize_value("26/6/2025", "date", DriverDialect::Mysql),
+            "2025-06-26"
+        );
         // A datetime value stored in a DATE column drops the time.
-        assert_eq!(normalize_value("2025-06-26 14:02:23", "date"), "2025-06-26");
-        assert_eq!(normalize_value("14:02:23", "time"), "14:02:23");
+        assert_eq!(
+            normalize_value("2025-06-26 14:02:23", "date", DriverDialect::Postgres),
+            "2025-06-26"
+        );
+        assert_eq!(
+            normalize_value("14:02:23", "time", DriverDialect::Postgres),
+            "14:02:23"
+        );
         // Non date/time columns and unparseable values are untouched.
-        assert_eq!(normalize_value("26/6/2025", "varchar"), "26/6/2025");
-        assert_eq!(normalize_value("hello", "datetime"), "hello");
+        assert_eq!(
+            normalize_value("26/6/2025", "varchar", DriverDialect::Mysql),
+            "26/6/2025"
+        );
+        assert_eq!(
+            normalize_value("hello", "datetime", DriverDialect::Mysql),
+            "hello"
+        );
         // A `datetime(6)` precision suffix is understood.
         assert_eq!(
-            normalize_value("26/6/2025 14:02:23", "datetime(6)"),
+            normalize_value("26/6/2025 14:02:23", "datetime(6)", DriverDialect::Mysql),
             "2025-06-26 14:02:23"
+        );
+    }
+
+    #[test]
+    fn boolean_literals_become_numbers_only_for_numeric_targets() {
+        for (data_type, dialect) in [
+            ("tinyint", DriverDialect::Mysql),
+            ("bit", DriverDialect::SqlServer),
+            ("boolean", DriverDialect::Postgres),
+            ("NUMBER", DriverDialect::Oracle),
+            ("Bool", DriverDialect::ClickHouse),
+        ] {
+            assert_eq!(
+                normalize_value("true", data_type, dialect),
+                "1",
+                "for {data_type:?}"
+            );
+            assert_eq!(
+                normalize_value("FALSE", data_type, dialect),
+                "0",
+                "for {data_type:?}"
+            );
+            assert_eq!(
+                normalize_value("yes", data_type, dialect),
+                "1",
+                "for {data_type:?}"
+            );
+        }
+        // Text columns keep the literal as written.
+        assert_eq!(
+            normalize_value("true", "text", DriverDialect::Postgres),
+            "true"
+        );
+        assert_eq!(
+            normalize_value("TRUE", "varchar", DriverDialect::Mysql),
+            "TRUE"
+        );
+    }
+
+    #[test]
+    fn normalizes_temporal_values_for_every_engines_type_names() {
+        for (data_type, dialect) in [
+            ("timestamp", DriverDialect::Postgres),
+            ("timestamp without time zone", DriverDialect::Postgres),
+            ("timestamptz", DriverDialect::Postgres),
+            ("datetime2", DriverDialect::SqlServer),
+            ("datetimeoffset", DriverDialect::SqlServer),
+            ("smalldatetime", DriverDialect::SqlServer),
+            ("TIMESTAMP", DriverDialect::Oracle),
+            ("DateTime64(3)", DriverDialect::ClickHouse),
+        ] {
+            assert_eq!(
+                normalize_value("26/6/2025 14:02:23", data_type, dialect),
+                "2025-06-26 14:02:23",
+                "for {data_type:?} on {dialect:?}"
+            );
+        }
+        // Oracle DATE carries a time of day, unlike the date-only type in other engines.
+        assert_eq!(
+            normalize_value("2025-06-26 14:02:23", "DATE", DriverDialect::Oracle),
+            "2025-06-26 14:02:23"
+        );
+        assert_eq!(
+            normalize_value(
+                "09:30:00",
+                "time without time zone",
+                DriverDialect::Postgres
+            ),
+            "09:30:00"
         );
     }
 }

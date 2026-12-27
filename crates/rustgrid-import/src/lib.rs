@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use calamine::{Data, Reader, open_workbook_auto};
-use rustgrid_core::ColumnDef;
+use rustgrid_core::{ColumnDef, DriverDialect, TableSchema, map_schema};
 
 /// A source-file error, rendered to the user by the wizard.
 #[derive(Debug, thiserror::Error)]
@@ -336,14 +336,24 @@ enum ColumnKind {
     Decimal,
     Date,
     DateTime,
+    Time,
     Bool,
     Text,
 }
 
 /// Infer a destination [`ColumnDef`] per source column from a worksheet's data, for a table the
-/// wizard creates. Every column is nullable; the caller marks a primary key if it wants one.
-pub fn infer_columns(headers: &[String], rows: &[Vec<Option<String>>]) -> Vec<ColumnDef> {
-    headers
+/// wizard creates, rendered in `target`'s own SQL types (PostgreSQL `timestamp`, SQL Server
+/// `datetime2`, Oracle `NUMBER`, ...). Every column is nullable; the caller marks a primary key
+/// if it wants one.
+pub fn infer_columns(
+    headers: &[String],
+    rows: &[Vec<Option<String>>],
+    target: DriverDialect,
+) -> Vec<ColumnDef> {
+    // Classify into a dialect-neutral shape using MySQL's type names, then let the portable
+    // schema mapper translate that into the destination engine's vocabulary, so importing into
+    // PostgreSQL never writes MySQL's `datetime`/`longtext`/`tinyint(1)` into its DDL.
+    let columns: Vec<ColumnDef> = headers
         .iter()
         .enumerate()
         .map(|(index, name)| {
@@ -367,6 +377,7 @@ pub fn infer_columns(headers: &[String], rows: &[Vec<Option<String>>]) -> Vec<Co
                 }
                 ColumnKind::Date => column.data_type = "date".to_string(),
                 ColumnKind::DateTime => column.data_type = "datetime".to_string(),
+                ColumnKind::Time => column.data_type = "time".to_string(),
                 ColumnKind::Bool => {
                     column.data_type = "tinyint".to_string();
                     column.length = "1".to_string();
@@ -382,19 +393,30 @@ pub fn infer_columns(headers: &[String], rows: &[Vec<Option<String>>]) -> Vec<Co
             }
             column
         })
-        .collect()
+        .collect();
+    map_schema(
+        &TableSchema {
+            columns,
+            ..Default::default()
+        },
+        DriverDialect::Mysql,
+        target,
+    )
+    .columns
 }
 
-/// Classify a set of sample values: all integers, all decimals, all dates/datetimes, all
-/// booleans, or text. An empty sample is text. Also returns the longest value so text columns can
-/// choose between `varchar` and `longtext`.
+/// Classify a set of sample values: all integers, all decimals, all dates/datetimes, all times,
+/// all booleans, or text. An empty sample is text. Also returns the longest value so text columns
+/// can choose between `varchar` and `longtext`. A column mixing date-only and date+time values
+/// becomes a datetime column (the time is preserved; midnight dates still fit).
 fn infer_kind<'a>(values: impl Iterator<Item = &'a str>) -> (ColumnKind, usize) {
     let mut any = false;
     let mut integer = true;
     let mut decimal = true;
     let mut boolean = true;
-    let mut date_only = true;
-    let mut datetime = true;
+    let mut date_like = true;
+    let mut any_time = false;
+    let mut time_only = true;
     let mut max_length = 0usize;
 
     for value in values {
@@ -413,13 +435,13 @@ fn infer_kind<'a>(values: impl Iterator<Item = &'a str>) -> (ColumnKind, usize) 
         if boolean && !is_bool(value) {
             boolean = false;
         }
+        if time_only && !is_time(value) {
+            time_only = false;
+        }
         match datetime_kind(value) {
-            Some(true) => datetime = false,
-            Some(false) => date_only = false,
-            None => {
-                date_only = false;
-                datetime = false;
-            }
+            Some(true) => {}
+            Some(false) => any_time = true,
+            None => date_like = false,
         }
     }
 
@@ -430,10 +452,14 @@ fn infer_kind<'a>(values: impl Iterator<Item = &'a str>) -> (ColumnKind, usize) 
         ColumnKind::Integer
     } else if decimal {
         ColumnKind::Decimal
-    } else if date_only {
-        ColumnKind::Date
-    } else if datetime {
-        ColumnKind::DateTime
+    } else if date_like {
+        if any_time {
+            ColumnKind::DateTime
+        } else {
+            ColumnKind::Date
+        }
+    } else if time_only {
+        ColumnKind::Time
     } else if boolean {
         ColumnKind::Bool
     } else {
@@ -523,9 +549,17 @@ fn is_date(value: &str) -> bool {
 }
 
 /// Whether `value` is `HH:MM` or `HH:MM:SS`, optionally with trailing fractional seconds and a
-/// `Z` suffix.
+/// `Z` or numeric timezone offset.
 fn is_time(value: &str) -> bool {
-    let value = value.trim_end_matches('Z');
+    let value = value.trim();
+    let value = value
+        .strip_suffix('Z')
+        .or_else(|| value.strip_suffix('z'))
+        .unwrap_or(value);
+    let value = match value.rfind(['+', '-']) {
+        Some(index) if index > 0 => &value[..index],
+        _ => value,
+    };
     let parts: Vec<&str> = value.split(':').collect();
     if parts.len() < 2 || parts.len() > 3 {
         return false;
@@ -564,7 +598,7 @@ mod tests {
             vec![cell("1"), cell("1.5"), cell("2024-01-02"), cell("007")],
             vec![cell("2"), cell("2.25"), cell("2024-03-04"), cell("x")],
         ];
-        let columns = infer_columns(&headers, &rows);
+        let columns = infer_columns(&headers, &rows, DriverDialect::Mysql);
         assert_eq!(columns[0].data_type, "bigint");
         assert_eq!(columns[1].data_type, "decimal");
         assert_eq!(columns[2].data_type, "date");
@@ -575,7 +609,11 @@ mod tests {
 
     #[test]
     fn an_empty_column_is_text() {
-        let columns = infer_columns(&["note".to_string()], &[vec![None], vec![None]]);
+        let columns = infer_columns(
+            &["note".to_string()],
+            &[vec![None], vec![None]],
+            DriverDialect::Mysql,
+        );
         assert_eq!(columns[0].data_type, "varchar");
     }
 
@@ -592,10 +630,151 @@ mod tests {
                 Some("false".to_string()),
             ],
         ];
-        let columns = infer_columns(&headers, &rows);
+        let columns = infer_columns(&headers, &rows, DriverDialect::Mysql);
         assert_eq!(columns[0].data_type, "datetime");
         assert_eq!(columns[1].data_type, "tinyint");
         assert_eq!(columns[1].length, "1");
+    }
+
+    #[test]
+    fn inferred_types_use_the_target_engines_names() {
+        let headers: Vec<String> = ["id", "price", "at", "day", "flag", "code", "long_note"]
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        let long = "x".repeat(300);
+        let rows = vec![
+            vec![
+                Some("1".to_string()),
+                Some("1.5".to_string()),
+                Some("2024-01-02 03:04:05".to_string()),
+                Some("2024-01-02".to_string()),
+                Some("true".to_string()),
+                Some("abc".to_string()),
+                Some(long.clone()),
+            ],
+            vec![
+                Some("2".to_string()),
+                Some("2.25".to_string()),
+                Some("2024-01-03 04:05:06".to_string()),
+                Some("2024-01-04".to_string()),
+                Some("false".to_string()),
+                Some("def".to_string()),
+                Some(long),
+            ],
+        ];
+
+        let postgres = infer_columns(&headers, &rows, DriverDialect::Postgres);
+        let pg_types: Vec<&str> = postgres
+            .iter()
+            .map(|column| column.data_type.as_str())
+            .collect();
+        assert_eq!(
+            pg_types,
+            vec![
+                "bigint",
+                "numeric",
+                "timestamp",
+                "date",
+                "boolean",
+                "varchar",
+                "text"
+            ]
+        );
+        assert_eq!(postgres[1].length, "20");
+        assert_eq!(postgres[1].decimals, "6");
+        assert_eq!(postgres[5].length, "255");
+
+        let sqlserver = infer_columns(&headers, &rows, DriverDialect::SqlServer);
+        let sqlserver_types: Vec<&str> = sqlserver
+            .iter()
+            .map(|column| column.data_type.as_str())
+            .collect();
+        assert_eq!(
+            sqlserver_types,
+            vec![
+                "bigint",
+                "decimal",
+                "datetime2",
+                "date",
+                "bit",
+                "nvarchar",
+                "nvarchar"
+            ]
+        );
+        assert_eq!(sqlserver[6].length, "max");
+
+        let oracle = infer_columns(&headers, &rows, DriverDialect::Oracle);
+        let oracle_types: Vec<&str> = oracle
+            .iter()
+            .map(|column| column.data_type.as_str())
+            .collect();
+        assert_eq!(
+            oracle_types,
+            vec![
+                "NUMBER",
+                "NUMBER",
+                "TIMESTAMP",
+                "DATE",
+                "NUMBER",
+                "VARCHAR2",
+                "CLOB"
+            ]
+        );
+
+        let sqlite = infer_columns(&headers, &rows, DriverDialect::Sqlite);
+        let sqlite_types: Vec<&str> = sqlite
+            .iter()
+            .map(|column| column.data_type.as_str())
+            .collect();
+        assert_eq!(
+            sqlite_types,
+            vec![
+                "INTEGER", "NUMERIC", "TEXT", "TEXT", "INTEGER", "TEXT", "TEXT"
+            ]
+        );
+
+        let clickhouse = infer_columns(&headers, &rows, DriverDialect::ClickHouse);
+        let ch_types: Vec<&str> = clickhouse
+            .iter()
+            .map(|column| column.data_type.as_str())
+            .collect();
+        assert_eq!(
+            ch_types,
+            vec![
+                "Int64",
+                "Decimal",
+                "DateTime64(3)",
+                "Date",
+                "Bool",
+                "String",
+                "String"
+            ]
+        );
+    }
+
+    #[test]
+    fn mixed_date_and_datetime_values_become_datetime() {
+        let headers = vec!["at".to_string()];
+        let rows = vec![
+            vec![Some("2024-01-02".to_string())],
+            vec![Some("2024-01-03 04:05:06".to_string())],
+        ];
+        let columns = infer_columns(&headers, &rows, DriverDialect::Postgres);
+        assert_eq!(columns[0].data_type, "timestamp");
+    }
+
+    #[test]
+    fn time_only_columns_are_detected() {
+        let headers = vec!["at".to_string()];
+        let rows = vec![
+            vec![Some("09:30:00".to_string())],
+            vec![Some("14:05".to_string())],
+        ];
+        let postgres = infer_columns(&headers, &rows, DriverDialect::Postgres);
+        assert_eq!(postgres[0].data_type, "time");
+        let mysql = infer_columns(&headers, &rows, DriverDialect::Mysql);
+        assert_eq!(mysql[0].data_type, "time");
     }
 
     #[test]

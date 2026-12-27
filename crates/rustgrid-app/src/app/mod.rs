@@ -22,8 +22,8 @@ use rustgrid_config::{
     LanguageSetting, ListSortSetting, ThemeSetting, UpdateSource, WindowGeometry,
 };
 use rustgrid_core::{
-    AccountKind, BackupObjectKind, CellValue, CollectionDefinition, ColumnInfo, Connection,
-    ConnectionConfig, ConnectionFieldChoice, ConnectionFieldKind, ConnectionFieldSpec,
+    AccountKind, BackupObjectKind, CellValue, CollectionDefinition, ColumnDef, ColumnInfo,
+    Connection, ConnectionConfig, ConnectionFieldChoice, ConnectionFieldKind, ConnectionFieldSpec,
     ConnectionHomePage, ConnectionPage, ConnectionStandardField, DatabaseEditorSpec,
     DatabaseOptions, DefaultObjectType, DefaultPrivilege, DriverCapability, DriverDialect,
     DriverIconStyle, DriverId, DriverRegistry, Error, FilterCondition, FilterConjunction,
@@ -1192,6 +1192,12 @@ struct ImportSheetFields {
     /// The destination column's type, parallel to `target_columns`, used to normalise date/time
     /// values before insert.
     target_types: Vec<String>,
+    /// For a table the wizard creates, the editable column definitions (parallel to
+    /// `target_columns`, in the target engine's types). Empty for an existing table.
+    create_columns: Vec<ColumnDef>,
+    /// Whether this sheet's fields were loaded for a table the wizard creates, so the mapping page
+    /// offers type selection.
+    create: bool,
     /// The destination column each source column maps to; parallel to `source`. Empty means the
     /// source column is not imported.
     mapped: Vec<String>,
@@ -1208,6 +1214,8 @@ impl ImportSheetFields {
             rows: Vec::new(),
             target_columns: Vec::new(),
             target_types: Vec::new(),
+            create_columns: Vec::new(),
+            create: false,
             mapped: Vec::new(),
             primary_key: Vec::new(),
             loading: true,
@@ -1235,10 +1243,13 @@ impl ImportSheetFields {
     }
 }
 
-/// One row of the mapping page: a source column and its destination-column dropdown.
+/// One row of the mapping page: a source column, its destination-column dropdown and — for a new
+/// table — the destination type dropdown.
+#[derive(Clone)]
 struct ImportMappingRow {
     source: String,
     combo: Entity<ComboBox>,
+    type_combo: Option<Entity<ComboBox>>,
 }
 
 /// State of the "Import Wizard" window.
@@ -1246,6 +1257,12 @@ struct ImportWizard {
     connection_index: usize,
     database_index: usize,
     database: String,
+    /// The target connection's SQL dialect: new-table column types are inferred in it.
+    dialect: DriverDialect,
+    /// The target connection's type list, offered by the mapping page's type dropdowns.
+    column_types: Vec<String>,
+    /// The target connection's designer shape (defaults such as string length for new types).
+    designer: rustgrid_core::TableDesignerSpec,
     step: ImportStep,
     format: ImportFormat,
     /// The chosen source file, empty until picked.
@@ -5120,6 +5137,19 @@ impl AppView {
                 self.registry
                     .get(&node.profile.driver)
                     .map(|driver| driver.dialect_for(&node.profile))
+            })
+            .unwrap_or_default()
+    }
+
+    /// The table-designer shape of the driver behind `connection_index` (the default when
+    /// unknown).
+    fn driver_table_designer(&self, connection_index: usize) -> rustgrid_core::TableDesignerSpec {
+        self.connections
+            .get(connection_index)
+            .and_then(|node| {
+                self.registry
+                    .get(&node.profile.driver)
+                    .map(|driver| driver.table_designer_for(&node.profile))
             })
             .unwrap_or_default()
     }
