@@ -12,8 +12,8 @@
 
 import { releaseSource } from './data/downloads'
 
-const LA_ID = '3SBXkRjX0rFDCQVr'
-const LA_CK = '3SBXkRjX0rFDCQVr'
+const LA_ID = '3SGnBrQ5KU0BzXmY'
+const LA_CK = '3SGnBrQ5KU0BzXmY'
 const LA_SDK_URL = 'https://sdk.51.la/js-sdk-pro.min.js'
 const LA_HOST = 'rustgrid.dev'
 
