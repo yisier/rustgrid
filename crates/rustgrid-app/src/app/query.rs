@@ -522,7 +522,7 @@ impl AppView {
             names.extend(schemas.iter().cloned());
         }
         if let Loadable::Loaded(tables) = &database.tables {
-            for table in tables {
+            for table in tables.iter() {
                 if let Some((schema, _)) = table.name.split_once('.')
                     && !schema.is_empty()
                 {
@@ -531,7 +531,7 @@ impl AppView {
             }
         }
         if let Loadable::Loaded(routines) = &database.routines {
-            for routine in routines {
+            for routine in routines.iter() {
                 if let Some((schema, _)) = routine.name.split_once('.')
                     && !schema.is_empty()
                 {

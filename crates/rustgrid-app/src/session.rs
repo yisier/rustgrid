@@ -39,14 +39,15 @@ pub struct ConnectionNode {
 
 pub struct DatabaseNode {
     pub name: String,
-    pub tables: Loadable<Vec<TableInfo>>,
+    /// Shared so per-frame snapshots and render caches can reuse the list without cloning it.
+    pub tables: Loadable<Rc<Vec<TableInfo>>>,
     /// The database's `SHOW TABLE STATUS`-style table overviews, for the Tables 详细列表.
-    pub table_statuses: Loadable<Vec<(String, TableStatus)>>,
+    pub table_statuses: Loadable<Rc<Vec<(String, TableStatus)>>>,
     /// The database's stored routines (functions and procedures), loaded lazily when the
     /// Functions tab or the connection tree's Functions category needs them.
-    pub routines: Loadable<Vec<RoutineInfo>>,
+    pub routines: Loadable<Rc<Vec<RoutineInfo>>>,
     /// The database's sequences, loaded lazily when the Sequences category needs them.
-    pub sequences: Loadable<Vec<SequenceInfo>>,
+    pub sequences: Loadable<Rc<Vec<SequenceInfo>>>,
     pub opened: bool,
     pub expanded: bool,
     pub categories: CategoryExpansion,

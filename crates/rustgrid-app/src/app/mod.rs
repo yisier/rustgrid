@@ -1847,7 +1847,10 @@ struct ObjectPane {
     /// The Sequences 详细列表's active sort.
     sequence_sort: DetailSort,
     /// The visible row keys of the last render, in display order (Shift-extend / marquee base).
-    visible_keys: Vec<String>,
+    visible_keys: Rc<Vec<String>>,
+    /// The filtered/sorted object list and fitted column widths, rebuilt only when its inputs
+    /// change (see `objects.rs::PreparedKey`).
+    prepared: Option<objects::PreparedObjects>,
     /// Focus target for the list, so F2 reaches [`AppView::begin_rename_table`].
     focus: FocusHandle,
     theme: Theme,
@@ -5273,7 +5276,7 @@ impl AppView {
                                 Loadable::Loaded(tables) => {
                                     3u8.hash(&mut hasher);
                                     tables.len().hash(&mut hasher);
-                                    for table in tables {
+                                    for table in tables.iter() {
                                         table.name.hash(&mut hasher);
                                     }
                                 }
@@ -5290,7 +5293,7 @@ impl AppView {
                                 Loadable::Loaded(routines) => {
                                     3u8.hash(&mut hasher);
                                     routines.len().hash(&mut hasher);
-                                    for routine in routines {
+                                    for routine in routines.iter() {
                                         routine.name.hash(&mut hasher);
                                         routine.kind.hash(&mut hasher);
                                     }

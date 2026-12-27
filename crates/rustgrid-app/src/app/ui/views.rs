@@ -22,8 +22,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, CursorStyle, Div, FontWeight, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, SharedString,
-    Stateful, Window, canvas, div, prelude::*, px, rgb, rgba, svg,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, ScrollHandle,
+    SharedString, Stateful, Window, canvas, div, prelude::*, px, rgb, rgba, svg,
 };
 
 use super::{hscrollbar_track, scrollbar_fractions, scrollbar_thumb, vscrollbar_track};
@@ -52,6 +52,74 @@ pub(crate) const DETAIL_ROW_HEIGHT: f32 = 28.0;
 pub(crate) const DETAIL_BADGE_SIZE: f32 = 18.0;
 /// The thickness of the app-drawn scrollbars, matching [`hscrollbar_track`] / [`vscrollbar_track`].
 pub(crate) const DETAIL_SCROLLBAR_THICKNESS: f32 = 14.0;
+/// Rows rendered beyond each edge of a 详细列表 viewport so fast scrolling never exposes a gap.
+const DETAIL_RENDER_OVERSCAN: usize = 10;
+/// Viewport height used before the rows scroller has been laid out once.
+const DETAIL_FALLBACK_VIEWPORT_HEIGHT: f32 = 800.0;
+/// Horizontal gap between 平铺网格 columns, matching `grid_columns`' `gap_1`.
+const GRID_COLUMN_GAP: f32 = 4.0;
+/// Padding around the 平铺网格 columns, matching `grid_columns`' `p_1`.
+const GRID_PADDING: f32 = 4.0;
+/// Columns rendered beyond each edge of a 平铺网格 viewport.
+const GRID_RENDER_OVERSCAN: usize = 2;
+/// Viewport width used before the grid scroller has been laid out once.
+const GRID_FALLBACK_VIEWPORT_WIDTH: f32 = 800.0;
+
+/// The inclusive-exclusive range of fixed-height rows to build for a viewport at `scroll_top`.
+fn virtual_row_range(
+    scroll_top: f32,
+    viewport_height: f32,
+    count: usize,
+    row_height: f32,
+    overscan: usize,
+) -> (usize, usize) {
+    if count == 0 || row_height <= 0.0 {
+        return (0, 0);
+    }
+    let viewport = if viewport_height > 0.0 {
+        viewport_height
+    } else {
+        DETAIL_FALLBACK_VIEWPORT_HEIGHT
+    };
+    let scroll_top = scroll_top.max(0.0);
+    let first = (scroll_top / row_height).floor() as usize;
+    let visible = (viewport / row_height).ceil() as usize + 2;
+    let start = first.saturating_sub(overscan).min(count);
+    let end = first
+        .saturating_add(visible)
+        .saturating_add(overscan)
+        .min(count);
+    (start, end.max(start))
+}
+
+/// The inclusive-exclusive range of columns to build for a column-major grid scrolled to
+/// `scroll_left`.
+fn virtual_column_range(
+    scroll_left: f32,
+    viewport_width: f32,
+    total_columns: usize,
+    column_width: f32,
+    overscan: usize,
+) -> (usize, usize) {
+    if total_columns == 0 {
+        return (0, 0);
+    }
+    let viewport = if viewport_width > 0.0 {
+        viewport_width
+    } else {
+        GRID_FALLBACK_VIEWPORT_WIDTH
+    };
+    let stride = (column_width + GRID_COLUMN_GAP).max(1.0);
+    let scroll_left = scroll_left.max(0.0);
+    let first = ((scroll_left - GRID_PADDING).max(0.0) / stride).floor() as usize;
+    let visible = (viewport / stride).ceil() as usize + 2;
+    let start = first.saturating_sub(overscan).min(total_columns);
+    let end = first
+        .saturating_add(visible)
+        .saturating_add(overscan)
+        .min(total_columns);
+    (start, end.max(start))
+}
 
 /// The callback type of [`view_mode_toggle`], shared by every caller.
 pub(crate) type ViewModeHandler = Rc<dyn Fn(ViewMode, &ClickEvent, &mut Window, &mut App)>;
@@ -360,6 +428,9 @@ pub(crate) struct DetailScroll {
     v_overflow: Rc<Cell<bool>>,
 }
 
+type ScrollEventHandler = Box<dyn Fn(&ScrollEvent, &mut Window, &mut App)>;
+type ScrollNotifyHandler = Box<dyn Fn(&mut Window, &mut App)>;
+
 /// The scrolling frame of a 详细列表: a sticky header and the rows, scrolled horizontally together,
 /// with the rows additionally scrolling vertically. gpui paints no scrollbars for `overflow_*`, so
 /// the frame draws its own tracks as flex siblings (like the table grid) — the vertical one always
@@ -382,6 +453,11 @@ pub(crate) struct DetailList {
     header_height: f32,
     header: Div,
     rows: Div,
+    /// Notified when the rows viewport scrolls, so a virtualized list can rebuild its window.
+    on_vscroll: Option<ScrollEventHandler>,
+    /// Notified when a scrollbar thumb drag moves the rows viewport, which does not emit a
+    /// `ScrollEvent`; virtualized lists use it to rebuild the row window.
+    on_scroll_change: Option<ScrollNotifyHandler>,
 }
 
 impl DetailList {
@@ -405,7 +481,28 @@ impl DetailList {
             header_height: DETAIL_HEADER_HEIGHT,
             header,
             rows: div().flex().flex_col().min_w(px(content_width)),
+            on_vscroll: None,
+            on_scroll_change: None,
         }
+    }
+
+    /// Attach a scroll handler to the rows viewport. Virtualized lists use this to request a
+    /// repaint after a wheel/trackpad scroll so the rendered row window follows the offset.
+    pub(crate) fn on_vscroll(
+        mut self,
+        handler: impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_vscroll = Some(Box::new(handler));
+        self
+    }
+
+    /// Request a repaint when the drawn vertical scrollbar thumb is dragged.
+    pub(crate) fn on_scroll_change(
+        mut self,
+        handler: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_scroll_change = Some(Box::new(handler));
+        self
     }
 
     /// The header height the vertical scrollbar starts below. A list without a header passes
@@ -437,6 +534,8 @@ impl DetailList {
             header_height,
             header,
             rows,
+            on_vscroll,
+            on_scroll_change,
         } = self;
 
         // Read the overflow state measured after the previous layout, and refresh it once the
@@ -487,10 +586,13 @@ impl DetailList {
         let move_vscroll = vscroll.clone();
         let move_h_grab = h_grab.clone();
         let move_v_grab = v_grab.clone();
-        let on_move = move |event: &MouseMoveEvent, window: &mut Window, _cx: &mut App| {
+        let on_move = move |event: &MouseMoveEvent, window: &mut Window, cx: &mut App| {
             let mut changed = drag_h_thumb(&move_scroll, &move_h_grab, event.position.x);
             changed |= drag_v_thumb(&move_vscroll, &move_v_grab, event.position.y);
             if changed {
+                if let Some(handler) = &on_scroll_change {
+                    handler(window, cx);
+                }
                 window.refresh();
             }
         };
@@ -562,8 +664,8 @@ impl DetailList {
                                             .w_full()
                                             .min_w(px(content_width))
                                             .child(header)
-                                            .child(
-                                                div()
+                                            .child({
+                                                let mut vscroll_div = div()
                                                     .id(SharedString::from(format!("{id}-vscroll")))
                                                     .flex()
                                                     .flex_col()
@@ -572,9 +674,12 @@ impl DetailList {
                                                     .min_w(px(content_width))
                                                     .overflow_y_scroll()
                                                     .restrict_scroll_to_axis()
-                                                    .track_scroll(&vscroll)
-                                                    .child(rows),
-                                            ),
+                                                    .track_scroll(&vscroll);
+                                                if let Some(handler) = on_vscroll {
+                                                    vscroll_div = vscroll_div.on_scroll(handler);
+                                                }
+                                                vscroll_div.child(rows)
+                                            }),
                                     ),
                             )
                             .child(h_track),
@@ -977,6 +1082,16 @@ pub(crate) fn grid_columns() -> Div {
     div().flex().flex_row().items_start().gap_1().p_1()
 }
 
+/// The width a spacer must take to stand in for `columns` skipped 平铺网格 columns of
+/// `column_width`, including the gaps between them (the flex row adds the gap after the spacer).
+pub(crate) fn grid_skip_width(columns: usize, column_width: f32) -> f32 {
+    if columns == 0 {
+        0.0
+    } else {
+        columns as f32 * column_width + (columns - 1) as f32 * GRID_COLUMN_GAP
+    }
+}
+
 /// One vertical column of a 平铺网格. Items stack with no vertical gap so the shared row height is
 /// the only spacing — every page's grid therefore has the same density.
 pub(crate) fn grid_column() -> Div {
@@ -1085,28 +1200,7 @@ pub(crate) fn reveal_vertically(scroll: &ScrollHandle, item: Bounds<Pixels>) {
     scroll.set_offset(offset);
 }
 
-/// Scroll `scroll` horizontally just enough that `item` is fully visible (see
-/// [`reveal_vertically`]).
-pub(crate) fn reveal_horizontally(scroll: &ScrollHandle, item: Bounds<Pixels>) {
-    let view = scroll.bounds();
-    let mut offset = scroll.offset();
-    if item.left() < view.left() {
-        offset.x += view.left() - item.left();
-    } else if item.right() > view.right() {
-        offset.x -= item.right() - view.right();
-    } else {
-        return;
-    }
-    offset.x = offset.x.min(px(0.0)).max(-scroll.max_offset().x);
-    scroll.set_offset(offset);
-}
-
 impl DetailScroll {
-    /// Scroll the rows so `row` is visible after a keyboard move.
-    pub(crate) fn reveal(&self, row: Bounds<Pixels>) {
-        reveal_vertically(&self.vscroll, row);
-    }
-
     /// The rows viewport's height, for paging by a screenful.
     pub(crate) fn viewport_height(&self) -> f32 {
         f32::from(self.vscroll.bounds().size.height)
@@ -1117,6 +1211,47 @@ impl DetailScroll {
         self.vscroll.set_offset(Point::new(px(0.0), px(0.0)));
         self.hscroll.set_offset(Point::new(px(0.0), px(0.0)));
     }
+
+    /// The inclusive-exclusive range of fixed-height rows to build for the current viewport,
+    /// with overscan on both sides. A list of thousands of tables only creates elements for these
+    /// rows; skipped rows are replaced by fixed-height spacers.
+    pub(crate) fn visible_rows(&self, count: usize, row_height: f32) -> (usize, usize) {
+        let scroll_top = -f32::from(self.vscroll.offset().y);
+        virtual_row_range(
+            scroll_top,
+            self.viewport_height(),
+            count,
+            row_height,
+            DETAIL_RENDER_OVERSCAN,
+        )
+    }
+
+    /// Scroll the rows so row `index` is visible after a keyboard move, even when it was skipped
+    /// by the render window and has no measured bounds.
+    pub(crate) fn reveal_row(&self, index: usize, row_height: f32) {
+        let viewport = self.viewport_height();
+        if viewport <= 0.0 || row_height <= 0.0 {
+            return;
+        }
+        let top = index as f32 * row_height;
+        let bottom = top + row_height;
+        let current_top = -f32::from(self.vscroll.offset().y);
+        let current_bottom = current_top + viewport;
+        let mut offset = self.vscroll.offset();
+        if top < current_top {
+            offset.y = px(-top);
+        } else if bottom > current_bottom {
+            offset.y = px(-(bottom - viewport));
+        } else {
+            return;
+        }
+        offset.y = offset.y.min(px(0.0));
+        let max = self.vscroll.max_offset().y;
+        if max > px(0.0) {
+            offset.y = offset.y.max(-max);
+        }
+        self.vscroll.set_offset(offset);
+    }
 }
 
 impl ColumnGrid {
@@ -1126,11 +1261,6 @@ impl ColumnGrid {
             viewport: Cell::new(height),
             ..Self::default()
         }
-    }
-
-    /// Scroll the columns so `item` is visible after a keyboard move.
-    pub(crate) fn reveal(&self, item: Bounds<Pixels>) {
-        reveal_horizontally(&self.scroll, item);
     }
 
     /// The grid viewport's width, for paging by a screenful of columns.
@@ -1182,6 +1312,37 @@ impl ColumnGrid {
         id: impl Into<SharedString>,
         content: impl IntoElement,
     ) -> impl IntoElement {
+        self.scroller_inner(id, content, None)
+    }
+
+    /// Like [`scroller`](Self::scroller), also reporting horizontal scroll events so a virtualized
+    /// grid can rebuild the visible columns around the new offset.
+    pub(crate) fn scroller_on_scroll(
+        &self,
+        id: impl Into<SharedString>,
+        content: impl IntoElement,
+        on_scroll: impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static,
+    ) -> impl IntoElement {
+        self.scroller_inner(id, content, Some(Box::new(on_scroll)))
+    }
+
+    fn scroller_inner(
+        &self,
+        id: impl Into<SharedString>,
+        content: impl IntoElement,
+        on_scroll: Option<ScrollEventHandler>,
+    ) -> impl IntoElement {
+        let mut scroll = div()
+            .id(id.into())
+            .flex()
+            .flex_col()
+            .items_start()
+            .size_full()
+            .overflow_x_scroll()
+            .track_scroll(&self.scroll);
+        if let Some(handler) = on_scroll {
+            scroll = scroll.on_scroll(handler);
+        }
         div()
             .relative()
             .flex()
@@ -1190,17 +1351,7 @@ impl ColumnGrid {
             .flex_1()
             .min_w(px(0.0))
             .min_h(px(0.0))
-            .child(
-                div()
-                    .id(id.into())
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .size_full()
-                    .overflow_x_scroll()
-                    .track_scroll(&self.scroll)
-                    .child(content),
-            )
+            .child(scroll.child(content))
             .child(gpui_kit::base::ScrollableMask::vertical_wheel(&self.scroll))
     }
 
@@ -1262,6 +1413,51 @@ impl ColumnGrid {
     /// Whether the content is wider than the viewport, so the scrollbar should be shown.
     pub(crate) fn overflows(&self) -> bool {
         self.scroll.max_offset().x > px(0.0)
+    }
+
+    /// The inclusive-exclusive range of columns to build for the current viewport of a
+    /// column-major grid whose columns all have `column_width`, with overscan on both sides.
+    pub(crate) fn visible_columns(
+        &self,
+        total_columns: usize,
+        column_width: f32,
+    ) -> (usize, usize) {
+        let scroll_left = -f32::from(self.scroll.offset().x);
+        virtual_column_range(
+            scroll_left,
+            f32::from(self.scroll.bounds().size.width),
+            total_columns,
+            column_width,
+            GRID_RENDER_OVERSCAN,
+        )
+    }
+
+    /// Scroll horizontally so column `column` of a column-major grid is visible, even when it was
+    /// skipped by the render window and has no measured bounds.
+    pub(crate) fn reveal_column(&self, column: usize, column_width: f32) {
+        let viewport = self.viewport_width();
+        if viewport <= 0.0 {
+            return;
+        }
+        let stride = column_width + GRID_COLUMN_GAP;
+        let left = GRID_PADDING + column as f32 * stride;
+        let right = left + column_width;
+        let current_left = -f32::from(self.scroll.offset().x);
+        let current_right = current_left + viewport;
+        let mut offset = self.scroll.offset();
+        if left < current_left {
+            offset.x = px(-(left - GRID_PADDING).max(0.0));
+        } else if right > current_right {
+            offset.x = px(-(right - viewport + GRID_PADDING).max(0.0));
+        } else {
+            return;
+        }
+        offset.x = offset.x.min(px(0.0));
+        let max = self.scroll.max_offset().x;
+        if max > px(0.0) {
+            offset.x = offset.x.max(-max);
+        }
+        self.scroll.set_offset(offset);
     }
 
     fn set(&self, relative: f32, grab: f32) {
@@ -1382,7 +1578,42 @@ pub(crate) fn marquee_rect(
 
 #[cfg(test)]
 mod tests {
-    use super::{ColumnGrid, DetailSort, SortKey, approx_text_width};
+    use super::{
+        ColumnGrid, DETAIL_RENDER_OVERSCAN, DetailSort, GRID_RENDER_OVERSCAN, SortKey,
+        approx_text_width, grid_skip_width, virtual_column_range, virtual_row_range,
+    };
+
+    #[test]
+    fn a_detail_list_builds_only_the_rows_around_the_viewport() {
+        let (start, end) = virtual_row_range(0.0, 560.0, 5000, 28.0, DETAIL_RENDER_OVERSCAN);
+        assert_eq!(start, 0);
+        assert!((20..60).contains(&end), "rendered rows: {start}..{end}");
+        let (start, end) = virtual_row_range(28000.0, 560.0, 5000, 28.0, DETAIL_RENDER_OVERSCAN);
+        assert!((951..1050).contains(&start), "first rendered row: {start}");
+        assert!(end - start < 60, "rendered rows: {start}..{end}");
+        // A list scrolled to its last screenful does not overshoot the item count.
+        let (_, end) = virtual_row_range(139_440.0, 560.0, 5000, 28.0, DETAIL_RENDER_OVERSCAN);
+        assert_eq!(end, 5000);
+        assert_eq!(virtual_row_range(0.0, 500.0, 0, 28.0, 4), (0, 0));
+        // Before the first layout the fallback viewport still builds a screenful.
+        let (_, end) = virtual_row_range(0.0, 0.0, 5000, 28.0, DETAIL_RENDER_OVERSCAN);
+        assert!(end >= 30);
+    }
+
+    #[test]
+    fn a_column_grid_builds_only_the_columns_around_the_viewport() {
+        let width = 220.0;
+        let (start, end) = virtual_column_range(0.0, 900.0, 200, width, GRID_RENDER_OVERSCAN);
+        assert_eq!(start, 0);
+        assert!((5..14).contains(&end), "rendered columns: {start}..{end}");
+        let (start, end) = virtual_column_range(2200.0, 900.0, 200, width, GRID_RENDER_OVERSCAN);
+        assert!((6..12).contains(&start), "first rendered column: {start}");
+        assert!(end - start < 14, "rendered columns: {start}..{end}");
+        let (_, end) = virtual_column_range(100_000.0, 900.0, 200, width, GRID_RENDER_OVERSCAN);
+        assert_eq!(end, 200);
+        assert_eq!(grid_skip_width(3, width), 3.0 * width + 8.0);
+        assert_eq!(grid_skip_width(0, width), 0.0);
+    }
 
     #[test]
     fn text_width_counts_cyrillic_as_narrow_and_cjk_as_wide() {

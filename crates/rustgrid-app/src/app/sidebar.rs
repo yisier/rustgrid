@@ -54,9 +54,9 @@ struct TreeDatabase {
     opened: bool,
     expanded: bool,
     categories: CategoryExpansion,
-    tables: Loadable<Vec<TreeTable>>,
-    routines: Loadable<Vec<RoutineInfo>>,
-    sequences: Loadable<Vec<rustgrid_core::SequenceInfo>>,
+    tables: Loadable<Rc<Vec<rustgrid_core::TableInfo>>>,
+    routines: Loadable<Rc<Vec<RoutineInfo>>>,
+    sequences: Loadable<Rc<Vec<rustgrid_core::SequenceInfo>>>,
     /// Schema names derived from the object names (`dbo`, `sales`, ...). Empty for engines whose
     /// objects are not schema-qualified (MySQL/SQLite), which then render categories directly.
     schemas: Vec<String>,
@@ -85,23 +85,55 @@ impl TreeDatabase {
         };
         match &self.tables {
             Loadable::Loaded(tables) => tables.iter().any(|table| {
-                table.is_view == want_view
-                    && schema.is_none_or(|scope| table.schema.as_deref() == Some(scope))
+                table_is_view(table) == want_view
+                    && schema.is_none_or(|scope| table_schema(&table.name) == Some(scope))
             }),
             _ => false,
         }
     }
 }
 
-#[derive(Clone)]
-struct TreeTable {
-    name: String,
-    /// The leaf label shown in the tree: the bare object name when `name` is
-    /// schema-qualified (`users` for `dbo.users`), so it is not redundant under a schema node.
-    display: String,
-    is_view: bool,
-    /// The schema prefix of `name` (`dbo` in `dbo.users`), when present.
-    schema: Option<String>,
+/// The schema prefix and bare object name of a schema-qualified object name
+/// (`dbo.users` -> `(Some("dbo"), "users")`), borrowed from `name`.
+fn tree_table_parts(name: &str) -> (Option<&str>, &str) {
+    name.split_once('.')
+        .filter(|(schema, object)| !schema.is_empty() && !object.is_empty())
+        .map(|(schema, object)| (Some(schema), object))
+        .unwrap_or((None, name))
+}
+
+/// The schema prefix of a schema-qualified name (`dbo` in `dbo.users`), without allocating.
+fn table_schema(name: &str) -> Option<&str> {
+    tree_table_parts(name).0
+}
+
+/// The bare leaf label of a schema-qualified name, borrowed from `name`.
+fn table_display(name: &str) -> &str {
+    tree_table_parts(name).1
+}
+
+fn table_is_view(table: &rustgrid_core::TableInfo) -> bool {
+    matches!(table.kind, rustgrid_core::ObjectKind::View)
+}
+
+/// The navigation metadata of one table/view leaf. Its Enter action is derived from `table` in
+/// [`TreePane::nav_open`] so skipped rows do not need their own closure.
+fn table_nav_row(
+    connection_index: usize,
+    database_index: usize,
+    table: &rustgrid_core::TableInfo,
+) -> NavRow {
+    let mut nav = NavRow::new(
+        format!("tbl-{connection_index}-{database_index}-{}", table.name),
+        table.name.clone(),
+    );
+    nav.table = Some((
+        connection_index,
+        database_index,
+        table.name.clone(),
+        table_is_view(table),
+    ));
+    nav
 }
 
 /// Split a schema-qualified object name (`dbo.users`) into `(schema, object)`.
@@ -119,21 +151,21 @@ pub(super) fn split_schema(name: &str) -> Option<(String, &str)> {
 fn database_schemas(database: &DatabaseNode) -> Vec<String> {
     let mut names: BTreeSet<String> = BTreeSet::new();
     if let Loadable::Loaded(tables) = &database.tables {
-        for table in tables {
+        for table in tables.iter() {
             if let Some((schema, _)) = split_schema(&table.name) {
                 names.insert(schema);
             }
         }
     }
     if let Loadable::Loaded(routines) = &database.routines {
-        for routine in routines {
+        for routine in routines.iter() {
             if let Some((schema, _)) = split_schema(&routine.name) {
                 names.insert(schema);
             }
         }
     }
     if let Loadable::Loaded(sequences) = &database.sequences {
-        for sequence in sequences {
+        for sequence in sequences.iter() {
             if let Some((schema, _)) = split_schema(&sequence.name) {
                 names.insert(schema);
             }
@@ -149,21 +181,6 @@ fn database_schemas(database: &DatabaseNode) -> Vec<String> {
         schemas.sort();
     }
     schemas
-}
-
-/// One table/view of a snapshot database. `name` is the engine's object name (schema-qualified for
-/// SQL Server/PostgreSQL/Oracle), `display` the bare leaf label drawn under the schema node.
-fn tree_table(table: &rustgrid_core::TableInfo) -> TreeTable {
-    let (schema, object) = match split_schema(&table.name) {
-        Some((schema, object)) => (Some(schema), object.to_string()),
-        None => (None, table.name.clone()),
-    };
-    TreeTable {
-        name: table.name.clone(),
-        display: object,
-        is_view: matches!(table.kind, rustgrid_core::ObjectKind::View),
-        schema,
-    }
 }
 
 /// The tree search box as a filter query: trimmed, lower-cased and with both path separators
@@ -183,15 +200,14 @@ fn tree_search_matches(query: &str, name: &str) -> bool {
 /// Whether a table row matches the search: its bare name, its schema-qualified catalog name
 /// (`ORDER.ORDER_INFO`), its fully-qualified `database.schema.table` (`shop.ORDER.ORDER_INFO`), or
 /// — for an engine whose tree has no schema level — `database.table`.
-fn table_search_matches(query: &str, table: &TreeTable, database: &str) -> bool {
-    if tree_search_matches(query, &table.display) || tree_search_matches(query, &table.name) {
+fn table_search_matches(query: &str, table: &rustgrid_core::TableInfo, database: &str) -> bool {
+    let (schema, display) = tree_table_parts(&table.name);
+    if tree_search_matches(query, display) || tree_search_matches(query, &table.name) {
         return true;
     }
-    match &table.schema {
-        Some(schema) => {
-            tree_search_matches(query, &format!("{database}.{schema}.{}", table.display))
-        }
-        None => tree_search_matches(query, &format!("{database}.{}", table.display)),
+    match schema {
+        Some(schema) => tree_search_matches(query, &format!("{database}.{schema}.{display}")),
+        None => tree_search_matches(query, &format!("{database}.{display}")),
     }
 }
 
@@ -513,9 +529,8 @@ pub(super) fn search_schema_expanded_default(
     }
     matches!(&database.tables, Loadable::Loaded(tables)
     if tables.iter().any(|table| {
-        let table = tree_table(table);
-        table.schema.as_deref() == Some(schema)
-            && table_search_matches(query, &table, database_name)
+        table_schema(&table.name) == Some(schema)
+            && table_search_matches(query, table, database_name)
     }))
 }
 
@@ -553,29 +568,35 @@ fn snapshot_database(
             || database.opened_schemas.contains(schema)
             || schema_search_matches(query, &database.name, schema)
     };
-    let tables: Loadable<Vec<TreeTable>> = if !read_tables {
+    let tables: Loadable<Rc<Vec<rustgrid_core::TableInfo>>> = if !read_tables {
         Loadable::Idle
     } else {
         match &database.tables {
             Loadable::Idle => Loadable::Idle,
             Loadable::Loading => Loadable::Loading,
             Loadable::Failed(error) => Loadable::Failed(error.clone()),
-            Loadable::Loaded(tables) => Loadable::Loaded(
-                tables
-                    .iter()
-                    .map(tree_table)
-                    .filter(|table| {
-                        if !(searching && !key_value) {
-                            return true;
-                        }
-                        let matches = table_search_matches(query, table, &database.name)
-                            || (database_matches && table.schema.is_none());
-                        // A schema-less engine's database is its schema, so a database match
-                        // brings that schema's tables into the result.
-                        matches && table.schema.as_deref().is_none_or(schema_is_searchable)
-                    })
-                    .collect(),
-            ),
+            Loadable::Loaded(tables) => {
+                if !(searching && !key_value) {
+                    // Share the loaded list instead of rebuilding it every frame: a database with
+                    // thousands of tables must not be copied just to open the tree.
+                    Loadable::Loaded(tables.clone())
+                } else {
+                    Loadable::Loaded(Rc::new(
+                        tables
+                            .iter()
+                            .filter(|table| {
+                                let (schema, _) = tree_table_parts(&table.name);
+                                let matches = table_search_matches(query, table, &database.name)
+                                    || (database_matches && schema.is_none());
+                                // A schema-less engine's database is its schema, so a database
+                                // match brings that schema's tables into the result.
+                                matches && schema.is_none_or(schema_is_searchable)
+                            })
+                            .cloned()
+                            .collect(),
+                    ))
+                }
+            }
         }
     };
     // Routine leaves are only read when the Functions category is expanded (the tree search covers
@@ -600,7 +621,9 @@ fn snapshot_database(
     } else {
         Loadable::Idle
     };
-    let mut schemas = if database.opened || database.expanded {
+    // Schema-less engines keep `schemas: None`; skip the table-name scan for them entirely so a
+    // database with thousands of flat tables does not walk every name on each render.
+    let mut schemas = if (database.opened || database.expanded) && database.schemas.is_some() {
         database_schemas(database)
     } else {
         Vec::new()
@@ -611,7 +634,7 @@ fn snapshot_database(
         schemas.retain(|schema| {
             schema_search_matches(query, &database.name, schema)
                 || matches!(&tables, Loadable::Loaded(tables)
-                    if tables.iter().any(|table| table.schema.as_deref() == Some(schema.as_str())))
+                    if tables.iter().any(|table| table_schema(&table.name) == Some(schema.as_str())))
         });
     }
     let namespaces: Loadable<Vec<rustgrid_core::ObjectNamespace>> = match &database.namespaces {
@@ -661,7 +684,7 @@ fn snapshot_database(
                 schema_search_matches(query, &database.name, schema)
                     || matches!(&tables, Loadable::Loaded(tables)
                     if tables.iter().any(|table| {
-                        table.schema.as_deref() == Some(schema.as_str())
+                        table_schema(&table.name) == Some(schema.as_str())
                     }))
             })
             .cloned()
@@ -1194,8 +1217,20 @@ impl TreePane {
         let Some(index) = self.nav_index() else {
             return;
         };
-        if let Some(open) = self.nav_rows[index].open.clone() {
+        let row = self.nav_rows[index].clone();
+        if let Some(open) = row.open.clone() {
             open(self, window, cx);
+        } else if let Some((connection_index, database_index, name, is_view)) = row.table
+            && let Some(app) = self.app.upgrade()
+        {
+            // Table leaf rows carry their coordinates instead of an owned closure, so skipped
+            // virtual rows stay cheap while Enter still opens them.
+            let database = app.read(cx).database_name(connection_index, database_index);
+            if let Some(database) = database {
+                app.update(cx, |app, cx| {
+                    app.select_table(connection_index, database, name, is_view, cx);
+                });
+            }
         }
         cx.notify();
     }
@@ -2560,15 +2595,40 @@ impl TreePane {
                 Category::Tables | Category::Views => {
                     if let Loadable::Loaded(tables) = &database.tables {
                         let want_view = category == Category::Views;
+                        let (window_start, window_end) = self.visible_row_range.get();
+                        let mut skipped = 0usize;
                         let mut leaf_index = 0usize;
                         for table in tables.iter() {
-                            if table.is_view != want_view {
+                            let is_view = table_is_view(table);
+                            if is_view != want_view {
                                 continue;
                             }
                             if let Some(schema) = schema
-                                && table.schema.as_deref() != Some(schema)
+                                && table_schema(&table.name) != Some(schema)
                             {
                                 continue;
+                            }
+                            let nav = table_nav_row(connection_index, database_index, table);
+                            let row_index = self.nav_build.borrow().len();
+                            if !(row_index >= window_start && row_index < window_end) {
+                                // Outside the viewport: keep its keyboard metadata and collapse
+                                // the row into a spacer so thousands of tables stay cheap. Drop
+                                // its stale bounds so a later reveal derives the live position
+                                // from the navigation index instead of scrolling to an old one.
+                                self.row_bounds.borrow_mut().remove(&nav.id);
+                                self.record_nav_row(nav);
+                                skipped += 1;
+                                leaf_index += 1;
+                                continue;
+                            }
+                            if skipped > 0 {
+                                sub = sub.child(
+                                    div()
+                                        .flex_none()
+                                        .w_full()
+                                        .h(px(skipped as f32 * TREE_ROW_HEIGHT)),
+                                );
+                                skipped = 0;
                             }
                             let element = self.render_table(
                                 connection_index,
@@ -2579,38 +2639,16 @@ impl TreePane {
                                 table,
                                 cx,
                             );
-                            // Enter opens the table's data grid, like a double-click.
-                            let open_app = self.app.clone();
-                            let open_database = database.name.clone();
-                            let open_table = table.name.clone();
-                            let is_view = table.is_view;
-                            let mut nav = NavRow::new(
-                                format!("tbl-{connection_index}-{database_index}-{}", table.name),
-                                table.name.clone(),
-                            )
-                            .opens(Rc::new(
-                                move |_this, _window, cx| {
-                                    let (database, table) =
-                                        (open_database.clone(), open_table.clone());
-                                    let _ = open_app.update(cx, |app, cx| {
-                                        app.select_table(
-                                            connection_index,
-                                            database,
-                                            table,
-                                            is_view,
-                                            cx,
-                                        )
-                                    });
-                                },
-                            ));
-                            nav.table = Some((
-                                connection_index,
-                                database_index,
-                                table.name.clone(),
-                                is_view,
-                            ));
                             sub = sub.child(self.nav_row(element, nav));
                             leaf_index += 1;
+                        }
+                        if skipped > 0 {
+                            sub = sub.child(
+                                div()
+                                    .flex_none()
+                                    .w_full()
+                                    .h(px(skipped as f32 * TREE_ROW_HEIGHT)),
+                            );
                         }
                     }
                 }
@@ -3044,17 +3082,18 @@ impl TreePane {
         table_index: usize,
         database_name: &str,
         indent: f32,
-        table: &TreeTable,
+        table: &rustgrid_core::TableInfo,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
-        let is_view = table.is_view;
+        let is_view = table_is_view(table);
         // The table's schema-qualified name keeps the id unique across schema nodes.
         let _ = table_index;
         let table_id = format!("tbl-{connection_index}-{database_index}-{}", table.name);
         let selected = self.selected.as_deref() == Some(table_id.as_str());
         let table_name = table.name.clone();
-        let click_schema = table.schema.clone();
+        let click_schema = table_schema(&table.name).map(str::to_string);
+        let display = table_display(&table.name).to_string();
         let database_name = database_name.to_string();
         let click_id = table_id.clone();
         let menu_id = table_id.clone();
@@ -3079,7 +3118,7 @@ impl TreePane {
             None => div()
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .child(table.display.clone())
+                .child(display)
                 .into_any_element(),
         };
 
@@ -3847,12 +3886,21 @@ impl Render for TreePane {
                     .child(t!("sidebar.no_match").to_string()),
             );
         }
-        self.visible_ids = self.nav_rows.iter().map(|row| row.id.clone()).collect();
+        // Only connection/group rows take part in tree multi-selection; keeping just those avoids
+        // cloning thousands of table leaf ids every frame.
+        self.visible_ids = self
+            .nav_rows
+            .iter()
+            .map(|row| row.id.as_str())
+            .filter(|id| list_ops::is_tree_selectable(id))
+            .map(str::to_string)
+            .collect();
         // A locate action retries here until its row is drawn (an object leaf appears only after
         // its database's tables load), then scrolls it into view.
         self.reveal_pending(cx);
         // Rows that are no longer drawn must not keep stale bounds.
-        let drawn: BTreeSet<&str> = self.nav_rows.iter().map(|row| row.id.as_str()).collect();
+        let drawn: std::collections::HashSet<&str> =
+            self.nav_rows.iter().map(|row| row.id.as_str()).collect();
         self.row_bounds
             .borrow_mut()
             .retain(|id, _| drawn.contains(id.as_str()));
@@ -4179,10 +4227,10 @@ pub(super) fn tree_marquee_element(
 mod nav_tests {
     use super::{
         BTreeMap, BTreeSet, Category, CategoryExpansion, ConnectionGroup, DatabaseNode, GroupEntry,
-        Loadable, NavRow, TreeTable, collect_connection_group_paths,
-        collect_matched_group_connections, group_in_search, nav_parent,
-        qualified_connection_matches, search_result_target, snapshot_database,
-        table_search_matches, tree_search_query, tree_visible_row_range, typeahead_target,
+        Loadable, NavRow, Rc, collect_connection_group_paths, collect_matched_group_connections,
+        group_in_search, nav_parent, qualified_connection_matches, search_result_target,
+        snapshot_database, table_search_matches, tree_search_query, tree_visible_row_range,
+        typeahead_target,
     };
 
     #[gpui_kit::test]
@@ -4350,7 +4398,7 @@ mod nav_tests {
     ) -> DatabaseNode {
         DatabaseNode {
             name: name.into(),
-            tables: Loadable::Loaded(tables),
+            tables: Loadable::Loaded(Rc::new(tables)),
             table_statuses: Loadable::Idle,
             routines: Loadable::Idle,
             sequences: Loadable::Idle,
@@ -4399,7 +4447,7 @@ mod nav_tests {
         // Top of the list: the first screenful plus overscan is rendered, not thousands of rows.
         let (start, end) = tree_visible_row_range(0.0, 600.0);
         assert_eq!(start, 0);
-        assert!(end >= 30 && end < 100, "rendered rows: {start}..{end}");
+        assert!((30..100).contains(&end), "rendered rows: {start}..{end}");
         // A deep scroll moves the window with the offset instead of growing it.
         let (start, end) = tree_visible_row_range(2000.0, 600.0);
         assert!(start > 60, "first rendered row: {start}");
@@ -4564,38 +4612,28 @@ mod nav_tests {
 
     #[test]
     fn a_table_matches_its_bare_schema_or_fully_qualified_name() {
-        let table = TreeTable {
-            name: "ORDER.ORDER_INFO".into(),
-            display: "ORDER_INFO".into(),
-            is_view: false,
-            schema: Some("ORDER".into()),
-        };
+        let qualified = table("ORDER.ORDER_INFO", rustgrid_core::ObjectKind::Table);
         let query = tree_search_query("ORDER.ORDER_INFO").unwrap();
-        assert!(table_search_matches(&query, &table, "shop"));
+        assert!(table_search_matches(&query, &qualified, "shop"));
         // `database.schema.table` reaches the same table.
         let query = tree_search_query("shop.ORDER.ORDER_INFO").unwrap();
-        assert!(table_search_matches(&query, &table, "shop"));
+        assert!(table_search_matches(&query, &qualified, "shop"));
         let query = tree_search_query("order_info").unwrap();
-        assert!(table_search_matches(&query, &table, "shop"));
+        assert!(table_search_matches(&query, &qualified, "shop"));
         let query = tree_search_query("sales").unwrap();
-        assert!(!table_search_matches(&query, &table, "shop"));
+        assert!(!table_search_matches(&query, &qualified, "shop"));
         // The schema alone qualifies (`schema.table` and `database.schema.table` both contain it).
         let query = tree_search_query("shop.ORDER").unwrap();
-        assert!(table_search_matches(&query, &table, "shop"));
+        assert!(table_search_matches(&query, &qualified, "shop"));
         let query = tree_search_query("archive.ORDER.ORDER_INFO").unwrap();
-        assert!(!table_search_matches(&query, &table, "shop"));
+        assert!(!table_search_matches(&query, &qualified, "shop"));
 
         // A schema-less engine's database is the qualifier the tree does not show.
-        let table = TreeTable {
-            name: "users".into(),
-            display: "users".into(),
-            is_view: false,
-            schema: None,
-        };
+        let plain = table("users", rustgrid_core::ObjectKind::Table);
         let query = tree_search_query("shop.users").unwrap();
-        assert!(table_search_matches(&query, &table, "shop"));
+        assert!(table_search_matches(&query, &plain, "shop"));
         let query = tree_search_query("archive.users").unwrap();
-        assert!(!table_search_matches(&query, &table, "shop"));
+        assert!(!table_search_matches(&query, &plain, "shop"));
     }
 
     #[test]

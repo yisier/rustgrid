@@ -396,7 +396,7 @@ impl AppView {
                     if let Loadable::Loaded(tables) = &database.tables {
                         let names: Vec<String> =
                             tables.iter().map(|table| table.name.clone()).collect();
-                        for table in tables {
+                        for table in tables.iter() {
                             if matches!(table.kind, rustgrid_core::ObjectKind::View) {
                                 catalog.view_tables.insert((
                                     connection_index,
@@ -419,7 +419,7 @@ impl AppView {
                                 })
                                 .map(|table| table.name.as_str())
                                 .collect();
-                            for (name, status) in statuses {
+                            for (name, status) in statuses.iter() {
                                 if !table_names.contains(name.as_str()) {
                                     continue;
                                 }

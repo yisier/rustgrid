@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::object_columns::{ObjectDetailColumn, ObjectSort, effective_object_sort, view_columns};
 use super::*;
 
@@ -73,17 +75,19 @@ fn object_message(color: u32, text: String) -> AnyElement {
 }
 
 /// The per-render snapshot the object list draws from: the remembered layout, the loaded
-/// tables/routines, the search text, the current multi-selection and the rename editor.
+/// tables/routines, the search text, the current multi-selection and the rename editor. The loaded
+/// lists are shared `Rc`s so taking this snapshot on every frame does not copy thousands of
+/// tables or their overview rows.
 struct ObjectRenderData {
     mode: ViewMode,
     schema: Option<String>,
     /// Whether the engine is schema-qualified (SQL Server/PostgreSQL). When true, objects are only
     /// listed once a schema is selected.
     supports_schemas: bool,
-    tables: Option<Loadable<Vec<rustgrid_core::TableInfo>>>,
-    table_statuses: Option<Vec<(String, rustgrid_core::TableStatus)>>,
-    routines: Option<Loadable<Vec<RoutineInfo>>>,
-    sequences: Option<Loadable<Vec<rustgrid_core::SequenceInfo>>>,
+    tables: Option<Loadable<Rc<Vec<rustgrid_core::TableInfo>>>>,
+    table_statuses: Option<Rc<Vec<(String, rustgrid_core::TableStatus)>>>,
+    routines: Option<Loadable<Rc<Vec<RoutineInfo>>>>,
+    sequences: Option<Loadable<Rc<Vec<rustgrid_core::SequenceInfo>>>>,
     search: String,
     selected: std::collections::HashSet<String>,
     rename: Option<RenameRow>,
@@ -91,6 +95,91 @@ struct ObjectRenderData {
     table_columns: Vec<ObjectDetailColumn>,
     /// The remembered default sort of the Tables/Views 详细列表.
     table_sort: ObjectSort,
+}
+
+/// Identity of the inputs that shape the prepared object list. The `*_ptr` fields are `Rc`
+/// addresses; [`PreparedObjects`] keeps the matching `Rc`s alive so an address cannot be reused
+/// while the cache entry exists.
+#[derive(Clone, PartialEq, Eq)]
+struct PreparedKey {
+    connection_index: usize,
+    database_index: usize,
+    category: Category,
+    schema: Option<String>,
+    query: String,
+    key_value: bool,
+    mode: ViewMode,
+    locale: String,
+    table_columns: Vec<ObjectDetailColumn>,
+    table_sort: ObjectSort,
+    key_sort: DetailSort,
+    routine_sort: DetailSort,
+    sequence_sort: DetailSort,
+    tables_ptr: usize,
+    statuses_ptr: usize,
+    routines_ptr: usize,
+    sequences_ptr: usize,
+}
+
+/// The filtered/sorted object list and its fitted widths, rebuilt only when the inputs in
+/// [`PreparedKey`] change. Scrolling, hover and selection repaints reuse it, so a database with
+/// 5000+ tables stays responsive.
+pub(super) struct PreparedObjects {
+    key: PreparedKey,
+    _tables: Option<Rc<Vec<rustgrid_core::TableInfo>>>,
+    _statuses: Option<Rc<Vec<(String, rustgrid_core::TableStatus)>>>,
+    _routines: Option<Rc<Vec<RoutineInfo>>>,
+    _sequences: Option<Rc<Vec<rustgrid_core::SequenceInfo>>>,
+    /// `(index into the source list, index into table_statuses)` for every visible object.
+    entries: Vec<(usize, Option<usize>)>,
+    /// Keys of the visible objects, in display order.
+    keys: Rc<Vec<String>>,
+    /// The tile width of the 平铺网格.
+    grid_width: f32,
+    /// Content-fitted widths of the 详细列表 columns.
+    detail_widths: Vec<f32>,
+}
+
+fn rc_ptr<T>(value: Option<&Rc<T>>) -> usize {
+    value.map_or(0, |items| Rc::as_ptr(items) as *const () as usize)
+}
+
+fn loaded_rc_ptr<T>(value: Option<&Loadable<Rc<T>>>) -> usize {
+    match value {
+        Some(Loadable::Loaded(items)) => Rc::as_ptr(items) as *const () as usize,
+        _ => 0,
+    }
+}
+
+fn loaded_rc<T>(value: Option<&Loadable<Rc<T>>>) -> Option<Rc<T>> {
+    match value {
+        Some(Loadable::Loaded(items)) => Some(items.clone()),
+        _ => None,
+    }
+}
+
+/// The status of one table by its index in the loaded statuses list.
+fn entry_status(
+    statuses: Option<&[(String, rustgrid_core::TableStatus)]>,
+    status_index: Option<usize>,
+) -> Option<&rustgrid_core::TableStatus> {
+    status_index.and_then(|index| statuses.and_then(|list| list.get(index)).map(|(_, s)| s))
+}
+
+/// A fixed-height spacer that stands in for skipped rows in a virtualized 详细列表.
+fn detail_spacer(rows: usize) -> Div {
+    div()
+        .flex_none()
+        .w_full()
+        .h(px(rows as f32 * ui::DETAIL_ROW_HEIGHT))
+}
+
+/// A fixed-width spacer standing in for skipped columns in a virtualized 平铺网格.
+fn grid_spacer(columns: usize, width: f32) -> Div {
+    div()
+        .flex_none()
+        .h(px(0.0))
+        .w(px(ui::grid_skip_width(columns, width)))
 }
 
 /// The sort value of one Tables/Views 详细列表 cell, for the stable `column` id.
@@ -159,6 +248,186 @@ fn table_column_text(
             }
         }
     }
+}
+
+/// The content-fitted widths of the Tables/Views 详细列表 columns, in display order.
+fn fit_table_detail_widths(
+    tables: &[rustgrid_core::TableInfo],
+    entries: &[(usize, Option<usize>)],
+    statuses: Option<&[(String, rustgrid_core::TableStatus)]>,
+    columns: &[ObjectDetailColumn],
+) -> Vec<f32> {
+    let mut longest: Vec<f32> = columns
+        .iter()
+        .map(|column| {
+            let icon_room = if *column == ObjectDetailColumn::Name {
+                30.0
+            } else {
+                0.0
+            };
+            ui::approx_text_width(&column.label()) + icon_room
+        })
+        .collect();
+    for &(index, status_index) in entries {
+        let table = &tables[index];
+        let status = entry_status(statuses, status_index);
+        for (column_index, column) in columns.iter().enumerate() {
+            let icon_room = if *column == ObjectDetailColumn::Name {
+                30.0
+            } else {
+                0.0
+            };
+            let text = table_column_text(*column, table, status);
+            longest[column_index] =
+                longest[column_index].max(ui::approx_text_width(&text) + icon_room);
+        }
+    }
+    columns
+        .iter()
+        .zip(longest)
+        .map(|(column, longest)| ui::detail_column_width(longest, column.min_width()))
+        .collect()
+}
+
+/// The content-fitted widths of the key-value list columns (分组 / 键名 / 类型 / TTL / 内存 / 值).
+fn fit_key_detail_widths(
+    tables: &[rustgrid_core::TableInfo],
+    entries: &[(usize, Option<usize>)],
+    statuses: Option<&[(String, rustgrid_core::TableStatus)]>,
+) -> Vec<f32> {
+    let labels = [
+        t!("redis.key.group").to_string(),
+        t!("redis.key.name").to_string(),
+        t!("redis.key.type").to_string(),
+        t!("redis.key.ttl").to_string(),
+        t!("redis.key.memory").to_string(),
+        t!("redis.key.value").to_string(),
+    ];
+    let mut longest = [
+        ui::approx_text_width(&labels[0]),
+        ui::approx_text_width(&labels[1]) + 30.0,
+        ui::approx_text_width(&labels[2]),
+        ui::approx_text_width(&labels[3]),
+        ui::approx_text_width(&labels[4]),
+        ui::approx_text_width(&labels[5]),
+    ];
+    for &(index, status_index) in entries {
+        let table = &tables[index];
+        let status = entry_status(statuses, status_index);
+        longest[0] = longest[0].max(ui::approx_text_width(&key_group(&table.name)));
+        longest[1] = longest[1].max(ui::approx_text_width(&object_display(&table.name)) + 30.0);
+        longest[2] = longest[2].max(ui::approx_text_width(
+            status
+                .and_then(|status| status.engine.as_deref())
+                .unwrap_or_default(),
+        ));
+        longest[3] = longest[3].max(ui::approx_text_width(
+            &status
+                .and_then(|status| status.ttl)
+                .map(|ttl| ttl.to_string())
+                .unwrap_or_default(),
+        ));
+        longest[4] = longest[4].max(ui::approx_text_width(
+            &status
+                .and_then(|status| status.data_length)
+                .map(human_size)
+                .unwrap_or_default(),
+        ));
+        longest[5] = longest[5].max(ui::approx_text_width(&key_preview(status)));
+    }
+    let mins: [f32; 6] = [120.0, 220.0, 90.0, 80.0, 100.0, 160.0];
+    longest
+        .iter()
+        .zip(mins)
+        .map(|(longest, min)| ui::detail_column_width(*longest, min))
+        .collect()
+}
+
+/// The content-fitted widths of the Functions 详细列表 columns (名 / 修改日期 / 函数类型 / 决定性 /
+/// 注释).
+fn fit_routine_detail_widths(
+    routines: &[RoutineInfo],
+    entries: &[(usize, Option<usize>)],
+) -> Vec<f32> {
+    let yes = t!("common.yes").to_string();
+    let no = t!("common.no").to_string();
+    let mut longest = [
+        ui::approx_text_width(&t!("common.name")) + 30.0,
+        ui::approx_text_width(&t!("routine.col.modified")),
+        ui::approx_text_width(&t!("routine.col.kind")),
+        ui::approx_text_width(&t!("routine.col.deterministic")),
+        ui::approx_text_width(&t!("routine.field.comment")),
+    ];
+    for &(index, _) in entries {
+        let routine = &routines[index];
+        longest[0] = longest[0].max(ui::approx_text_width(object_bare_name(&routine.name)) + 30.0);
+        longest[1] = longest[1].max(ui::approx_text_width(
+            &routine.modified.clone().unwrap_or_default(),
+        ));
+        longest[2] = longest[2].max(ui::approx_text_width(routine.kind.sql_name()));
+        longest[3] = longest[3].max(ui::approx_text_width(if routine.deterministic {
+            &yes
+        } else {
+            &no
+        }));
+        longest[4] = longest[4].max(ui::approx_text_width(&single_line(&routine.comment)));
+    }
+    vec![
+        ui::detail_column_width(longest[0], 220.0),
+        ui::detail_column_width(longest[1], 140.0),
+        ui::detail_column_width(longest[2], 100.0),
+        ui::detail_column_width(longest[3], 90.0),
+        ui::detail_column_width(longest[4], 160.0),
+    ]
+}
+
+/// The content-fitted widths of the Sequences 详细列表 columns: 名称 / 数据类型 / 起始值 /
+/// 最小值 / 最大值 / 步长 / 缓存 / 循环 / 已存储值.
+fn fit_sequence_detail_widths(
+    sequences: &[rustgrid_core::SequenceInfo],
+    entries: &[(usize, Option<usize>)],
+) -> Vec<f32> {
+    let dash = "—".to_string();
+    let number = |value: Option<i128>| {
+        value
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| dash.clone())
+    };
+    let yes = t!("common.yes").to_string();
+    let no = t!("common.no").to_string();
+    let mut longest = [
+        ui::approx_text_width(&t!("common.name")) + 30.0,
+        ui::approx_text_width(&t!("sequence.field.data_type")),
+        ui::approx_text_width(&t!("sequence.field.start")),
+        ui::approx_text_width(&t!("sequence.field.min")),
+        ui::approx_text_width(&t!("sequence.field.max")),
+        ui::approx_text_width(&t!("sequence.field.increment")),
+        ui::approx_text_width(&t!("sequence.field.cache")),
+        ui::approx_text_width(&t!("sequence.field.cycle")),
+        ui::approx_text_width(&t!("sequence.field.last_value")),
+    ];
+    for &(index, _) in entries {
+        let sequence = &sequences[index];
+        longest[0] = longest[0].max(ui::approx_text_width(object_bare_name(&sequence.name)) + 30.0);
+        longest[1] = longest[1].max(ui::approx_text_width(&sequence.data_type));
+        longest[2] = longest[2].max(ui::approx_text_width(&number(sequence.start)));
+        longest[3] = longest[3].max(ui::approx_text_width(&number(sequence.minimum)));
+        longest[4] = longest[4].max(ui::approx_text_width(&number(sequence.maximum)));
+        longest[5] = longest[5].max(ui::approx_text_width(&number(sequence.increment)));
+        longest[6] = longest[6].max(ui::approx_text_width(&number(sequence.cache)));
+        longest[7] = longest[7].max(ui::approx_text_width(if sequence.cycle {
+            &yes
+        } else {
+            &no
+        }));
+        longest[8] = longest[8].max(ui::approx_text_width(&number(sequence.last_value)));
+    }
+    let mins: [f32; 9] = [220.0, 110.0, 100.0, 100.0, 100.0, 90.0, 90.0, 80.0, 140.0];
+    longest
+        .iter()
+        .zip(mins)
+        .map(|(longest, min)| ui::detail_column_width(*longest, min))
+        .collect()
 }
 
 /// The small type badge before a key name in the key list (`S`/`H`/`L`/`E`/`Z`/`X`, like the
@@ -274,14 +543,19 @@ fn schema_of(name: &str) -> Option<&str> {
         .map(|(schema, _)| schema)
 }
 
+/// The bare object name (`wes_station` for `dbo.wes_station`), borrowed from the stored name.
+pub(super) fn object_bare_name(name: &str) -> &str {
+    name.split_once('.')
+        .filter(|(schema, object)| !schema.is_empty() && !object.is_empty())
+        .map(|(_, object)| object)
+        .unwrap_or(name)
+}
+
 /// The bare object name shown in lists (`wes_station` for `dbo.wes_station`); the schema is
 /// already implied by the selected schema node. Shared with the in-place rename editor, which must
 /// prefill the bare name rather than the internal `schema.object` identity.
 pub(super) fn object_display(name: &str) -> String {
-    name.split_once('.')
-        .filter(|(schema, object)| !schema.is_empty() && !object.is_empty())
-        .map(|(_, object)| object.to_string())
-        .unwrap_or_else(|| name.to_string())
+    object_bare_name(name).to_string()
 }
 
 /// Wrap an object row/tile so it publishes its window-space rectangle for the marquee.
@@ -1799,7 +2073,8 @@ impl ObjectPane {
             table_sort: DetailSort::default(),
             routine_sort: DetailSort::default(),
             sequence_sort: DetailSort::default(),
-            visible_keys: Vec::new(),
+            visible_keys: Rc::new(Vec::new()),
+            prepared: None,
             focus: cx.focus_handle(),
             theme,
             mode: ViewMode::default(),
@@ -1826,6 +2101,211 @@ impl ObjectPane {
         }
     }
 
+    /// Rebuild the cached filtered/sorted list and fitted widths when any input changed, then
+    /// point `visible_keys` at the cached keys.
+    fn ensure_prepared(&mut self, data: &ObjectRenderData, query: &str) {
+        let key = PreparedKey {
+            connection_index: self.connection_index,
+            database_index: self.database_index,
+            category: self.category,
+            schema: data.schema.clone(),
+            query: query.to_string(),
+            key_value: self.key_value,
+            mode: data.mode,
+            locale: rust_i18n::locale().to_string(),
+            table_columns: data.table_columns.clone(),
+            table_sort: data.table_sort,
+            key_sort: self.effective_table_sort(),
+            routine_sort: self.routine_sort,
+            sequence_sort: self.sequence_sort,
+            tables_ptr: loaded_rc_ptr(data.tables.as_ref()),
+            statuses_ptr: rc_ptr(data.table_statuses.as_ref()),
+            routines_ptr: loaded_rc_ptr(data.routines.as_ref()),
+            sequences_ptr: loaded_rc_ptr(data.sequences.as_ref()),
+        };
+        if !self
+            .prepared
+            .as_ref()
+            .is_some_and(|cached| cached.key == key)
+        {
+            let mut entries: Vec<(usize, Option<usize>)> = Vec::new();
+            let mut keys: Vec<String> = Vec::new();
+            let mut grid_width = ui::GRID_ITEM_WIDTH;
+            let mut detail_widths: Vec<f32> = Vec::new();
+            let schema = key.schema.as_deref();
+            let query = key.query.as_str();
+            match self.category {
+                Category::Functions => {
+                    if let Some(Loadable::Loaded(routines)) = data.routines.as_ref() {
+                        let mut order: Vec<usize> = routines
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, routine)| {
+                                schema.is_none_or(|scope| schema_of(&routine.name) == Some(scope))
+                                    && (query.is_empty()
+                                        || routine.name.to_lowercase().contains(query))
+                            })
+                            .map(|(index, _)| index)
+                            .collect();
+                        let sort = self.routine_sort;
+                        sort.sort_by(&mut order, |&index| {
+                            routine_sort_key(&routines[index], sort.column)
+                        });
+                        let longest = order
+                            .iter()
+                            .map(|&index| {
+                                ui::approx_text_width(object_bare_name(&routines[index].name))
+                            })
+                            .fold(0.0, f32::max);
+                        grid_width = ui::grid_item_width(longest);
+                        entries = order.into_iter().map(|index| (index, None)).collect();
+                        keys = entries
+                            .iter()
+                            .map(|&(index, _)| routines[index].name.clone())
+                            .collect();
+                        if data.mode == ViewMode::Detail {
+                            detail_widths = fit_routine_detail_widths(routines, &entries);
+                        }
+                    }
+                }
+                Category::Sequences => {
+                    if let Some(Loadable::Loaded(sequences)) = data.sequences.as_ref() {
+                        let mut order: Vec<usize> = sequences
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, sequence)| {
+                                schema.is_none_or(|scope| schema_of(&sequence.name) == Some(scope))
+                                    && (query.is_empty()
+                                        || sequence.name.to_lowercase().contains(query))
+                            })
+                            .map(|(index, _)| index)
+                            .collect();
+                        let sort = self.sequence_sort;
+                        sort.sort_by(&mut order, |&index| {
+                            sequence_sort_key(&sequences[index], sort.column)
+                        });
+                        let longest = order
+                            .iter()
+                            .map(|&index| {
+                                ui::approx_text_width(object_bare_name(&sequences[index].name))
+                            })
+                            .fold(0.0, f32::max);
+                        grid_width = ui::grid_item_width(longest);
+                        entries = order.into_iter().map(|index| (index, None)).collect();
+                        keys = entries
+                            .iter()
+                            .map(|&(index, _)| sequences[index].name.clone())
+                            .collect();
+                        if data.mode == ViewMode::Detail {
+                            detail_widths = fit_sequence_detail_widths(sequences, &entries);
+                        }
+                    }
+                }
+                Category::Tables | Category::Views => {
+                    let want_view = self.category == Category::Views;
+                    if let Some(Loadable::Loaded(tables)) = data.tables.as_ref() {
+                        let statuses = data.table_statuses.as_deref().map(Vec::as_slice);
+                        let status_lookup: HashMap<&str, usize> = statuses
+                            .map(|list| {
+                                list.iter()
+                                    .enumerate()
+                                    .map(|(index, (name, _))| (name.as_str(), index))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let mut order: Vec<usize> = tables
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, table)| {
+                                matches!(table.kind, rustgrid_core::ObjectKind::View) == want_view
+                                    && schema
+                                        .is_none_or(|scope| schema_of(&table.name) == Some(scope))
+                                    && (query.is_empty()
+                                        || table.name.to_lowercase().contains(query))
+                            })
+                            .map(|(index, _)| index)
+                            .collect();
+                        let key_value = self.key_value && self.category == Category::Tables;
+                        if key_value {
+                            let sort = self.effective_table_sort();
+                            sort.sort_by(&mut order, |&index| {
+                                let table = &tables[index];
+                                let status = status_lookup.get(table.name.as_str()).and_then(
+                                    |&status_index| {
+                                        statuses
+                                            .and_then(|list| list.get(status_index))
+                                            .map(|(_, s)| s)
+                                    },
+                                );
+                                key_sort_key(table, status, sort.column)
+                            });
+                        } else {
+                            let sort = effective_object_sort(&data.table_columns, data.table_sort);
+                            sort.sort_by(&mut order, |&index| {
+                                let table = &tables[index];
+                                let status = status_lookup.get(table.name.as_str()).and_then(
+                                    |&status_index| {
+                                        statuses
+                                            .and_then(|list| list.get(status_index))
+                                            .map(|(_, s)| s)
+                                    },
+                                );
+                                table_sort_key(table, status, sort.column)
+                            });
+                        }
+                        entries = order
+                            .into_iter()
+                            .map(|index| {
+                                let status_index =
+                                    status_lookup.get(tables[index].name.as_str()).copied();
+                                (index, status_index)
+                            })
+                            .collect();
+                        keys = entries
+                            .iter()
+                            .map(|&(index, _)| tables[index].name.clone())
+                            .collect();
+                        let longest = entries
+                            .iter()
+                            .map(|&(index, _)| {
+                                ui::approx_text_width(object_bare_name(&tables[index].name))
+                            })
+                            .fold(0.0, f32::max);
+                        grid_width = ui::grid_item_width(longest);
+                        if key_value {
+                            detail_widths = fit_key_detail_widths(tables, &entries, statuses);
+                        } else if data.mode == ViewMode::Detail {
+                            detail_widths = fit_table_detail_widths(
+                                tables,
+                                &entries,
+                                statuses,
+                                &data.table_columns,
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+            self.prepared = Some(PreparedObjects {
+                key,
+                _tables: loaded_rc(data.tables.as_ref()),
+                _statuses: data.table_statuses.clone(),
+                _routines: loaded_rc(data.routines.as_ref()),
+                _sequences: loaded_rc(data.sequences.as_ref()),
+                entries,
+                keys: Rc::new(keys),
+                grid_width,
+                detail_widths,
+            });
+        }
+        self.visible_keys = self
+            .prepared
+            .as_ref()
+            .expect("prepared list was just ensured")
+            .keys
+            .clone();
+    }
+
     /// Ask `AppView` to re-render, e.g. so the toolbar's Open button reflects the selection.
     fn notify_app(&self, cx: &mut Context<'_, Self>) {
         if let Some(app) = self.app.upgrade() {
@@ -1835,247 +2315,211 @@ impl ObjectPane {
 
     /// Render the list body from a snapshot of the database's tables or routines.
     fn render_body(&mut self, data: ObjectRenderData, cx: &mut Context<'_, Self>) -> AnyElement {
-        let ObjectRenderData {
-            mode,
-            schema,
-            supports_schemas,
-            tables,
-            table_statuses,
-            routines,
-            sequences,
-            search,
-            selected,
-            rename,
-            table_columns,
-            table_sort,
-        } = data;
         let theme = self.theme;
         // A schema-qualified engine lists nothing until a schema is selected: showing every
         // schema's objects would look like the schema was never opened.
-        if supports_schemas && schema.is_none() && self.category != Category::Queries {
-            self.visible_keys.clear();
+        if data.supports_schemas && data.schema.is_none() && self.category != Category::Queries {
+            self.visible_keys = Rc::new(Vec::new());
             return object_message(theme.text_muted, t!("object.select_schema").to_string());
         }
-        let query = search.trim().to_lowercase();
-        self.visible_keys.clear();
+        let query = data.search.trim().to_lowercase();
         if self.category == Category::Functions {
-            let Some(routines) = routines else {
+            let Some(routines) = data.routines.as_ref() else {
+                self.visible_keys = Rc::new(Vec::new());
                 return div().into_any_element();
             };
             return match routines {
-                Loadable::Idle => div().into_any_element(),
+                Loadable::Idle => {
+                    self.visible_keys = Rc::new(Vec::new());
+                    div().into_any_element()
+                }
                 Loadable::Loading => {
+                    self.visible_keys = Rc::new(Vec::new());
                     object_message(theme.text_muted, t!("common.loading").to_string())
                 }
-                Loadable::Failed(error) => object_message(theme.danger, error),
+                Loadable::Failed(error) => {
+                    self.visible_keys = Rc::new(Vec::new());
+                    object_message(theme.danger, error.clone())
+                }
                 Loadable::Loaded(routines) => {
-                    let items: Vec<&RoutineInfo> = routines
-                        .iter()
-                        .filter(|routine| {
-                            schema
-                                .as_deref()
-                                .is_none_or(|scope| schema_of(&routine.name) == Some(scope))
-                                && (query.is_empty()
-                                    || routine.name.to_lowercase().contains(&query))
-                        })
-                        .collect();
-                    let mut items = items;
-                    // 名 / 修改日期 / 函数类型 / 决定性 / 注释, by the header the user clicked.
-                    let sort = self.routine_sort;
-                    sort.sort_by(&mut items, |routine| routine_sort_key(routine, sort.column));
-                    self.visible_keys
-                        .extend(items.iter().map(|routine| routine.name.clone()));
-                    match mode {
-                        ViewMode::Detail => {
-                            self.render_routine_detail(&items, &selected, theme, cx)
-                        }
-                        ViewMode::Grid => self.render_routine_grid(&items, &selected, theme, cx),
+                    self.ensure_prepared(&data, &query);
+                    let prepared = self
+                        .prepared
+                        .as_ref()
+                        .expect("prepared list was just ensured");
+                    match data.mode {
+                        ViewMode::Detail => self.render_routine_detail(
+                            routines,
+                            &prepared.entries,
+                            &prepared.detail_widths,
+                            &data.selected,
+                            theme,
+                            cx,
+                        ),
+                        ViewMode::Grid => self.render_routine_grid(
+                            routines,
+                            &prepared.entries,
+                            prepared.grid_width,
+                            &data.selected,
+                            theme,
+                            cx,
+                        ),
                     }
                 }
             };
         }
         if self.category == Category::Sequences {
-            let Some(sequences) = sequences else {
+            let Some(sequences) = data.sequences.as_ref() else {
+                self.visible_keys = Rc::new(Vec::new());
                 return div().into_any_element();
             };
             return match sequences {
-                Loadable::Idle => div().into_any_element(),
+                Loadable::Idle => {
+                    self.visible_keys = Rc::new(Vec::new());
+                    div().into_any_element()
+                }
                 Loadable::Loading => {
+                    self.visible_keys = Rc::new(Vec::new());
                     object_message(theme.text_muted, t!("common.loading").to_string())
                 }
-                Loadable::Failed(error) => object_message(theme.danger, error),
+                Loadable::Failed(error) => {
+                    self.visible_keys = Rc::new(Vec::new());
+                    object_message(theme.danger, error.clone())
+                }
                 Loadable::Loaded(sequences) => {
-                    let mut items: Vec<&rustgrid_core::SequenceInfo> = sequences
-                        .iter()
-                        .filter(|sequence| {
-                            schema
-                                .as_deref()
-                                .is_none_or(|scope| schema_of(&sequence.name) == Some(scope))
-                                && (query.is_empty()
-                                    || sequence.name.to_lowercase().contains(&query))
-                        })
-                        .collect();
-                    let sort = self.sequence_sort;
-                    sort.sort_by(&mut items, |sequence| {
-                        sequence_sort_key(sequence, sort.column)
-                    });
-                    self.visible_keys
-                        .extend(items.iter().map(|sequence| sequence.name.clone()));
-                    match mode {
-                        ViewMode::Detail => {
-                            self.render_sequence_detail(&items, &selected, theme, cx)
-                        }
-                        ViewMode::Grid => self.render_sequence_grid(&items, &selected, theme, cx),
+                    self.ensure_prepared(&data, &query);
+                    let prepared = self
+                        .prepared
+                        .as_ref()
+                        .expect("prepared list was just ensured");
+                    match data.mode {
+                        ViewMode::Detail => self.render_sequence_detail(
+                            sequences,
+                            &prepared.entries,
+                            &prepared.detail_widths,
+                            &data.selected,
+                            theme,
+                            cx,
+                        ),
+                        ViewMode::Grid => self.render_sequence_grid(
+                            sequences,
+                            &prepared.entries,
+                            prepared.grid_width,
+                            &data.selected,
+                            theme,
+                            cx,
+                        ),
                     }
                 }
             };
         }
-        let Some(tables) = tables else {
+        let Some(tables) = data.tables.as_ref() else {
+            self.visible_keys = Rc::new(Vec::new());
             return div().into_any_element();
         };
         match tables {
-            Loadable::Idle => div().into_any_element(),
-            Loadable::Loading => match mode {
-                // Lay the empty 平铺网格 out while the tables load: its scroller then reports the
-                // real viewport height before the first row arrives, so the loaded list wraps its
-                // columns correctly on its very first frame instead of reflowing afterwards.
-                ViewMode::Grid => {
-                    let placeholder = ui::grid_columns().child(ui::grid_column().child(
-                        object_message(theme.text_muted, t!("common.loading").to_string()),
-                    ));
-                    self.render_grid(placeholder, theme, cx)
+            Loadable::Idle => {
+                self.visible_keys = Rc::new(Vec::new());
+                div().into_any_element()
+            }
+            Loadable::Loading => {
+                self.visible_keys = Rc::new(Vec::new());
+                match data.mode {
+                    // Lay the empty 平铺网格 out while the tables load: its scroller then reports
+                    // the real viewport height before the first row arrives, so the loaded list
+                    // wraps its columns correctly on its very first frame instead of reflowing.
+                    ViewMode::Grid => {
+                        let placeholder = ui::grid_columns().child(ui::grid_column().child(
+                            object_message(theme.text_muted, t!("common.loading").to_string()),
+                        ));
+                        self.render_grid(placeholder, theme, cx)
+                    }
+                    ViewMode::Detail => {
+                        object_message(theme.text_muted, t!("common.loading").to_string())
+                    }
                 }
-                ViewMode::Detail => {
-                    object_message(theme.text_muted, t!("common.loading").to_string())
-                }
-            },
-            Loadable::Failed(error) => object_message(theme.danger, error),
+            }
+            Loadable::Failed(error) => {
+                self.visible_keys = Rc::new(Vec::new());
+                object_message(theme.danger, error.clone())
+            }
             Loadable::Loaded(tables) => {
-                let want_view = match self.category {
-                    Category::Tables => Some(false),
-                    Category::Views => Some(true),
-                    _ => None,
-                };
-                let Some(want_view) = want_view else {
+                if !matches!(self.category, Category::Tables | Category::Views) {
+                    self.visible_keys = Rc::new(Vec::new());
                     return div().into_any_element();
-                };
-                let items: Vec<&rustgrid_core::TableInfo> = tables
-                    .iter()
-                    .filter(|table| {
-                        matches!(table.kind, rustgrid_core::ObjectKind::View) == want_view
-                            && schema
-                                .as_deref()
-                                .is_none_or(|scope| schema_of(&table.name) == Some(scope))
-                            && (query.is_empty() || table.name.to_lowercase().contains(&query))
-                    })
-                    .collect();
-                let mut items = items;
-                // The clicked header decides the order (name order by default, Navicat's default),
-                // not the driver's catalog order. Non-key tables/views sort by the persisted stable
-                // column id; the key-value list keeps its local sort.
-                let key_value = self.key_value && self.category == Category::Tables;
-                let key_sort = self.effective_table_sort();
-                let sort = effective_object_sort(&table_columns, table_sort);
-                if key_value {
-                    key_sort.sort_by(&mut items, |table| {
-                        let status = table_statuses.as_ref().and_then(|list| {
-                            list.iter()
-                                .find(|(name, _)| name == &table.name)
-                                .map(|(_, status)| status)
-                        });
-                        key_sort_key(table, status, key_sort.column)
-                    });
-                } else {
-                    sort.sort_by(&mut items, |table| {
-                        let status = table_statuses.as_ref().and_then(|list| {
-                            list.iter()
-                                .find(|(name, _)| name == &table.name)
-                                .map(|(_, status)| status)
-                        });
-                        table_sort_key(table, status, sort.column)
-                    });
                 }
-                self.visible_keys
-                    .extend(items.iter().map(|table| table.name.clone()));
+                self.ensure_prepared(&data, &query);
+                let key_value = self.key_value && self.category == Category::Tables;
+                let statuses = data.table_statuses.as_deref().map(Vec::as_slice);
                 if key_value {
-                    return match mode {
+                    let prepared = self
+                        .prepared
+                        .as_ref()
+                        .expect("prepared list was just ensured");
+                    return match data.mode {
                         ViewMode::Detail => self.render_key_detail(
-                            &items,
-                            table_statuses.as_deref(),
-                            &selected,
-                            rename.as_ref(),
+                            tables,
+                            &prepared.entries,
+                            statuses,
+                            &prepared.detail_widths,
+                            &data.selected,
+                            data.rename.as_ref(),
                             theme,
                             cx,
                         ),
-                        ViewMode::Grid => {
-                            self.render_table_grid(&items, &selected, rename.as_ref(), theme, cx)
-                        }
+                        ViewMode::Grid => self.render_table_grid(
+                            tables,
+                            &prepared.entries,
+                            prepared.grid_width,
+                            &data.selected,
+                            data.rename.as_ref(),
+                            theme,
+                            cx,
+                        ),
                     };
                 }
-                match mode {
+                match data.mode {
                     ViewMode::Detail => {
-                        if self.table_columns_key != table_columns {
-                            self.table_columns_key = table_columns.clone();
+                        if self.table_columns_key != data.table_columns {
+                            self.table_columns_key = data.table_columns.clone();
                             *self.table_columns.borrow_mut() = DetailColumns::default();
                         }
+                        let sort = effective_object_sort(&data.table_columns, data.table_sort);
+                        let prepared = self
+                            .prepared
+                            .as_ref()
+                            .expect("prepared list was just ensured");
                         self.render_table_detail(
-                            &items,
-                            table_statuses.as_deref(),
-                            &table_columns,
+                            tables,
+                            &prepared.entries,
+                            statuses,
+                            &prepared.detail_widths,
+                            &data.table_columns,
                             sort,
-                            &selected,
-                            rename.as_ref(),
+                            &data.selected,
+                            data.rename.as_ref(),
                             theme,
                             cx,
                         )
                     }
                     ViewMode::Grid => {
-                        self.render_table_grid(&items, &selected, rename.as_ref(), theme, cx)
+                        let prepared = self
+                            .prepared
+                            .as_ref()
+                            .expect("prepared list was just ensured");
+                        self.render_table_grid(
+                            tables,
+                            &prepared.entries,
+                            prepared.grid_width,
+                            &data.selected,
+                            data.rename.as_ref(),
+                            theme,
+                            cx,
+                        )
                     }
                 }
             }
         }
-    }
-
-    /// The content-fitted widths of the Tables/Views 详细列表 columns, in display order.
-    fn table_detail_widths(
-        &self,
-        tables: &[&rustgrid_core::TableInfo],
-        statuses: Option<&[(String, rustgrid_core::TableStatus)]>,
-        columns: &[ObjectDetailColumn],
-    ) -> Vec<f32> {
-        let mut longest: Vec<f32> = columns
-            .iter()
-            .map(|column| {
-                let icon_room = if *column == ObjectDetailColumn::Name {
-                    30.0
-                } else {
-                    0.0
-                };
-                ui::approx_text_width(&column.label()) + icon_room
-            })
-            .collect();
-        for table in tables {
-            let status = statuses.and_then(|list| {
-                list.iter()
-                    .find(|(name, _)| name == &table.name)
-                    .map(|(_, status)| status)
-            });
-            for (index, column) in columns.iter().enumerate() {
-                let icon_room = if *column == ObjectDetailColumn::Name {
-                    30.0
-                } else {
-                    0.0
-                };
-                let text = table_column_text(*column, table, status);
-                longest[index] = longest[index].max(ui::approx_text_width(&text) + icon_room);
-            }
-        }
-        columns
-            .iter()
-            .zip(longest)
-            .map(|(column, longest)| ui::detail_column_width(longest, column.min_width()))
-            .collect()
     }
 
     /// The Tables/Views 详细列表. Tables show the user's configured columns (默认: 名称 / 行 /
@@ -2083,8 +2527,10 @@ impl ObjectPane {
     #[allow(clippy::too_many_arguments)]
     fn render_table_detail(
         &self,
-        tables: &[&rustgrid_core::TableInfo],
+        tables: &[rustgrid_core::TableInfo],
+        entries: &[(usize, Option<usize>)],
         statuses: Option<&[(String, rustgrid_core::TableStatus)]>,
+        fitted: &[f32],
         columns: &[ObjectDetailColumn],
         sort: ObjectSort,
         selected: &std::collections::HashSet<String>,
@@ -2092,8 +2538,7 @@ impl ObjectPane {
         theme: Theme,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
-        let fitted = self.table_detail_widths(tables, statuses, columns);
-        let widths = self.table_columns.borrow_mut().resolve(&fitted);
+        let widths = self.table_columns.borrow_mut().resolve(fitted);
         let page = if self.category == Category::Views {
             VIEW_PAGE_VIEWS
         } else {
@@ -2145,14 +2590,24 @@ impl ObjectPane {
             &self.detail_scroll,
             ui::detail_content_width(&widths),
             header,
-        );
-        for table in tables {
+        )
+        .on_vscroll(cx.listener(|_this, _event: &ScrollEvent, _window, cx| cx.notify()))
+        .on_scroll_change({
+            let pane = cx.entity();
+            move |_window, cx| {
+                pane.update(cx, |_, cx| cx.notify());
+            }
+        });
+        let (start, end) = self
+            .detail_scroll
+            .visible_rows(entries.len(), ui::DETAIL_ROW_HEIGHT);
+        if start > 0 {
+            list = list.child(detail_spacer(start));
+        }
+        for &(table_index, status_index) in &entries[start..end] {
+            let table = &tables[table_index];
             let key = table.name.clone();
-            let status = statuses.and_then(|list| {
-                list.iter()
-                    .find(|(name, _)| name == &table.name)
-                    .map(|(_, status)| status)
-            });
+            let status = entry_status(statuses, status_index);
             let row = self.table_row(
                 table,
                 status,
@@ -2165,14 +2620,20 @@ impl ObjectPane {
             );
             list = list.child(object_row_with_rect(self.app.clone(), row, key));
         }
+        if end < entries.len() {
+            list = list.child(detail_spacer(entries.len() - end));
+        }
         list.render(theme)
     }
 
     /// The key-value list: 键名 / 类型 / TTL / 内存 / 值 (the HTML prototype's key table).
+    #[allow(clippy::too_many_arguments)]
     fn render_key_detail(
         &self,
-        tables: &[&rustgrid_core::TableInfo],
+        tables: &[rustgrid_core::TableInfo],
+        entries: &[(usize, Option<usize>)],
         statuses: Option<&[(String, rustgrid_core::TableStatus)]>,
+        fitted: &[f32],
         selected: &std::collections::HashSet<String>,
         rename: Option<&RenameRow>,
         theme: Theme,
@@ -2186,48 +2647,7 @@ impl ObjectPane {
             t!("redis.key.memory").to_string(),
             t!("redis.key.value").to_string(),
         ];
-        let mut longest = [
-            ui::approx_text_width(&labels[0]),
-            ui::approx_text_width(&labels[1]) + 30.0,
-            ui::approx_text_width(&labels[2]),
-            ui::approx_text_width(&labels[3]),
-            ui::approx_text_width(&labels[4]),
-            ui::approx_text_width(&labels[5]),
-        ];
-        for table in tables {
-            let status = statuses.and_then(|list| {
-                list.iter()
-                    .find(|(name, _)| name == &table.name)
-                    .map(|(_, status)| status)
-            });
-            longest[0] = longest[0].max(ui::approx_text_width(&key_group(&table.name)));
-            longest[1] = longest[1].max(ui::approx_text_width(&object_display(&table.name)) + 30.0);
-            longest[2] = longest[2].max(ui::approx_text_width(
-                status
-                    .and_then(|status| status.engine.as_deref())
-                    .unwrap_or_default(),
-            ));
-            longest[3] = longest[3].max(ui::approx_text_width(
-                &status
-                    .and_then(|status| status.ttl)
-                    .map(|ttl| ttl.to_string())
-                    .unwrap_or_default(),
-            ));
-            longest[4] = longest[4].max(ui::approx_text_width(
-                &status
-                    .and_then(|status| status.data_length)
-                    .map(human_size)
-                    .unwrap_or_default(),
-            ));
-            longest[5] = longest[5].max(ui::approx_text_width(&key_preview(status)));
-        }
-        let mins: [f32; 6] = [120.0, 220.0, 90.0, 80.0, 100.0, 160.0];
-        let fitted: Vec<f32> = longest
-            .iter()
-            .zip(mins)
-            .map(|(longest, min)| ui::detail_column_width(*longest, min))
-            .collect();
-        let widths = self.table_columns.borrow_mut().resolve(&fitted);
+        let widths = self.table_columns.borrow_mut().resolve(fitted);
         let sort = self.effective_table_sort();
         let mut header = ui::detail_header_row(theme);
         for (index, label) in labels.into_iter().enumerate() {
@@ -2263,14 +2683,24 @@ impl ObjectPane {
             &self.detail_scroll,
             ui::detail_content_width(&widths),
             header,
-        );
-        for table in tables {
+        )
+        .on_vscroll(cx.listener(|_this, _event: &ScrollEvent, _window, cx| cx.notify()))
+        .on_scroll_change({
+            let pane = cx.entity();
+            move |_window, cx| {
+                pane.update(cx, |_, cx| cx.notify());
+            }
+        });
+        let (start, end) = self
+            .detail_scroll
+            .visible_rows(entries.len(), ui::DETAIL_ROW_HEIGHT);
+        if start > 0 {
+            list = list.child(detail_spacer(start));
+        }
+        for &(table_index, status_index) in &entries[start..end] {
+            let table = &tables[table_index];
             let key = table.name.clone();
-            let status = statuses.and_then(|list| {
-                list.iter()
-                    .find(|(name, _)| name == &table.name)
-                    .map(|(_, status)| status)
-            });
+            let status = entry_status(statuses, status_index);
             let row = self.key_row(
                 table,
                 status,
@@ -2281,6 +2711,9 @@ impl ObjectPane {
                 cx,
             );
             list = list.child(object_row_with_rect(self.app.clone(), row, key));
+        }
+        if end < entries.len() {
+            list = list.child(detail_spacer(entries.len() - end));
         }
         list.render(theme)
     }
@@ -2568,38 +3001,41 @@ impl ObjectPane {
         row
     }
 
-    /// The Tables/Views 平铺网格: the column-major icon+name tiles.
+    /// The Tables/Views 平铺网格: the column-major icon+name tiles. Only the columns around the
+    /// viewport are built; skipped columns become fixed-width spacers.
+    #[allow(clippy::too_many_arguments)]
     fn render_table_grid(
         &self,
-        tables: &[&rustgrid_core::TableInfo],
+        tables: &[rustgrid_core::TableInfo],
+        entries: &[(usize, Option<usize>)],
+        width: f32,
         selected: &std::collections::HashSet<String>,
         rename: Option<&RenameRow>,
         theme: Theme,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
-        let width = ui::grid_item_width(
-            tables
-                .iter()
-                .map(|table| ui::approx_text_width(&object_display(&table.name)))
-                .fold(0.0, f32::max),
-        );
-        let rows = self.grid.rows_per_column();
+        let rows = self.grid.rows_per_column().max(1);
+        let total_columns = entries.len().div_ceil(rows);
+        let (start_column, end_column) = self.grid.visible_columns(total_columns, width);
         let mut columns = ui::grid_columns();
-        let mut column = ui::grid_column();
-        let mut count = 0usize;
-        for table in tables {
-            if count == rows {
-                columns = columns.child(column);
-                column = ui::grid_column();
-                count = 0;
-            }
-            let key = table.name.clone();
-            let tile = self.table_tile(table, selected.contains(&key), rename, theme, width, cx);
-            column = column.child(object_row_with_rect(self.app.clone(), tile, key));
-            count += 1;
+        if start_column > 0 {
+            columns = columns.child(grid_spacer(start_column, width));
         }
-        if count > 0 {
+        for column_index in start_column..end_column {
+            let mut column = ui::grid_column();
+            let start = column_index * rows;
+            let end = ((column_index + 1) * rows).min(entries.len());
+            for &(table_index, _) in &entries[start..end] {
+                let table = &tables[table_index];
+                let key = table.name.clone();
+                let tile =
+                    self.table_tile(table, selected.contains(&key), rename, theme, width, cx);
+                column = column.child(object_row_with_rect(self.app.clone(), tile, key));
+            }
             columns = columns.child(column);
+        }
+        if end_column < total_columns {
+            columns = columns.child(grid_spacer(total_columns - end_column, width));
         }
         self.render_grid(columns, theme, cx)
     }
@@ -2710,51 +3146,17 @@ impl ObjectPane {
         .child(label)
     }
 
-    /// The content-fitted widths of the Functions 详细列表 columns (名 / 修改日期 / 函数类型 /
-    /// 决定性 / 注释).
-    fn routine_detail_widths(&self, routines: &[&RoutineInfo]) -> Vec<f32> {
-        let yes = t!("common.yes").to_string();
-        let no = t!("common.no").to_string();
-        let mut longest = [
-            ui::approx_text_width(&t!("common.name")) + 30.0,
-            ui::approx_text_width(&t!("routine.col.modified")),
-            ui::approx_text_width(&t!("routine.col.kind")),
-            ui::approx_text_width(&t!("routine.col.deterministic")),
-            ui::approx_text_width(&t!("routine.field.comment")),
-        ];
-        for routine in routines {
-            longest[0] =
-                longest[0].max(ui::approx_text_width(&object_display(&routine.name)) + 30.0);
-            longest[1] = longest[1].max(ui::approx_text_width(
-                &routine.modified.clone().unwrap_or_default(),
-            ));
-            longest[2] = longest[2].max(ui::approx_text_width(routine.kind.sql_name()));
-            longest[3] = longest[3].max(ui::approx_text_width(if routine.deterministic {
-                &yes
-            } else {
-                &no
-            }));
-            longest[4] = longest[4].max(ui::approx_text_width(&single_line(&routine.comment)));
-        }
-        vec![
-            ui::detail_column_width(longest[0], 220.0),
-            ui::detail_column_width(longest[1], 140.0),
-            ui::detail_column_width(longest[2], 100.0),
-            ui::detail_column_width(longest[3], 90.0),
-            ui::detail_column_width(longest[4], 160.0),
-        ]
-    }
-
     /// The Functions 详细列表: an icon plus the routine name.
     fn render_routine_detail(
         &self,
-        routines: &[&RoutineInfo],
+        routines: &[RoutineInfo],
+        entries: &[(usize, Option<usize>)],
+        fitted: &[f32],
         selected: &std::collections::HashSet<String>,
         theme: Theme,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
-        let fitted = self.routine_detail_widths(routines);
-        let widths = self.routine_columns.borrow_mut().resolve(&fitted);
+        let widths = self.routine_columns.borrow_mut().resolve(fitted);
         let mut header = ui::detail_header_row(theme);
         for (index, label) in [
             t!("common.name").to_string(),
@@ -2797,11 +3199,28 @@ impl ObjectPane {
             &self.detail_scroll,
             ui::detail_content_width(&widths),
             header,
-        );
-        for routine in routines {
+        )
+        .on_vscroll(cx.listener(|_this, _event: &ScrollEvent, _window, cx| cx.notify()))
+        .on_scroll_change({
+            let pane = cx.entity();
+            move |_window, cx| {
+                pane.update(cx, |_, cx| cx.notify());
+            }
+        });
+        let (start, end) = self
+            .detail_scroll
+            .visible_rows(entries.len(), ui::DETAIL_ROW_HEIGHT);
+        if start > 0 {
+            list = list.child(detail_spacer(start));
+        }
+        for &(routine_index, _) in &entries[start..end] {
+            let routine = &routines[routine_index];
             let key = routine.name.clone();
             let row = self.routine_row(routine, selected.contains(&key), &widths, theme, cx);
             list = list.child(object_row_with_rect(self.app.clone(), row, key));
+        }
+        if end < entries.len() {
+            list = list.child(detail_spacer(entries.len() - end));
         }
         list.render(theme)
     }
@@ -2936,34 +3355,34 @@ impl ObjectPane {
     /// The Functions 平铺网格: the column-major routine tiles.
     fn render_routine_grid(
         &self,
-        routines: &[&RoutineInfo],
+        routines: &[RoutineInfo],
+        entries: &[(usize, Option<usize>)],
+        width: f32,
         selected: &std::collections::HashSet<String>,
         theme: Theme,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
-        let width = ui::grid_item_width(
-            routines
-                .iter()
-                .map(|routine| ui::approx_text_width(&object_display(&routine.name)))
-                .fold(0.0, f32::max),
-        );
-        let rows = self.grid.rows_per_column();
+        let rows = self.grid.rows_per_column().max(1);
+        let total_columns = entries.len().div_ceil(rows);
+        let (start_column, end_column) = self.grid.visible_columns(total_columns, width);
         let mut columns = ui::grid_columns();
-        let mut column = ui::grid_column();
-        let mut count = 0usize;
-        for routine in routines {
-            if count == rows {
-                columns = columns.child(column);
-                column = ui::grid_column();
-                count = 0;
-            }
-            let key = routine.name.clone();
-            let tile = self.routine_tile(routine, selected.contains(&key), theme, width, cx);
-            column = column.child(object_row_with_rect(self.app.clone(), tile, key));
-            count += 1;
+        if start_column > 0 {
+            columns = columns.child(grid_spacer(start_column, width));
         }
-        if count > 0 {
+        for column_index in start_column..end_column {
+            let mut column = ui::grid_column();
+            let start = column_index * rows;
+            let end = ((column_index + 1) * rows).min(entries.len());
+            for &(routine_index, _) in &entries[start..end] {
+                let routine = &routines[routine_index];
+                let key = routine.name.clone();
+                let tile = self.routine_tile(routine, selected.contains(&key), theme, width, cx);
+                column = column.child(object_row_with_rect(self.app.clone(), tile, key));
+            }
             columns = columns.child(column);
+        }
+        if end_column < total_columns {
+            columns = columns.child(grid_spacer(total_columns - end_column, width));
         }
         self.render_grid(columns, theme, cx)
     }
@@ -3050,7 +3469,11 @@ impl ObjectPane {
             .min_h(px(0.0))
             .min_w(px(0.0))
             .overflow_hidden();
-        grid = grid.child(self.grid.scroller("object-grid-scroll", columns));
+        grid = grid.child(self.grid.scroller_on_scroll(
+            "object-grid-scroll",
+            columns,
+            cx.listener(|_this, _event: &ScrollEvent, _window, cx| cx.notify()),
+        ));
         if self.grid.overflows() {
             grid = grid.child(
                 self.grid
@@ -3110,12 +3533,11 @@ impl ObjectPane {
         }
         self.typeahead_at = Some(now);
         self.typeahead.push(character);
-        let labels: Vec<String> = self
+        let labels: Vec<&str> = self
             .visible_keys
             .iter()
-            .map(|key| object_display(key))
+            .map(|key| object_bare_name(key))
             .collect();
-        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
         if let Some(target) =
             super::sidebar::typeahead_target(&labels, self.object_index(), &self.typeahead)
         {
@@ -3136,8 +3558,25 @@ impl ObjectPane {
         self.visible_keys.iter().position(|key| key == selected)
     }
 
+    /// Scroll item `index` into view in the current layout. The geometry is derived from the
+    /// fixed row height / tile width instead of measured bounds, so rows skipped by the render
+    /// window can still be brought into view.
+    fn reveal_object_index(&self, index: usize) {
+        match self.mode {
+            ViewMode::Detail => self.detail_scroll.reveal_row(index, ui::DETAIL_ROW_HEIGHT),
+            ViewMode::Grid => {
+                let rows = self.grid.rows_per_column().max(1);
+                let width = self
+                    .prepared
+                    .as_ref()
+                    .map_or(ui::GRID_ITEM_WIDTH, |prepared| prepared.grid_width);
+                self.grid.reveal_column(index / rows, width);
+            }
+        }
+    }
+
     /// Select object `index` from the keyboard (replacing the multi-selection) and scroll it into
-    /// view, from the row bounds the last frame recorded.
+    /// view.
     fn object_select(&mut self, index: usize, cx: &mut Context<'_, Self>) {
         let Some(key) = self.visible_keys.get(index).cloned() else {
             return;
@@ -3160,16 +3599,7 @@ impl ObjectPane {
             });
         })
         .detach();
-        let bounds = self
-            .app
-            .upgrade()
-            .and_then(|app| app.read(cx).objects_row_rects.get(&key).copied());
-        if let Some(bounds) = bounds {
-            match self.mode {
-                ViewMode::Detail => self.detail_scroll.reveal(bounds),
-                ViewMode::Grid => self.grid.reveal(bounds),
-            }
-        }
+        self.reveal_object_index(index);
         cx.notify();
     }
 
@@ -3179,21 +3609,17 @@ impl ObjectPane {
         if count == 0 {
             return;
         }
-        // The size of one item, from the last frame, for paging by a screenful.
-        let item = self.visible_keys.first().and_then(|key| {
-            self.app
-                .upgrade()
-                .and_then(|app| app.read(cx).objects_row_rects.get(key).copied())
-        });
         let (per_column, page) = match self.mode {
             ViewMode::Detail => {
-                let row_height = item.map_or(24.0, |bounds| f32::from(bounds.size.height));
-                let rows = (self.detail_scroll.viewport_height() / row_height.max(1.0)) as usize;
+                let rows = (self.detail_scroll.viewport_height() / ui::DETAIL_ROW_HEIGHT) as usize;
                 (usize::MAX, rows.saturating_sub(1).max(1))
             }
             ViewMode::Grid => {
                 let per_column = self.grid.rows_per_column().max(1);
-                let width = item.map_or(160.0, |bounds| f32::from(bounds.size.width));
+                let width = self
+                    .prepared
+                    .as_ref()
+                    .map_or(ui::GRID_ITEM_WIDTH, |prepared| prepared.grid_width);
                 let columns = (self.grid.viewport_width() / width.max(1.0)) as usize;
                 (per_column, per_column * columns.max(1))
             }
@@ -3208,7 +3634,9 @@ impl ObjectPane {
     fn object_select_all(&mut self, cx: &mut Context<'_, Self>) {
         let visible = self.visible_keys.clone();
         if let Some(app) = self.app.upgrade() {
-            app.update(cx, |app, _| app.objects_selection.select_all(&visible));
+            app.update(cx, |app, _| {
+                app.objects_selection.select_all(visible.as_slice())
+            });
         }
         self.sync_single_from_app(cx);
         self.notify_app(cx);
@@ -3432,55 +3860,11 @@ impl ObjectPane {
         cx.notify();
     }
 
-    /// The content-fitted widths of the Sequences 详细列表 columns: 名称 / 数据类型 / 起始值 /
-    /// 最小值 / 最大值 / 步长 / 缓存 / 循环 / 已存储值.
-    fn sequence_detail_widths(&self, sequences: &[&rustgrid_core::SequenceInfo]) -> Vec<f32> {
-        let dash = "—".to_string();
-        let number = |value: Option<i128>| {
-            value
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| dash.clone())
-        };
-        let yes = t!("common.yes").to_string();
-        let no = t!("common.no").to_string();
-        let mut longest = [
-            ui::approx_text_width(&t!("common.name")) + 30.0,
-            ui::approx_text_width(&t!("sequence.field.data_type")),
-            ui::approx_text_width(&t!("sequence.field.start")),
-            ui::approx_text_width(&t!("sequence.field.min")),
-            ui::approx_text_width(&t!("sequence.field.max")),
-            ui::approx_text_width(&t!("sequence.field.increment")),
-            ui::approx_text_width(&t!("sequence.field.cache")),
-            ui::approx_text_width(&t!("sequence.field.cycle")),
-            ui::approx_text_width(&t!("sequence.field.last_value")),
-        ];
-        for sequence in sequences {
-            longest[0] =
-                longest[0].max(ui::approx_text_width(&object_display(&sequence.name)) + 30.0);
-            longest[1] = longest[1].max(ui::approx_text_width(&sequence.data_type));
-            longest[2] = longest[2].max(ui::approx_text_width(&number(sequence.start)));
-            longest[3] = longest[3].max(ui::approx_text_width(&number(sequence.minimum)));
-            longest[4] = longest[4].max(ui::approx_text_width(&number(sequence.maximum)));
-            longest[5] = longest[5].max(ui::approx_text_width(&number(sequence.increment)));
-            longest[6] = longest[6].max(ui::approx_text_width(&number(sequence.cache)));
-            longest[7] = longest[7].max(ui::approx_text_width(if sequence.cycle {
-                &yes
-            } else {
-                &no
-            }));
-            longest[8] = longest[8].max(ui::approx_text_width(&number(sequence.last_value)));
-        }
-        let mins: [f32; 9] = [220.0, 110.0, 100.0, 100.0, 100.0, 90.0, 90.0, 80.0, 140.0];
-        longest
-            .iter()
-            .zip(mins)
-            .map(|(longest, min)| ui::detail_column_width(*longest, min))
-            .collect()
-    }
-
     fn render_sequence_detail(
         &self,
-        sequences: &[&rustgrid_core::SequenceInfo],
+        sequences: &[rustgrid_core::SequenceInfo],
+        entries: &[(usize, Option<usize>)],
+        fitted: &[f32],
         selected: &std::collections::HashSet<String>,
         theme: Theme,
         cx: &mut Context<'_, Self>,
@@ -3496,8 +3880,7 @@ impl ObjectPane {
             t!("sequence.field.cycle").to_string(),
             t!("sequence.field.last_value").to_string(),
         ];
-        let fitted = self.sequence_detail_widths(sequences);
-        let widths = self.sequence_columns.borrow_mut().resolve(&fitted);
+        let widths = self.sequence_columns.borrow_mut().resolve(fitted);
         let sort = self.sequence_sort;
         let mut header = ui::detail_header_row(theme);
         for (index, label) in labels.into_iter().enumerate() {
@@ -3532,11 +3915,28 @@ impl ObjectPane {
             &self.detail_scroll,
             ui::detail_content_width(&widths),
             header,
-        );
-        for sequence in sequences {
+        )
+        .on_vscroll(cx.listener(|_this, _event: &ScrollEvent, _window, cx| cx.notify()))
+        .on_scroll_change({
+            let pane = cx.entity();
+            move |_window, cx| {
+                pane.update(cx, |_, cx| cx.notify());
+            }
+        });
+        let (start, end) = self
+            .detail_scroll
+            .visible_rows(entries.len(), ui::DETAIL_ROW_HEIGHT);
+        if start > 0 {
+            list = list.child(detail_spacer(start));
+        }
+        for &(sequence_index, _) in &entries[start..end] {
+            let sequence = &sequences[sequence_index];
             let key = sequence.name.clone();
             let row = self.sequence_row(sequence, selected.contains(&key), &widths, theme, cx);
             list = list.child(object_row_with_rect(self.app.clone(), row, key));
+        }
+        if end < entries.len() {
+            list = list.child(detail_spacer(entries.len() - end));
         }
         list.render(theme)
     }
@@ -3651,34 +4051,34 @@ impl ObjectPane {
 
     fn render_sequence_grid(
         &self,
-        sequences: &[&rustgrid_core::SequenceInfo],
+        sequences: &[rustgrid_core::SequenceInfo],
+        entries: &[(usize, Option<usize>)],
+        width: f32,
         selected: &std::collections::HashSet<String>,
         theme: Theme,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
-        let width = ui::grid_item_width(
-            sequences
-                .iter()
-                .map(|sequence| ui::approx_text_width(&object_display(&sequence.name)))
-                .fold(0.0, f32::max),
-        );
-        let rows = self.grid.rows_per_column();
+        let rows = self.grid.rows_per_column().max(1);
+        let total_columns = entries.len().div_ceil(rows);
+        let (start_column, end_column) = self.grid.visible_columns(total_columns, width);
         let mut columns = ui::grid_columns();
-        let mut column = ui::grid_column();
-        let mut count = 0usize;
-        for sequence in sequences {
-            if count == rows {
-                columns = columns.child(column);
-                column = ui::grid_column();
-                count = 0;
-            }
-            let key = sequence.name.clone();
-            let tile = self.sequence_tile(sequence, selected.contains(&key), theme, width, cx);
-            column = column.child(object_row_with_rect(self.app.clone(), tile, key));
-            count += 1;
+        if start_column > 0 {
+            columns = columns.child(grid_spacer(start_column, width));
         }
-        if count > 0 {
+        for column_index in start_column..end_column {
+            let mut column = ui::grid_column();
+            let start = column_index * rows;
+            let end = ((column_index + 1) * rows).min(entries.len());
+            for &(sequence_index, _) in &entries[start..end] {
+                let sequence = &sequences[sequence_index];
+                let key = sequence.name.clone();
+                let tile = self.sequence_tile(sequence, selected.contains(&key), theme, width, cx);
+                column = column.child(object_row_with_rect(self.app.clone(), tile, key));
+            }
             columns = columns.child(column);
+        }
+        if end_column < total_columns {
+            columns = columns.child(grid_spacer(total_columns - end_column, width));
         }
         self.render_grid(columns, theme, cx)
     }
@@ -3783,7 +4183,7 @@ impl ObjectPane {
         let mode = selection_mode(modifiers);
         if let Some(app) = self.app.upgrade() {
             app.update(cx, |app, _| {
-                app.hit_object_selection(&visible, key, mode, modifiers.shift);
+                app.hit_object_selection(visible.as_slice(), key, mode, modifiers.shift);
             });
         }
         self.sync_single_from_app(cx);
@@ -3890,15 +4290,12 @@ impl ObjectPane {
         let Some(key) = self.selected.clone() else {
             return;
         };
-        let bounds = self
-            .app
-            .upgrade()
-            .and_then(|app| app.read(cx).objects_row_rects.get(&key).copied());
-        if let Some(bounds) = bounds {
-            match self.mode {
-                ViewMode::Detail => self.detail_scroll.reveal(bounds),
-                ViewMode::Grid => self.grid.reveal(bounds),
-            }
+        if let Some(index) = self
+            .visible_keys
+            .iter()
+            .position(|candidate| candidate == &key)
+        {
+            self.reveal_object_index(index);
         }
         cx.notify();
     }

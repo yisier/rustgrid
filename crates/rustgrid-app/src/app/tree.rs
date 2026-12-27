@@ -2071,7 +2071,7 @@ impl AppView {
                 {
                     match tables {
                         Ok((tables, cursor)) => {
-                            database.tables = Loadable::Loaded(tables);
+                            database.tables = Loadable::Loaded(Rc::new(tables));
                             database.object_cursor = cursor;
                         }
                         Err(error) => {
@@ -2134,7 +2134,7 @@ impl AppView {
                     && let Loadable::Loaded(databases) = &mut node.databases
                     && let Some(database) = databases.get_mut(database_index)
                 {
-                    database.table_statuses = Loadable::Loaded(statuses);
+                    database.table_statuses = Loadable::Loaded(Rc::new(statuses));
                 }
                 // The completion's table details show these comments; they arrive after the names
                 // did, so the catalog has to be rebuilt now.
@@ -2179,7 +2179,7 @@ impl AppView {
                     && let Some(database) = databases.get_mut(database_index)
                 {
                     database.routines = match result {
-                        Ok(routines) => Loadable::Loaded(routines),
+                        Ok(routines) => Loadable::Loaded(Rc::new(routines)),
                         Err(error) => Loadable::Failed(error.to_string()),
                     };
                 }
@@ -2263,7 +2263,7 @@ impl AppView {
                     && let Some(database) = databases.get_mut(database_index)
                 {
                     database.sequences = match result {
-                        Ok(sequences) => Loadable::Loaded(sequences),
+                        Ok(sequences) => Loadable::Loaded(Rc::new(sequences)),
                         Err(error) => Loadable::Failed(error.to_string()),
                     };
                 }
