@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
-use rustgrid_core::{ConnectionConfig, Driver, DriverId, PageRequest};
+use rustgrid_core::{
+    CellValue, ConnectionConfig, Driver, DriverId, FilterCondition, FilterNode, FilterOperator,
+    PageRequest, RowInsert, RowUpdate,
+};
 
 fn config() -> ConnectionConfig {
     let host = std::env::var("RUSTGRID_MYSQL_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
@@ -158,6 +161,203 @@ async fn live_timestamps_keep_the_session_wall_clock() {
     assert_eq!(result.rows[0][1].as_display(), page.rows[0][2].as_display());
 
     let _ = connection.drop_table(database, table).await;
+    connection.close().await.expect("close");
+}
+
+/// A MySQL `BIT` column arrives as raw bits, which used to display as invisible control
+/// characters and fail with 1406 when an edit string was bound back as a string parameter
+/// (issue #144). It must decode to its numeric value and round-trip through grid edits, inserts,
+/// filters and BIT-keyed `UPDATE`/`DELETE`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires a live MySQL server (set RUSTGRID_MYSQL_PASSWORD)"]
+async fn live_bit_columns_display_and_edit() {
+    let driver = rustgrid_mysql::MysqlDriver::new();
+    let connection = driver
+        .connect(&config())
+        .await
+        .expect("connect to the live server");
+
+    let database = "rustgrid_live";
+    connection
+        .execute_query(None, "CREATE DATABASE IF NOT EXISTS `rustgrid_live`")
+        .await
+        .expect("create the scratch database");
+    for table in ["rustgrid_bits", "rustgrid_bit_keys"] {
+        let _ = connection.drop_table(database, table).await;
+    }
+
+    connection
+        .execute_query(
+            Some(database),
+            "CREATE TABLE `rustgrid_bits` (\
+             `id` int NOT NULL PRIMARY KEY, \
+             `deleted` bit(1) NOT NULL DEFAULT b'0', \
+             `mask` bit(8) NULL)",
+        )
+        .await
+        .expect("create the bit table");
+    connection
+        .execute_query(
+            Some(database),
+            "INSERT INTO `rustgrid_bits` VALUES (1, b'1', b'10101010'), (2, b'0', NULL)",
+        )
+        .await
+        .expect("insert bit rows");
+
+    let page = connection
+        .fetch_page(database, "rustgrid_bits", PageRequest::new(0, 10))
+        .await
+        .expect("fetch the bit page");
+    assert_eq!(page.rows[0][1], CellValue::Uint(1));
+    assert_eq!(page.rows[0][1].as_display(), "1");
+    assert_eq!(page.rows[0][2], CellValue::Uint(170));
+    assert_eq!(page.rows[1][2], CellValue::Null);
+
+    let result = connection
+        .execute_query(
+            Some(database),
+            "SELECT `deleted`, `mask` FROM `rustgrid_bits` ORDER BY `id`",
+        )
+        .await
+        .expect("query the bit rows");
+    assert_eq!(result.rows[0][0].as_display(), "1");
+    assert_eq!(result.rows[0][1].as_display(), "170");
+
+    // A backup stream keeps the bits as MySQL binary literals.
+    let mut streamed = Vec::new();
+    connection
+        .stream_table_rows(database, "rustgrid_bits", &mut |row| {
+            streamed.push(row.to_string());
+            Ok(())
+        })
+        .await
+        .expect("stream the bit rows");
+    assert_eq!(streamed, ["(1, b'1', b'10101010')", "(2, b'0', NULL)"]);
+
+    // Edit through grid strings: both a plain decimal and the user's typed bit literal work.
+    connection
+        .update_rows(
+            database,
+            "rustgrid_bits",
+            &[RowUpdate {
+                set: vec![
+                    ("deleted".to_string(), Some("b'0'".to_string())),
+                    ("mask".to_string(), Some("5".to_string())),
+                ],
+                keys: vec![("id".to_string(), Some("1".to_string()))],
+            }],
+        )
+        .await
+        .expect("update bit columns");
+    let page = connection
+        .fetch_page(database, "rustgrid_bits", PageRequest::new(0, 10))
+        .await
+        .expect("fetch after the bit update");
+    assert_eq!(page.rows[0][1], CellValue::Uint(0));
+    assert_eq!(page.rows[0][2], CellValue::Uint(5));
+
+    connection
+        .insert_rows(
+            database,
+            "rustgrid_bits",
+            &[RowInsert {
+                values: vec![
+                    ("id".to_string(), Some("3".to_string())),
+                    ("deleted".to_string(), Some("1".to_string())),
+                    ("mask".to_string(), Some("0b11111111".to_string())),
+                ],
+            }],
+        )
+        .await
+        .expect("insert a bit row");
+    let result = connection
+        .execute_query(
+            Some(database),
+            "SELECT `deleted`, `mask` FROM `rustgrid_bits` WHERE `id` = 3",
+        )
+        .await
+        .expect("read the inserted bit row");
+    assert_eq!(result.rows[0][0].as_display(), "1");
+    assert_eq!(result.rows[0][1].as_display(), "255");
+
+    let mut deleted = FilterCondition::new("deleted");
+    deleted.operator = FilterOperator::Equal;
+    deleted.value = "1".to_string();
+    let filtered = connection
+        .fetch_page(
+            database,
+            "rustgrid_bits",
+            PageRequest {
+                filter: vec![FilterNode::Condition(deleted)],
+                ..PageRequest::new(0, 10)
+            },
+        )
+        .await
+        .expect("filter by a bit column");
+    assert_eq!(filtered.rows.len(), 1);
+    assert_eq!(filtered.rows[0][0], CellValue::Int(3));
+
+    // A BIT primary key must bind numerically for UPDATE/DELETE keys too.
+    connection
+        .execute_query(
+            Some(database),
+            "CREATE TABLE `rustgrid_bit_keys` (\
+             `code` bit(4) NOT NULL PRIMARY KEY, \
+             `note` varchar(16) NULL)",
+        )
+        .await
+        .expect("create the bit-key table");
+    connection
+        .insert_rows(
+            database,
+            "rustgrid_bit_keys",
+            &[RowInsert {
+                values: vec![
+                    ("code".to_string(), Some("b'1010'".to_string())),
+                    ("note".to_string(), Some("first".to_string())),
+                ],
+            }],
+        )
+        .await
+        .expect("insert a bit-key row");
+    connection
+        .update_rows(
+            database,
+            "rustgrid_bit_keys",
+            &[RowUpdate {
+                set: vec![("note".to_string(), Some("changed".to_string()))],
+                keys: vec![("code".to_string(), Some("10".to_string()))],
+            }],
+        )
+        .await
+        .expect("update by bit key");
+    let result = connection
+        .execute_query(
+            Some(database),
+            "SELECT `code`, `note` FROM `rustgrid_bit_keys`",
+        )
+        .await
+        .expect("read the bit-key row");
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(result.rows[0][0].as_display(), "10");
+    assert_eq!(result.rows[0][1].as_display(), "changed");
+    connection
+        .delete_rows(
+            database,
+            "rustgrid_bit_keys",
+            &[vec![("code".to_string(), Some("10".to_string()))]],
+        )
+        .await
+        .expect("delete by bit key");
+    let result = connection
+        .execute_query(Some(database), "SELECT `code` FROM `rustgrid_bit_keys`")
+        .await
+        .expect("read after the bit-key delete");
+    assert!(result.rows.is_empty());
+
+    for table in ["rustgrid_bits", "rustgrid_bit_keys"] {
+        let _ = connection.drop_table(database, table).await;
+    }
     connection.close().await.expect("close");
 }
 

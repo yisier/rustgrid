@@ -165,6 +165,13 @@ impl MysqlConnection {
         Ok(connection)
     }
 
+    /// The table's columns for encoding edits (a `BIT` value cannot be bound as a string), or an
+    /// empty list when the catalog read fails: a write still goes through as before instead of
+    /// being refused by an optional metadata lookup.
+    async fn write_columns(&self, database: &str, table: &str) -> Vec<ColumnInfo> {
+        self.columns(database, table).await.unwrap_or_default()
+    }
+
     /// The table reference to use in a generated statement.
     ///
     /// A proxy that routes every statement itself (UDAL) maps the **unqualified** table name
@@ -461,6 +468,7 @@ impl MysqlConnection {
                     BoundValue::Text(value) | BoundValue::Numeric(value) => {
                         query = query.bind(*value);
                     }
+                    BoundValue::Unsigned(value) => query = query.bind(*value),
                     BoundValue::Number(value) => query = query.bind(*value),
                 }
             }
@@ -1191,7 +1199,11 @@ impl Connection for MysqlConnection {
         } else {
             let mut query = sqlx::query(sqlx::AssertSqlSafe(page_sql));
             for bind in &binds {
-                query = query.bind(bind.value.clone());
+                query = if let Some(bits) = bind.bit {
+                    query.bind(bits)
+                } else {
+                    query.bind(bind.value.clone())
+                };
             }
             if !starrocks {
                 query = query.bind(page.page_size as i64).bind(page.offset() as i64);
@@ -1256,6 +1268,7 @@ impl Connection for MysqlConnection {
         }
 
         let qualified = self.table_ref(database, table);
+        let columns = self.write_columns(database, table).await;
 
         // StarRocks rejects prepared INSERT/UPDATE/DELETE (`1295 ... not supported in the
         // prepared statement protocol yet`), and a MySQL-protocol proxy can refuse server-side
@@ -1271,7 +1284,11 @@ impl Connection for MysqlConnection {
                     .set
                     .iter()
                     .map(|(column, value)| {
-                        format!("{} = {}", quote_identifier(column), edit_value_sql(value))
+                        format!(
+                            "{} = {}",
+                            quote_identifier(column),
+                            edit_value_sql(value, is_bit_column(&columns, column))
+                        )
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
@@ -1283,7 +1300,11 @@ impl Connection for MysqlConnection {
                         .iter()
                         .map(|(column, value)| match value {
                             Some(_) => {
-                                format!("{} = {}", quote_identifier(column), edit_value_sql(value))
+                                format!(
+                                    "{} = {}",
+                                    quote_identifier(column),
+                                    edit_value_sql(value, is_bit_column(&columns, column))
+                                )
                             }
                             None => format!("{} IS NULL", quote_identifier(column)),
                         })
@@ -1329,12 +1350,18 @@ impl Connection for MysqlConnection {
             let sql = format!("UPDATE {qualified} SET {set_clause} WHERE {where_clause}");
 
             let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
-            for (_, value) in &update.set {
-                query = query.bind(value.clone());
+            for (column, value) in &update.set {
+                query = match edit_bind(value, is_bit_column(&columns, column)) {
+                    EditBind::Null => query.bind(Option::<String>::None),
+                    EditBind::Bit(bits) => query.bind(bits),
+                    EditBind::Text(text) => query.bind(text),
+                };
             }
-            for (_, value) in &update.keys {
-                if let Some(value) = value {
-                    query = query.bind(value.clone());
+            for (column, value) in &update.keys {
+                match edit_bind(value, is_bit_column(&columns, column)) {
+                    EditBind::Null => {}
+                    EditBind::Bit(bits) => query = query.bind(bits),
+                    EditBind::Text(text) => query = query.bind(text),
                 }
             }
             query
@@ -1353,6 +1380,7 @@ impl Connection for MysqlConnection {
         }
 
         let qualified = self.table_ref(database, table);
+        let table_columns = self.write_columns(database, table).await;
 
         // See `update_rows`: both StarRocks and a proxy that rejects prepares need the text
         // protocol with quoted literals.
@@ -1376,7 +1404,9 @@ impl Connection for MysqlConnection {
                 let values = row
                     .values
                     .iter()
-                    .map(|(_, value)| edit_value_sql(value))
+                    .map(|(column, value)| {
+                        edit_value_sql(value, is_bit_column(&table_columns, column))
+                    })
                     .collect::<Vec<_>>()
                     .join(", ");
                 let sql = format!("INSERT INTO {qualified} ({columns}) VALUES ({values})");
@@ -1412,8 +1442,12 @@ impl Connection for MysqlConnection {
             let sql = format!("INSERT INTO {qualified} ({columns}) VALUES ({placeholders})");
 
             let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
-            for (_, value) in &row.values {
-                query = query.bind(value.clone());
+            for (column, value) in &row.values {
+                query = match edit_bind(value, is_bit_column(&table_columns, column)) {
+                    EditBind::Null => query.bind(Option::<String>::None),
+                    EditBind::Bit(bits) => query.bind(bits),
+                    EditBind::Text(text) => query.bind(text),
+                };
             }
             query
                 .execute(&mut *transaction)
@@ -1436,6 +1470,7 @@ impl Connection for MysqlConnection {
         }
 
         let qualified = self.table_ref(database, table);
+        let table_columns = self.write_columns(database, table).await;
 
         // See `update_rows`: use the text protocol for StarRocks and for a proxy that rejects
         // prepares.
@@ -1449,7 +1484,11 @@ impl Connection for MysqlConnection {
                     .iter()
                     .map(|(column, value)| match value {
                         Some(_) => {
-                            format!("{} = {}", quote_identifier(column), edit_value_sql(value))
+                            format!(
+                                "{} = {}",
+                                quote_identifier(column),
+                                edit_value_sql(value, is_bit_column(&table_columns, column))
+                            )
                         }
                         None => format!("{} IS NULL", quote_identifier(column)),
                     })
@@ -1487,9 +1526,11 @@ impl Connection for MysqlConnection {
             let sql = format!("DELETE FROM {qualified} WHERE {where_clause} LIMIT 1");
 
             let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
-            for (_, value) in row_keys {
-                if let Some(value) = value {
-                    query = query.bind(value.clone());
+            for (column, value) in row_keys {
+                match edit_bind(value, is_bit_column(&table_columns, column)) {
+                    EditBind::Null => {}
+                    EditBind::Bit(bits) => query = query.bind(bits),
+                    EditBind::Text(text) => query = query.bind(text),
                 }
             }
             query
@@ -3754,10 +3795,109 @@ async fn insert_batch(
     exec_sql(connection, &sql).await
 }
 
+/// Whether a column's reported type (`bit`, `bit(8)`, MySQL's `column_type`) is a `BIT` column.
+fn is_bit_column_type(data_type: &str) -> bool {
+    data_type
+        .trim()
+        .split(|character: char| character == '(' || character.is_ascii_whitespace())
+        .next()
+        .is_some_and(|base| base.eq_ignore_ascii_case("bit"))
+}
+
+/// Whether `name` is a `BIT` column of the table whose columns were loaded for an edit.
+fn is_bit_column(columns: &[ColumnInfo], name: &str) -> bool {
+    columns
+        .iter()
+        .find(|column| column.name.eq_ignore_ascii_case(name))
+        .is_some_and(|column| is_bit_column_type(&column.data_type))
+}
+
+/// Parse one grid edit value for a `BIT` column into the unsigned integer MySQL stores.
+///
+/// The grid shows a `BIT` value as its decimal number; users (and SQL copied from elsewhere)
+/// also type MySQL's binary (`b'1010'`, `0b1010`) or hex (`0xFF`) literal, all of which mean
+/// the same bits. `None` leaves the text for the server to accept or reject, so an invalid
+/// value still surfaces the server's own error instead of silently becoming zero.
+fn parse_bit_value(text: &str) -> Option<u64> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("b'")
+        .or_else(|| trimmed.strip_prefix("B'"))
+    {
+        return parse_bit_digits(rest.strip_suffix('\'')?);
+    }
+    if let Some(digits) = trimmed
+        .strip_prefix("0b")
+        .or_else(|| trimmed.strip_prefix("0B"))
+    {
+        return parse_bit_digits(digits);
+    }
+    if let Some(digits) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        if digits.is_empty() || digits.len() > 16 {
+            return None;
+        }
+        return u64::from_str_radix(digits, 16).ok();
+    }
+    trimmed.parse::<u64>().ok()
+}
+
+/// The bits of a MySQL binary literal (`1010`); MySQL's `BIT` holds at most 64 bits, and a
+/// longer literal stays text so the server reports its own data-too-long error.
+fn parse_bit_digits(digits: &str) -> Option<u64> {
+    if digits.is_empty() || digits.len() > 64 {
+        return None;
+    }
+    let mut value = 0u64;
+    for digit in digits.chars() {
+        match digit {
+            '0' => value <<= 1,
+            '1' => value = (value << 1) | 1,
+            _ => return None,
+        }
+    }
+    Some(value)
+}
+
+/// One edit value ready for a write statement; `BIT` columns take the numeric form because
+/// MySQL rejects an ordinary string parameter for a bit column (ASCII `'0'` is six bits wide
+/// and fails a `BIT(1)` with error 1406, the report in issue #144).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EditBind {
+    Null,
+    Bit(u64),
+    Text(String),
+}
+
+impl EditBind {
+    fn sql_literal(&self) -> String {
+        match self {
+            Self::Null => "NULL".to_string(),
+            Self::Bit(bits) => bits.to_string(),
+            Self::Text(text) => quote_mysql_string(text),
+        }
+    }
+}
+
+fn edit_bind(value: &Option<String>, bit: bool) -> EditBind {
+    match value {
+        None => EditBind::Null,
+        Some(text) => match bit.then(|| parse_bit_value(text)).flatten() {
+            Some(bits) => EditBind::Bit(bits),
+            None => EditBind::Text(text.clone()),
+        },
+    }
+}
+
 /// Render one decoded cell as a SQL value literal. The column type is needed only for `BIT`,
 /// whose literals are written as `b'...'`.
 fn render_literal(value: &CellValue, column_type: &str) -> String {
-    if column_type.to_ascii_lowercase().starts_with("bit") {
+    if is_bit_column_type(column_type) {
         let bits = match value {
             CellValue::Null => return "NULL".to_string(),
             CellValue::Bool(value) => u64::from(*value),
@@ -3767,7 +3907,7 @@ fn render_literal(value: &CellValue, column_type: &str) -> String {
             CellValue::Bytes(bytes) => bytes
                 .iter()
                 .fold(0u64, |acc, byte| (acc << 8) | u64::from(*byte)),
-            CellValue::Text(text) => text.parse().unwrap_or(0),
+            CellValue::Text(text) => parse_bit_value(text).unwrap_or(0),
             CellValue::Geometry { .. } => 0,
         };
         return format!("b'{bits:b}'");
@@ -3803,11 +3943,8 @@ fn render_literal(value: &CellValue, column_type: &str) -> String {
 
 /// Render one already-decoded cell string as a SQL literal for the text protocol. `None` is SQL
 /// `NULL` (never an empty string), matching the grid's `CellValue::as_edit_value` contract.
-fn edit_value_sql(value: &Option<String>) -> String {
-    value
-        .as_deref()
-        .map(quote_mysql_string)
-        .unwrap_or_else(|| "NULL".to_string())
+fn edit_value_sql(value: &Option<String>, bit: bool) -> String {
+    edit_bind(value, bit).sql_literal()
 }
 
 /// Quote a string as a MySQL literal, escaping the characters MySQL treats specially inside
@@ -3840,6 +3977,9 @@ pub(crate) enum BoundValue<'a> {
     /// A value compared with a numeric column: written as a bare numeric literal in text SQL when
     /// it is one, otherwise as an ordinary string literal.
     Numeric(&'a str),
+    /// A numeric value bound as an unsigned integer, for columns (a `BIT`) that do not compare
+    /// against a string parameter.
+    Unsigned(u64),
     Number(i64),
 }
 
@@ -3854,6 +3994,7 @@ impl BoundValue<'_> {
                     bound_text_literal(value)
                 }
             }
+            Self::Unsigned(value) => value.to_string(),
             Self::Number(value) => value.to_string(),
         }
     }
@@ -3866,6 +4007,9 @@ impl BoundValue<'_> {
 pub(crate) struct FilterBind {
     pub value: String,
     pub numeric: bool,
+    /// The parsed value of a `BIT` column comparison; MySQL compares a bit column numerically
+    /// only against a numeric parameter, never against a string like `'1'`.
+    pub bit: Option<u64>,
 }
 
 impl FilterBind {
@@ -3873,20 +4017,44 @@ impl FilterBind {
         Self {
             value,
             numeric: false,
+            bit: None,
         }
     }
 
     fn column(value: String, numeric: bool) -> Self {
-        Self { value, numeric }
+        Self {
+            value,
+            numeric,
+            bit: None,
+        }
+    }
+
+    fn bit(bits: u64) -> Self {
+        Self {
+            value: bits.to_string(),
+            numeric: true,
+            bit: Some(bits),
+        }
     }
 
     fn bound(&self) -> BoundValue<'_> {
-        if self.numeric {
+        if let Some(bits) = self.bit {
+            BoundValue::Unsigned(bits)
+        } else if self.numeric {
             BoundValue::Numeric(&self.value)
         } else {
             BoundValue::Text(&self.value)
         }
     }
+}
+
+/// A comparison value for a column; a `BIT` column parses numeric/bit literals into their
+/// numeric value so the comparison works in both the prepared and the text protocol.
+fn filter_bind(value: &str, numeric: bool, bit: bool) -> FilterBind {
+    if bit && let Some(bits) = parse_bit_value(value) {
+        return FilterBind::bit(bits);
+    }
+    FilterBind::column(value.to_string(), numeric)
 }
 
 /// A bound value as a standard single-quoted SQL literal for the text protocol. Single quotes use
@@ -4055,33 +4223,34 @@ fn condition_piece(
     }
 
     let column = quote_identifier(&condition.column);
-    let numeric = columns
+    let definition = columns
         .iter()
-        .find(|column| column.name.eq_ignore_ascii_case(&condition.column))
-        .is_some_and(|column| is_numeric_type(&column.data_type));
+        .find(|column| column.name.eq_ignore_ascii_case(&condition.column));
+    let numeric = definition.is_some_and(|column| is_numeric_type(&column.data_type));
+    let bit = definition.is_some_and(|column| is_bit_column_type(&column.data_type));
     let piece = match operator {
         FilterOperator::Equal => {
-            binds.push(FilterBind::column(condition.value.clone(), numeric));
+            binds.push(filter_bind(&condition.value, numeric, bit));
             format!("{column} = ?")
         }
         FilterOperator::NotEqual => {
-            binds.push(FilterBind::column(condition.value.clone(), numeric));
+            binds.push(filter_bind(&condition.value, numeric, bit));
             format!("{column} <> ?")
         }
         FilterOperator::LessThan => {
-            binds.push(FilterBind::column(condition.value.clone(), numeric));
+            binds.push(filter_bind(&condition.value, numeric, bit));
             format!("{column} < ?")
         }
         FilterOperator::LessOrEqual => {
-            binds.push(FilterBind::column(condition.value.clone(), numeric));
+            binds.push(filter_bind(&condition.value, numeric, bit));
             format!("{column} <= ?")
         }
         FilterOperator::GreaterThan => {
-            binds.push(FilterBind::column(condition.value.clone(), numeric));
+            binds.push(filter_bind(&condition.value, numeric, bit));
             format!("{column} > ?")
         }
         FilterOperator::GreaterOrEqual => {
-            binds.push(FilterBind::column(condition.value.clone(), numeric));
+            binds.push(filter_bind(&condition.value, numeric, bit));
             format!("{column} >= ?")
         }
         FilterOperator::Contains => {
@@ -4113,13 +4282,13 @@ fn condition_piece(
         FilterOperator::IsEmpty => format!("({column} IS NULL OR {column} = '')"),
         FilterOperator::IsNotEmpty => format!("({column} IS NOT NULL AND {column} <> '')"),
         FilterOperator::Between => {
-            binds.push(FilterBind::column(condition.value.clone(), numeric));
-            binds.push(FilterBind::column(condition.value2.clone(), numeric));
+            binds.push(filter_bind(&condition.value, numeric, bit));
+            binds.push(filter_bind(&condition.value2, numeric, bit));
             format!("{column} BETWEEN ? AND ?")
         }
         FilterOperator::NotBetween => {
-            binds.push(FilterBind::column(condition.value.clone(), numeric));
-            binds.push(FilterBind::column(condition.value2.clone(), numeric));
+            binds.push(filter_bind(&condition.value, numeric, bit));
+            binds.push(filter_bind(&condition.value2, numeric, bit));
             format!("{column} NOT BETWEEN ? AND ?")
         }
         FilterOperator::InList => {
@@ -4128,11 +4297,7 @@ fn condition_piece(
                 return None;
             }
             let placeholders = vec!["?"; values.len()].join(", ");
-            binds.extend(
-                values
-                    .into_iter()
-                    .map(|value| FilterBind::column(value, numeric)),
-            );
+            binds.extend(values.iter().map(|value| filter_bind(value, numeric, bit)));
             format!("{column} IN ({placeholders})")
         }
         FilterOperator::NotInList => {
@@ -4141,11 +4306,7 @@ fn condition_piece(
                 return None;
             }
             let placeholders = vec!["?"; values.len()].join(", ");
-            binds.extend(
-                values
-                    .into_iter()
-                    .map(|value| FilterBind::column(value, numeric)),
-            );
+            binds.extend(values.iter().map(|value| filter_bind(value, numeric, bit)));
             format!("{column} NOT IN ({placeholders})")
         }
     };
@@ -4603,6 +4764,9 @@ fn has_sql_content(fragment: &str) -> bool {
 enum CellKind {
     Int,
     Uint,
+    /// A MySQL `BIT(M)` column: both protocols send the raw big-endian bit bytes, so it is read
+    /// as the unsigned integer those bits form (displayed and edited as a number).
+    Bit,
     Float,
     DateTime,
     Date,
@@ -4611,7 +4775,7 @@ enum CellKind {
     /// A spatial column (`GEOMETRY`/`POINT`/`POLYGON`/...): MySQL sends a 4-byte SRID followed by
     /// WKB. Decoded to WKT so the grid shows readable geometry data.
     Geometry,
-    /// DECIMAL, JSON, YEAR, BIT, SET, BLOB and the other binary/encoded types: read the raw value
+    /// DECIMAL, JSON, YEAR, SET, BLOB and the other binary/encoded types: read the raw value
     /// and keep it as UTF-8 text when it is valid, exactly like the old fallback did.
     Raw,
 }
@@ -4640,6 +4804,8 @@ impl CellKind {
             "BIGINT",
         ]) {
             Self::Int
+        } else if is(&["BIT"]) {
+            Self::Bit
         } else if is(&["FLOAT", "DOUBLE"]) {
             Self::Float
         } else if is(&["DATETIME", "TIMESTAMP"]) {
@@ -4693,6 +4859,11 @@ fn decode_cell_typed(row: &MySqlRow, index: usize, kind: CellKind) -> CellValue 
             Err(_) => {}
         },
         CellKind::Uint => match row.try_get::<Option<u64>, _>(index) {
+            Ok(Some(value)) => return CellValue::Uint(value),
+            Ok(None) => return CellValue::Null,
+            Err(_) => {}
+        },
+        CellKind::Bit => match row.try_get_unchecked::<Option<u64>, _>(index) {
             Ok(Some(value)) => return CellValue::Uint(value),
             Ok(None) => return CellValue::Null,
             Err(_) => {}
@@ -4844,14 +5015,15 @@ mod foreign_key_rule_tests {
 #[cfg(test)]
 mod tests {
     use super::{
-        BoundValue, CellKind, Engine, FilterBind, column_sql, default_order_clause, filter_clause,
-        filter_clause_with, format_default, index_sql, is_fractional_type,
-        is_information_schema_text_error, order_clause, parse_show_column_type, returns_result_set,
-        schema_sql, split_statements, table_options_sql, text_statement, trigger_sql,
+        BoundValue, CellKind, EditBind, Engine, FilterBind, column_sql, default_order_clause,
+        edit_bind, edit_value_sql, filter_clause, filter_clause_with, format_default, index_sql,
+        is_bit_column_type, is_fractional_type, is_information_schema_text_error, order_clause,
+        parse_bit_value, parse_show_column_type, render_literal, returns_result_set, schema_sql,
+        split_statements, table_options_sql, text_statement, trigger_sql,
     };
     use rustgrid_core::{
-        CheckDef, ColumnDef, ColumnInfo, Error, FilterCondition, FilterConjunction, FilterGroup,
-        FilterNode, FilterOperator, IndexColumnDef, IndexDef, PageRequest, SortColumn,
+        CellValue, CheckDef, ColumnDef, ColumnInfo, Error, FilterCondition, FilterConjunction,
+        FilterGroup, FilterNode, FilterOperator, IndexColumnDef, IndexDef, PageRequest, SortColumn,
         TableOptions, TableSchema, TriggerDef,
     };
 
@@ -4899,16 +5071,83 @@ mod tests {
         ));
         assert!(matches!(CellKind::from_type_name("DATE"), CellKind::Date));
         assert!(matches!(CellKind::from_type_name("TIME"), CellKind::Time));
+        assert!(matches!(CellKind::from_type_name("BIT"), CellKind::Bit));
         assert!(matches!(
             CellKind::from_type_name("VARCHAR"),
             CellKind::Text
         ));
         assert!(matches!(CellKind::from_type_name("TEXT"), CellKind::Text));
-        // Decimal/JSON/bit/blob values keep the raw path (exact text when it is UTF-8).
+        // Decimal/JSON/blob values keep the raw path (exact text when it is UTF-8).
         assert!(matches!(CellKind::from_type_name("DECIMAL"), CellKind::Raw));
         assert!(matches!(CellKind::from_type_name("JSON"), CellKind::Raw));
         assert!(matches!(CellKind::from_type_name("BLOB"), CellKind::Raw));
         assert!(matches!(CellKind::from_type_name("YEAR"), CellKind::Raw));
+    }
+
+    #[test]
+    fn bit_columns_decode_and_edit_as_numbers() {
+        assert!(is_bit_column_type("bit"));
+        assert!(is_bit_column_type("bit(1)"));
+        assert!(is_bit_column_type("BIT(64)"));
+        assert!(!is_bit_column_type("bigint"));
+        assert!(!is_bit_column_type("binary(4)"));
+
+        // Backup/SQL literals keep every bit of a decoded BIT value.
+        assert_eq!(render_literal(&CellValue::Uint(5), "bit(3)"), "b'101'");
+        assert_eq!(render_literal(&CellValue::Null, "bit(1)"), "NULL");
+
+        // The grid's decimal value, MySQL bit literals and binary/hex forms all mean the bits.
+        assert_eq!(parse_bit_value("0"), Some(0));
+        assert_eq!(parse_bit_value("1"), Some(1));
+        assert_eq!(parse_bit_value("255"), Some(255));
+        assert_eq!(parse_bit_value(" b'101' "), Some(5));
+        assert_eq!(parse_bit_value("B'0001'"), Some(1));
+        assert_eq!(parse_bit_value("0b101"), Some(5));
+        assert_eq!(parse_bit_value("0xFF"), Some(255));
+        assert_eq!(parse_bit_value("b'102'"), None);
+        assert_eq!(parse_bit_value(""), None);
+        assert_eq!(parse_bit_value("-1"), None);
+
+        // Text-protocol edits write a bare number for BIT columns (a quoted string fails 1406)
+        // and keep ordinary columns as quoted strings.
+        let bit_literal = Some("b'101'".to_string());
+        assert_eq!(edit_value_sql(&bit_literal, true), "5");
+        assert_eq!(edit_value_sql(&bit_literal, false), "'b\\'101\\''");
+        assert_eq!(edit_value_sql(&None, true), "NULL");
+        assert_eq!(edit_bind(&Some("0".to_string()), true), EditBind::Bit(0));
+        assert_eq!(
+            edit_bind(&Some("0".to_string()), false),
+            EditBind::Text("0".to_string())
+        );
+    }
+
+    #[test]
+    fn bit_filters_compare_numerically() {
+        let columns = [ColumnInfo {
+            name: "deleted".to_string(),
+            data_type: "bit(1)".to_string(),
+            nullable: false,
+            primary_key: false,
+            auto_increment: false,
+            generated: false,
+            comment: String::new(),
+        }];
+        let filter = vec![node("deleted", FilterOperator::Equal, "b'1'")];
+        let (clause, binds) = filter_clause_with(&filter, &columns);
+        assert_eq!(clause, " WHERE `deleted` = ?");
+        assert_eq!(
+            binds,
+            vec![FilterBind {
+                value: "1".to_string(),
+                numeric: true,
+                bit: Some(1),
+            }]
+        );
+        let values: Vec<BoundValue> = binds.iter().map(FilterBind::bound).collect();
+        assert_eq!(
+            text_statement("SELECT * FROM `t` WHERE `deleted` = ?", &values),
+            "SELECT * FROM `t` WHERE `deleted` = 1"
+        );
     }
 
     #[test]
@@ -5515,10 +5754,12 @@ mod tests {
                 FilterBind {
                     value: "34160273".to_string(),
                     numeric: true,
+                    bit: None,
                 },
                 FilterBind {
                     value: "o'ne".to_string(),
                     numeric: false,
+                    bit: None,
                 },
             ]
         );

@@ -325,35 +325,67 @@ fn respond(stream: &mut TcpStream, sql: &str, deprecate_eof: bool) {
             deprecate_eof,
         );
     } else if sql.starts_with("SHOW FULL COLUMNS FROM") {
-        write_result_set(
-            stream,
-            FULL_COLUMNS,
-            &[
-                vec![
-                    Some("id"),
-                    Some("int(11)"),
-                    None,
-                    Some("NO"),
-                    Some("PRI"),
-                    None,
-                    Some("auto_increment"),
-                    Some("select,insert,update,references"),
-                    Some(""),
+        if sql.contains("`flags`") {
+            write_result_set(
+                stream,
+                FULL_COLUMNS,
+                &[
+                    vec![
+                        Some("id"),
+                        Some("int(11)"),
+                        None,
+                        Some("NO"),
+                        Some("PRI"),
+                        None,
+                        Some(""),
+                        Some("select,insert,update,references"),
+                        Some(""),
+                    ],
+                    vec![
+                        Some("deleted"),
+                        Some("bit(1)"),
+                        None,
+                        Some("NO"),
+                        Some(""),
+                        Some("b'0'"),
+                        Some(""),
+                        Some("select,insert,update,references"),
+                        Some(""),
+                    ],
                 ],
-                vec![
-                    Some("name"),
-                    Some("varchar(64)"),
-                    Some("utf8mb4_general_ci"),
-                    Some("YES"),
-                    Some(""),
-                    None,
-                    Some(""),
-                    Some("select,insert,update,references"),
-                    Some("display name"),
+                deprecate_eof,
+            );
+        } else {
+            write_result_set(
+                stream,
+                FULL_COLUMNS,
+                &[
+                    vec![
+                        Some("id"),
+                        Some("int(11)"),
+                        None,
+                        Some("NO"),
+                        Some("PRI"),
+                        None,
+                        Some("auto_increment"),
+                        Some("select,insert,update,references"),
+                        Some(""),
+                    ],
+                    vec![
+                        Some("name"),
+                        Some("varchar(64)"),
+                        Some("utf8mb4_general_ci"),
+                        Some("YES"),
+                        Some(""),
+                        None,
+                        Some(""),
+                        Some("select,insert,update,references"),
+                        Some("display name"),
+                    ],
                 ],
-            ],
-            deprecate_eof,
-        );
+                deprecate_eof,
+            );
+        }
     } else if sql.starts_with("SHOW TABLE STATUS") {
         write_result_set(
             stream,
@@ -1165,6 +1197,68 @@ async fn writes_use_the_text_protocol_after_the_proxy_fallback() {
             .count(),
         1,
         "only the catalog probe is prepared (the database is selected with COM_INIT_DB): {queries:#?}"
+    );
+}
+
+#[tokio::test]
+async fn bit_column_edits_write_numbers_on_the_text_protocol() {
+    let proxy = Proxy::start();
+    let connection = proxy_connection(proxy.port).await;
+
+    // The catalog fallback marks the session, so writes run as text statements.
+    connection.list_tables("shop").await.expect("list tables");
+    connection
+        .update_rows(
+            "shop",
+            "flags",
+            &[RowUpdate {
+                set: vec![("deleted".to_string(), Some("b'1'".to_string()))],
+                keys: vec![("id".to_string(), Some("1".to_string()))],
+            }],
+        )
+        .await
+        .expect("update the bit column");
+    connection
+        .insert_rows(
+            "shop",
+            "flags",
+            &[RowInsert {
+                values: vec![
+                    ("id".to_string(), Some("2".to_string())),
+                    ("deleted".to_string(), Some("0".to_string())),
+                ],
+            }],
+        )
+        .await
+        .expect("insert the bit column");
+    connection
+        .delete_rows(
+            "shop",
+            "flags",
+            &[vec![("id".to_string(), Some("2".to_string()))]],
+        )
+        .await
+        .expect("delete by an ordinary key");
+    connection.close().await.unwrap();
+
+    let queries = proxy.stop();
+    assert!(
+        queries
+            .iter()
+            .any(|sql| sql == "UPDATE `flags` SET `deleted` = 1 WHERE `id` = '1'"),
+        "a BIT edit must be a bare number, not a quoted string (error 1406): {queries:#?}"
+    );
+    assert!(
+        queries
+            .iter()
+            .any(|sql| sql == "INSERT INTO `flags` (`id`, `deleted`) VALUES ('2', 0)"),
+        "{queries:#?}"
+    );
+    assert!(
+        queries
+            .iter()
+            .any(|sql| sql == "DELETE FROM `flags` WHERE `id` = '2' LIMIT 1"),
+        "{queries:#?}"
     );
 }
 
