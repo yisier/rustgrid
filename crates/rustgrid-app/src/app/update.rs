@@ -464,16 +464,15 @@ pub(super) fn progress_percent(downloaded: u64, total: Option<u64>) -> Option<u3
     }
 }
 
-/// Relaunch the freshly replaced executable and exit this process. The child is marked with
-/// `RUSTGRID_RESTARTED`, which makes the single-instance guard wait (see `single_instance`) for this
-/// process to exit and release its lock before it decides another copy is running.
-fn relaunch() {
+/// Start the freshly replaced executable. The child is marked with `RUSTGRID_RESTARTED`, which
+/// makes the single-instance guard wait (see `single_instance`) for this process to exit and release
+/// its lock before it decides another copy is running.
+fn spawn_relaunched_process() {
     if let Ok(exe) = std::env::current_exe() {
         let _ = std::process::Command::new(exe)
             .env("RUSTGRID_RESTARTED", "1")
             .spawn();
     }
-    std::process::exit(0);
 }
 
 impl AppView {
@@ -639,9 +638,9 @@ impl AppView {
                         app.update_status = UpdateStatus::Installed;
                         app.update_progress = None;
                         cx.notify();
+                        // The on-disk executable has been replaced; hand over to it.
+                        app.relaunch(cx);
                     });
-                    // The on-disk executable has been replaced; hand over to it.
-                    relaunch();
                 }
                 Ok(Err(error)) => {
                     let _ = this.update(cx, move |app, cx| {
@@ -661,6 +660,46 @@ impl AppView {
             }
         })
         .detach();
+    }
+
+    /// Relaunch the freshly replaced executable and exit this process.
+    ///
+    /// On Windows the exit must go through GPUI rather than `std::process::exit`: `exit` runs the
+    /// CRT/thread-local teardown before `ExitProcess` destroys the remaining HWNDs, so the window
+    /// procedure runs during process shutdown and reads a GPUI thread-local that was already
+    /// destroyed — a panic that surfaces as the "RustGrid has stopped working" crash dialog
+    /// (issue #143). Closing every window through GPUI and quitting the event loop lets the
+    /// platform destroy the windows (and return from `main`) while the app state is still alive.
+    fn relaunch(&mut self, cx: &mut Context<'_, Self>) {
+        #[cfg(target_os = "windows")]
+        {
+            let main_id = self.main_window_id;
+            // Deferred because the caller is inside an `AppView` update and closing a window runs
+            // the window-closed observers, which update `AppView` again.
+            cx.defer(move |cx| {
+                let mut windows = cx.windows();
+                // Close the main window last: its close observer asks the app to quit, and every
+                // window's `DestroyWindow` task has to be queued before the message loop ends.
+                if let Some(index) = windows
+                    .iter()
+                    .position(|handle| Some(handle.window_id()) == main_id)
+                {
+                    let main = windows.remove(index);
+                    windows.push(main);
+                }
+                for handle in windows {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                }
+                spawn_relaunched_process();
+                cx.quit();
+            });
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = cx;
+            spawn_relaunched_process();
+            std::process::exit(0);
+        }
     }
 
     /// The human-readable status shown in 选项 → 关于.
