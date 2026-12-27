@@ -313,7 +313,12 @@ fn write_result_set(
     write_packet(stream, sequence, EOF);
 }
 
-fn respond(stream: &mut TcpStream, sql: &str, deprecate_eof: bool) {
+fn respond(
+    stream: &mut TcpStream,
+    sql: &str,
+    deprecate_eof: bool,
+    backend_version: Option<&'static str>,
+) {
     if sql.starts_with("SHOW FULL TABLES") {
         write_result_set(
             stream,
@@ -466,6 +471,15 @@ fn respond(stream: &mut TcpStream, sql: &str, deprecate_eof: bool) {
             &[vec![Some("utf8mb4"), Some("utf8mb4_0900_ai_ci")]],
             deprecate_eof,
         );
+    } else if sql == "SELECT VERSION()"
+        && let Some(version) = backend_version
+    {
+        write_result_set(
+            stream,
+            &["VERSION()"],
+            &[vec![Some(version)]],
+            deprecate_eof,
+        );
     } else if sql.starts_with("SET ")
         || sql.starts_with("SELECT ")
         || sql.starts_with("UPDATE ")
@@ -493,6 +507,7 @@ fn serve_connection(
     queries: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     version: &'static str,
     deny_information_schema: bool,
+    backend_version: Option<&'static str>,
 ) {
     // Windows may hand an accepted socket the listener's non-blocking mode down to it.
     stream.set_nonblocking(false).unwrap();
@@ -567,7 +582,7 @@ fn serve_connection(
                         ),
                     );
                 } else {
-                    respond(&mut stream, &sql, deprecate_eof);
+                    respond(&mut stream, &sql, deprecate_eof, backend_version);
                 }
                 queries.lock().unwrap().push(sql);
             }
@@ -609,6 +624,10 @@ fn serve_connection(
 
 /// Whether UDAL's DBProxy needs a current database to accept `sql`.
 fn requires_database(sql: &str) -> bool {
+    if sql == "SELECT VERSION()" {
+        // The driver's one-shot backend version probe is sent before any database is selected.
+        return false;
+    }
     sql.starts_with("SHOW FULL")
         || sql.starts_with("SHOW TABLE STATUS")
         || sql.starts_with("SELECT ")
@@ -641,6 +660,20 @@ impl Proxy {
     }
 
     fn start_with(version: &'static str, deny_information_schema: bool) -> Self {
+        Self::start_with_backend(version, deny_information_schema, None)
+    }
+
+    /// A proxy that greets with `greeting` while the real backend answers `SELECT VERSION()`
+    /// with `backend_version` (a proxy hiding an older backend behind an emulated 8.x greeting).
+    fn start_masquerading(greeting: &'static str, backend_version: &'static str) -> Self {
+        Self::start_with_backend(greeting, false, Some(backend_version))
+    }
+
+    fn start_with_backend(
+        version: &'static str,
+        deny_information_schema: bool,
+        backend_version: Option<&'static str>,
+    ) -> Self {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Arc, Mutex};
 
@@ -658,7 +691,13 @@ impl Proxy {
                     Ok((stream, _)) => {
                         let queries = Arc::clone(&accept_queries);
                         workers.push(thread::spawn(move || {
-                            serve_connection(stream, queries, version, deny_information_schema)
+                            serve_connection(
+                                stream,
+                                queries,
+                                version,
+                                deny_information_schema,
+                                backend_version,
+                            )
                         }));
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -975,6 +1014,78 @@ async fn mysql_5_7_catalog_uses_show_and_text_without_prepares() {
             .iter()
             .any(|sql| sql == "SHOW FUNCTION STATUS WHERE Db = 'shop'"),
         "{queries:#?}"
+    );
+}
+
+/// JumpServer's Magnus proxy terminates the client session and greets with its own emulated
+/// MySQL 8 version (`8.0.46-magnus-server`) even when the backend is MySQL 5.7 with thousands of
+/// schemas. It must still take the SHOW/literal catalog path, or opening a database hangs on the
+/// prepared `INFORMATION_SCHEMA` join (issue #139).
+#[tokio::test]
+async fn magnus_proxy_greeting_uses_the_show_catalog_path() {
+    let proxy = Proxy::start_with_version("8.0.46-magnus-server");
+    let connection = proxy_connection(proxy.port).await;
+
+    let tables = connection.list_tables("shop").await.expect("list tables");
+    assert_eq!(tables.len(), 2);
+    assert_eq!(tables[0].name, "users");
+    assert_eq!(tables[1].name, "v");
+    assert_eq!(tables[1].kind, ObjectKind::View);
+
+    let statuses = connection
+        .table_statuses("shop")
+        .await
+        .expect("table statuses");
+    assert_eq!(statuses.len(), 1);
+
+    connection.close().await.unwrap();
+    let queries = proxy.stop();
+    assert!(
+        queries.iter().all(|sql| !sql.starts_with("PREPARE")),
+        "a Magnus-fronted catalog must never prepare: {queries:#?}"
+    );
+    assert!(
+        queries
+            .iter()
+            .any(|sql| sql == "SHOW FULL TABLES FROM `shop`"),
+        "{queries:#?}"
+    );
+    assert!(
+        queries
+            .iter()
+            .any(|sql| sql.starts_with("SHOW TABLE STATUS FROM `shop`")
+                || sql == "SHOW TABLE STATUS"),
+        "{queries:#?}"
+    );
+}
+
+/// Any proxy that greets with an emulated 8.x version can hide a MySQL 5.7 backend; the
+/// one-shot backend `VERSION()` probe must switch the catalog to the SHOW/literal path even when
+/// the greeting does not name the proxy (issue #139).
+#[tokio::test]
+async fn proxy_hiding_mysql_57_behind_8_x_greeting_uses_show_catalog_path() {
+    let proxy = Proxy::start_masquerading("8.0.33-other-proxy", "5.7.44-log");
+    let connection = proxy_connection(proxy.port).await;
+
+    let tables = connection.list_tables("shop").await.expect("list tables");
+    assert_eq!(tables.len(), 2);
+    assert_eq!(tables[1].kind, ObjectKind::View);
+
+    connection.close().await.unwrap();
+    let queries = proxy.stop();
+    assert!(
+        queries.iter().any(|sql| sql == "SELECT VERSION()"),
+        "the backend version probe runs once: {queries:#?}"
+    );
+    assert!(
+        queries
+            .iter()
+            .any(|sql| sql == "SHOW FULL TABLES FROM `shop`"),
+        "the catalog must use SHOW after the backend reports 5.7: {queries:#?}"
+    );
+    assert!(
+        queries.iter().all(|sql| !sql.starts_with("PREPARE")),
+        "the legacy backend must not be prepared: {queries:#?}"
     );
 }
 

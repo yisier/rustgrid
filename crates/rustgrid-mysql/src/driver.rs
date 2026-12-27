@@ -342,15 +342,22 @@ async fn connect(config: &ConnectionConfig, engine: Engine) -> Result<Box<dyn Co
             // prepares (`_ob_enable_prepared_statement` is off by default in 3.x). Its greeting
             // does not always name the engine, so ask once and keep the pool on the text
             // protocol — every catalog, designer and account query then works (issue #62).
+            //
+            // The same one-shot probe also reads the backend version behind a MySQL-protocol
+            // proxy: a proxy may greet with an emulated 8.x version while fronting MySQL 5.7
+            // (issue #139), and only the backend's own `VERSION()` reveals the legacy catalog.
             if !text_protocol.load(Ordering::Relaxed) && !probed.swap(true, Ordering::Relaxed) {
-                let oceanbase = sqlx::raw_sql("SELECT VERSION()")
+                let result = sqlx::raw_sql("SELECT VERSION()")
                     .fetch_one(&mut *connection)
-                    .await
-                    .ok()
-                    .and_then(|row| row.try_get::<String, _>(0).ok())
-                    .is_some_and(|version| is_oceanbase_version(&version));
-                if oceanbase {
-                    text_protocol.store(true, Ordering::Relaxed);
+                    .await;
+                let version = result.ok().and_then(|row| row.try_get::<String, _>(0).ok());
+                if let Some(version) = version {
+                    if is_oceanbase_version(&version) {
+                        text_protocol.store(true, Ordering::Relaxed);
+                    } else if engine != Engine::StarRocks && is_legacy_information_schema(&version)
+                    {
+                        legacy_catalog.store(true, Ordering::Relaxed);
+                    }
                 }
             }
             if !init_sql.is_empty() {
@@ -420,10 +427,14 @@ fn is_oceanbase_version(version: &str) -> bool {
 /// MySQL 8.0's data dictionary: MariaDB, or MySQL before 8.0. On those the optimizer only pushes
 /// a `TABLE_SCHEMA` filter into the catalog when it is a literal in the statement; a prepared
 /// `WHERE table_schema = ?` reads every schema on the server, which hangs on instances with
-/// thousands of schemas (issue #139). StarRocks is handled separately by the engine mode.
+/// thousands of schemas (issue #139). A MySQL-protocol proxy that terminates the client session
+/// advertises its own emulated version — JumpServer's Magnus greets with `8.0.46-magnus-server`
+/// (or `8.0.27-magnus`) even when the backend is MySQL 5.7 — so it must take the same literal
+/// catalog path rather than trusting the proxy's 8.x greeting. StarRocks is handled separately by
+/// the engine mode.
 fn is_legacy_information_schema(version: &str) -> bool {
     let lower = version.to_ascii_lowercase();
-    if lower.contains("mariadb") {
+    if lower.contains("mariadb") || lower.contains("magnus") {
         return true;
     }
     let major: String = lower
@@ -487,6 +498,9 @@ mod tests {
         assert!(is_legacy_information_schema(
             "5.5.5-10.6.17-MariaDB-1:10.6.17+maria~ubu2204"
         ));
+        // JumpServer's Magnus proxy masquerades as MySQL 8 while fronting older servers.
+        assert!(is_legacy_information_schema("8.0.27-magnus"));
+        assert!(is_legacy_information_schema("8.0.46-magnus-server"));
         assert!(!is_legacy_information_schema("8.0.36"));
         assert!(!is_legacy_information_schema("8.4.3"));
         assert!(!is_legacy_information_schema("9.1.0"));
