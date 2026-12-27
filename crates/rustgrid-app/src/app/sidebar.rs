@@ -810,6 +810,14 @@ fn tree_visible_row_range(scroll_top: f32, viewport_height: f32) -> (usize, usiz
     (start, end)
 }
 
+/// Whether the database row at `row_index` is built this frame. A database with expanded children
+/// is always drawn in full: replacing it with a one-row spacer would drop its descendants from the
+/// content height and snap the scroll offset back when the user scrolls past its row. A childless
+/// database far outside the render window is skipped and covered by a fixed-height spacer instead.
+fn database_row_is_rendered(has_children: bool, row_index: usize, window: (usize, usize)) -> bool {
+    has_children || (row_index >= window.0 && row_index < window.1)
+}
+
 /// How long a pause ends a typed name: the next key starts a new one (Explorer-like). Shared with
 /// the object list.
 pub(super) const TYPEAHEAD_RESET: std::time::Duration = std::time::Duration::from_millis(1000);
@@ -868,6 +876,7 @@ impl TreePane {
             selected: None,
             selected_table: None,
             pending_reveal: None,
+            reveal_epoch: 0,
             rename_row: None,
             group_renaming: false,
             focus: cx.focus_handle(),
@@ -945,6 +954,13 @@ impl TreePane {
         self.nav_rows.iter().position(|row| &row.id == selected)
     }
 
+    /// Drop a queued scroll-into-view and invalidate every delayed reveal correction. Called when
+    /// the user scrolls the tree manually or when a new selection supersedes the old reveal.
+    pub(super) fn cancel_reveal(&mut self) {
+        self.reveal_epoch = self.reveal_epoch.wrapping_add(1);
+        self.pending_reveal = None;
+    }
+
     /// Select the nearest ancestor of `id` in the last drawn rows, e.g. after the object that row
     /// stood for was dropped. Returns the selected row's id and whether it is a connection/group
     /// row, which the caller must mirror into `AppView::tree_selection` (this must not update the
@@ -962,6 +978,7 @@ impl TreePane {
         let selectable = list_ops::is_tree_selectable(&parent_id);
         self.selected = Some(parent_id.clone());
         self.selected_table = row.table.clone();
+        self.cancel_reveal();
         self.reveal(&parent_id);
         self.nav_generation += 1;
         cx.notify();
@@ -977,6 +994,7 @@ impl TreePane {
         let id = row.id.clone();
         self.selected = Some(id.clone());
         self.selected_table = row.table.clone();
+        self.cancel_reveal();
         // A selectable row (connection / group) becomes the single selection; any other row clears
         // the multi-selection. Only the tree redraws now; the rest of the app catches up once the
         // keys settle, so holding an arrow key stays smooth.
@@ -1103,20 +1121,23 @@ impl TreePane {
     ) {
         self.selected = Some(id.clone());
         self.selected_table = table;
+        self.cancel_reveal();
         self.pending_reveal = Some(id);
         self.reveal_pending(cx);
         cx.notify();
     }
 
     /// Scroll a located row into view once it is part of the drawn rows, then reveal it again after
-    /// this frame's prepaint publishes its bounds (a newly drawn row has none yet).
+    /// this frame's prepaint publishes its bounds (a newly drawn row has none yet). The delayed
+    /// correction only runs while the reveal is still current: a manual scroll or another
+    /// selection bumps the epoch and cancels it.
     fn reveal_pending(&mut self, cx: &mut Context<'_, Self>) {
         let Some(id) = self.pending_reveal.clone() else {
             return;
         };
         // Another selection (a click, a keyboard move, a tab switch) cancels the pending reveal.
         if self.selected.as_deref() != Some(id.as_str()) {
-            self.pending_reveal = None;
+            self.cancel_reveal();
             return;
         }
         if !self.nav_rows.iter().any(|row| row.id == id) {
@@ -1124,12 +1145,15 @@ impl TreePane {
         }
         self.pending_reveal = None;
         self.reveal(&id);
+        let epoch = self.reveal_epoch;
         let reveal_id = id;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(NAV_SETTLE).await;
             let _ = this.update(cx, |tree, cx| {
-                // Another selection in the meantime cancels the scroll.
-                if tree.selected.as_deref() == Some(reveal_id.as_str()) {
+                // Another selection or a manual scroll in the meantime cancels the scroll.
+                if tree.reveal_epoch == epoch
+                    && tree.selected.as_deref() == Some(reveal_id.as_str())
+                {
                     tree.reveal(&reveal_id);
                     cx.notify();
                 }
@@ -1140,7 +1164,8 @@ impl TreePane {
 
     /// Put the tree's cursor on a database row and scroll it into view. Used when a table/view tab
     /// is brought to the front: the tree must show the database the active tab belongs to, even
-    /// when the user opened tables from several databases.
+    /// when the user opened tables from several databases. Scrolling only happens when the cursor
+    /// actually moves to a different row.
     pub(super) fn select_database(
         &mut self,
         connection_index: usize,
@@ -1148,24 +1173,17 @@ impl TreePane {
         cx: &mut Context<'_, Self>,
     ) {
         let id = format!("db-{connection_index}-{database_index}");
-        let changed = self.selected.as_deref() != Some(id.as_str());
-        if changed {
-            self.selected = Some(id.clone());
-            self.selected_table = None;
-            // The row may first be drawn (the connection was just expanded) by this frame, so
-            // reveal again once the frame has been painted.
-            let reveal_id = id.clone();
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(NAV_SETTLE).await;
-                let _ = this.update(cx, |tree, cx| {
-                    tree.reveal(&reveal_id);
-                    cx.notify();
-                });
-            })
-            .detach();
-            cx.notify();
+        if self.selected.as_deref() == Some(id.as_str()) {
+            return;
         }
-        self.reveal(&id);
+        self.selected = Some(id.clone());
+        self.selected_table = None;
+        // The row may first be drawn (the connection was just expanded) by this frame, so queue
+        // the reveal instead of scrolling immediately.
+        self.cancel_reveal();
+        self.pending_reveal = Some(id);
+        self.reveal_pending(cx);
+        cx.notify();
     }
 
     /// Right: expand a collapsed row, or step into an expanded row's first child.
@@ -1715,11 +1733,12 @@ impl TreePane {
                         let mut skipped = 0usize;
                         for database in databases {
                             let row_index = self.nav_build.borrow().len();
-                            // Expanded databases with drawn children (and the ones near the
-                            // viewport) are rendered normally; a database far outside the
-                            // viewport is replaced by a spacer and only registers its navigation
-                            // row. While searching, a database whose tables were not loaded has
-                            // no child rows even when the search snapshot marked it expanded.
+                            // A database with expanded children is always rendered in full so
+                            // its descendants keep their height while scrolling; only a
+                            // childless row far outside the viewport is replaced by a spacer
+                            // and just records its navigation row. While searching, a database
+                            // whose tables were not loaded has no child rows even when the
+                            // search snapshot marked it expanded.
                             let has_children = database.expanded
                                 && (!database.searching
                                     || if connection.supports_key_value {
@@ -1736,9 +1755,11 @@ impl TreePane {
                                                         && !database.schemas.is_empty())
                                         )
                                     });
-                            let in_window = !has_children
-                                || (row_index >= window_start && row_index < window_end);
-                            if !in_window {
+                            if !database_row_is_rendered(
+                                has_children,
+                                row_index,
+                                (window_start, window_end),
+                            ) {
                                 let id = format!("db-{index}-{}", database.index);
                                 self.row_bounds.borrow_mut().remove(&id);
                                 let nav = self.database_nav_row(index, database);
@@ -3974,8 +3995,11 @@ impl Render for TreePane {
                     .track_focus(&self.focus)
                     // The render window follows the scroll offset; a wheel scroll changes the
                     // offset inside the scroll container without re-rendering this entity, so
-                    // notify it to rebuild the rows around the new viewport.
-                    .on_scroll(cx.listener(|_this, _event: &ScrollEvent, _window, cx| {
+                    // notify it to rebuild the rows around the new viewport. A manual scroll
+                    // also supersedes any queued/delayed reveal so the view is not pulled back
+                    // to the selected row.
+                    .on_scroll(cx.listener(|this, _event: &ScrollEvent, _window, cx| {
+                        this.cancel_reveal();
                         cx.notify();
                     }))
                     // Keyboard navigation: keymap commands, rebindable from Options → Shortcuts.
@@ -4228,9 +4252,9 @@ mod nav_tests {
     use super::{
         BTreeMap, BTreeSet, Category, CategoryExpansion, ConnectionGroup, DatabaseNode, GroupEntry,
         Loadable, NavRow, Rc, collect_connection_group_paths, collect_matched_group_connections,
-        group_in_search, nav_parent, qualified_connection_matches, search_result_target,
-        snapshot_database, table_search_matches, tree_search_query, tree_visible_row_range,
-        typeahead_target,
+        database_row_is_rendered, group_in_search, nav_parent, qualified_connection_matches,
+        search_result_target, snapshot_database, table_search_matches, tree_search_query,
+        tree_visible_row_range, typeahead_target,
     };
 
     #[gpui_kit::test]
@@ -4456,6 +4480,128 @@ mod nav_tests {
         // Before the first layout the fallback viewport still renders a screenful.
         let (_, end) = tree_visible_row_range(0.0, 0.0);
         assert!(end >= 40);
+    }
+
+    #[test]
+    fn an_expanded_database_renders_outside_the_render_window() {
+        let window = (20, 50);
+        // A collapsed database far outside the viewport is replaced by a spacer.
+        assert!(!database_row_is_rendered(false, 2, window));
+        assert!(!database_row_is_rendered(false, 80, window));
+        assert!(database_row_is_rendered(false, 25, window));
+        // A database with expanded children must still be rendered when its own row scrolls
+        // out of the window: skipping it would drop its descendants and collapse the list height,
+        // snapping the scroll back to the top while browsing a long table list.
+        assert!(database_row_is_rendered(true, 2, window));
+        assert!(database_row_is_rendered(true, 80, window));
+    }
+
+    #[gpui_kit::test]
+    fn scrolling_a_long_table_list_keeps_the_database_subtree(cx: &mut gpui::TestAppContext) {
+        use super::{AppView, ConfigStore, Runtime, px};
+        use crate::session::{ConnectionNode, ConnectionStatus};
+        use gpui::{AppContext, Render as _, VisualTestContext, point, size};
+        use rustgrid_core::{ConnectionProfile, DriverId, DriverRegistry, ObjectKind, TableInfo};
+        use std::sync::Arc;
+
+        let path = std::env::temp_dir().join(format!(
+            "rustgrid-tree-scroll-{}-{}",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let config = Arc::new(ConfigStore::with_root(&path));
+        let mut registry = DriverRegistry::new();
+        registry.register(Arc::new(rustgrid_sqlite::SqliteDriver::new()));
+        let (app, tree) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            let app = cx.new(|cx| {
+                AppView::new(
+                    Arc::new(registry),
+                    config.clone(),
+                    Arc::new(Runtime::new()),
+                    cx,
+                )
+            });
+            app.update(cx, |app, _| {
+                let tables = (0..80)
+                    .map(|index| TableInfo {
+                        name: format!("t{index:02}"),
+                        kind: ObjectKind::Table,
+                        updatable: false,
+                    })
+                    .collect();
+                app.connections.push(ConnectionNode {
+                    profile: ConnectionProfile {
+                        id: "scroll-test".into(),
+                        name: "scroll-test".into(),
+                        driver: DriverId::new("sqlite"),
+                        host: String::new(),
+                        port: 0,
+                        username: String::new(),
+                        database: None,
+                        options: Default::default(),
+                        settings: Default::default(),
+                    },
+                    password: None,
+                    password_saved: false,
+                    status: ConnectionStatus::Disconnected,
+                    databases: Loadable::Loaded(vec![DatabaseNode {
+                        name: "main".into(),
+                        tables: Loadable::Loaded(Rc::new(tables)),
+                        table_statuses: Loadable::Idle,
+                        routines: Loadable::Idle,
+                        sequences: Loadable::Idle,
+                        opened: true,
+                        expanded: true,
+                        categories: CategoryExpansion {
+                            tables: true,
+                            ..Default::default()
+                        },
+                        expanded_schemas: BTreeSet::new(),
+                        opened_schemas: BTreeSet::new(),
+                        schemas: None,
+                        object_cursor: None,
+                        object_pattern: None,
+                        namespaces: Loadable::Idle,
+                    }]),
+                    expanded: true,
+                });
+                app.tree_layout
+                    .push(GroupEntry::Connection("scroll-test".into()));
+            });
+            let tree = app.read(cx).tree_pane.clone();
+            tree.update(cx, |_, cx| cx.notify());
+            (app, tree)
+        });
+        let (window, tree) = crate::app::open_test_window(cx, size(px(400.), px(240.)), tree);
+        let mut cx = VisualTestContext::from_window(window, cx);
+        let initial_rows = cx.update(|window, cx| {
+            tree.update(cx, |tree, cx| {
+                let _ = tree.render(window, cx);
+                tree.nav_rows.len()
+            })
+        });
+        assert!(
+            initial_rows > 80,
+            "expected the table rows to be built, got {initial_rows}"
+        );
+
+        // Scroll far past the database row (row 1) so the render window no longer includes it.
+        let offset = point(px(0.), px(-600.));
+        cx.update(|window, cx| {
+            tree.update(cx, |tree, cx| {
+                tree.scroll.set_offset(offset);
+                let _ = tree.render(window, cx);
+                assert_eq!(tree.nav_rows.len(), initial_rows);
+                assert!(
+                    tree.nav_rows.iter().any(|row| row.id == "tbl-0-0-t79"),
+                    "expanded table rows must stay while scrolling past the database row"
+                );
+                assert_eq!(tree.scroll.offset().y, px(-600.));
+            });
+        });
+        drop(app);
+        std::fs::remove_dir_all(path).unwrap();
     }
 
     #[test]

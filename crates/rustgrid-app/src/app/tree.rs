@@ -1956,7 +1956,7 @@ impl AppView {
         self.clear_tree_selection(cx);
         self.tree_pane.update(cx, |tree, cx| {
             tree.selected_table = None;
-            tree.pending_reveal = None;
+            tree.cancel_reveal();
             cx.notify();
         });
         self.persist_settings();

@@ -1891,6 +1891,10 @@ struct TreePane {
     /// A row the locate action asked to scroll to. The row may not be drawn yet (its database can
     /// still be loading), so the reveal is retried on each render until the row exists.
     pending_reveal: Option<String>,
+    /// Bumped by every new reveal request and every manual scroll. Delayed reveal corrections
+    /// capture the value and are dropped once it changes, so they never pull the viewport back
+    /// after the user scrolled or selected another row.
+    reveal_epoch: u64,
     /// The in-place rename editor to draw in the matching row this frame, if it belongs here.
     rename_row: Option<RenameRow>,
     /// Whether a connection-group rename editor is open somewhere in this tree. Typing then
