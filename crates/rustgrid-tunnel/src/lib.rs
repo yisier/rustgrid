@@ -37,6 +37,10 @@ impl Tunnel {
         target_host: String,
         target_port: u16,
     ) -> Result<Self, String> {
+        // Open the first remote stream eagerly so handshake/proxy errors (bad credentials,
+        // unsupported algorithms, unreachable target) reach the user instead of surfacing later as
+        // a generic EOF from the database driver. The stream is reused by the first local client.
+        let first_stream = open_stream(&layers, (&target_host, target_port)).await?;
         let listener = TcpListener::bind(("127.0.0.1", 0))
             .await
             .map_err(|error| format!("could not start the tunnel listener: {error}"))?;
@@ -46,15 +50,20 @@ impl Tunnel {
             .port();
 
         let task = tokio::spawn(async move {
+            let mut first_stream = Some(first_stream);
             loop {
                 let Ok((mut client, _peer)) = listener.accept().await else {
                     break;
                 };
                 let layers = layers.clone();
                 let target_host = target_host.clone();
+                let stream = first_stream.take();
                 tokio::spawn(async move {
-                    if let Ok(mut remote) = open_stream(&layers, (&target_host, target_port)).await
-                    {
+                    let remote = match stream {
+                        Some(stream) => Ok(stream),
+                        None => open_stream(&layers, (&target_host, target_port)).await,
+                    };
+                    if let Ok(mut remote) = remote {
                         let _ = tokio::io::copy_bidirectional(&mut client, &mut remote).await;
                     }
                 });
@@ -160,16 +169,43 @@ impl AsyncWrite for SshStream {
     }
 }
 
+/// Build the russh client config. Modern algorithms stay first; legacy names are appended as
+/// fallbacks so older SSH servers (OpenSSH < 7, older Dropbear, network devices) can still be
+/// reached. Without these, servers offering only SHA-1 KEX/MAC or CBC ciphers fail every
+/// connection with "No common ... algorithm".
+fn ssh_client_config() -> Arc<russh::client::Config> {
+    let mut preferred = russh::Preferred::default();
+    preferred.kex.to_mut().extend([
+        russh::kex::ECDH_SHA2_NISTP256,
+        russh::kex::ECDH_SHA2_NISTP384,
+        russh::kex::ECDH_SHA2_NISTP521,
+        russh::kex::DH_G14_SHA1,
+        russh::kex::DH_GEX_SHA1,
+        russh::kex::DH_G1_SHA1,
+    ]);
+    preferred.cipher.to_mut().extend([
+        russh::cipher::AES_128_CBC,
+        russh::cipher::AES_192_CBC,
+        russh::cipher::AES_256_CBC,
+    ]);
+    preferred
+        .mac
+        .to_mut()
+        .extend([russh::mac::HMAC_SHA1, russh::mac::HMAC_SHA1_ETM]);
+    Arc::new(russh::client::Config {
+        inactivity_timeout: Some(Duration::from_secs(30)),
+        preferred,
+        ..Default::default()
+    })
+}
+
 /// Authenticate an SSH session over `stream` and open a `direct-tcpip` channel to `target`.
 async fn ssh_handshake(
     stream: Stream,
     layer: &TunnelLayer,
     target: (&str, u16),
 ) -> Result<Stream, String> {
-    let config = Arc::new(russh::client::Config {
-        inactivity_timeout: Some(Duration::from_secs(30)),
-        ..Default::default()
-    });
+    let config = ssh_client_config();
     let mut session = russh::client::connect_stream(config, stream, Client)
         .await
         .map_err(|error| format!("SSH handshake failed: {error}"))?;
