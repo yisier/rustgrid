@@ -6646,6 +6646,16 @@ mod tests {
         assert_eq!(pretty_ddl("   "), "   ");
     }
 
+    #[test]
+    fn ddl_formatting_keeps_sqlserver_bracketed_names_whole() {
+        let raw = "CREATE TABLE [dbo].[WMS_ITEM] (\n  [ID] int NOT NULL,\n  [ALLOCATION_GROUP] nvarchar(50) NULL\n)\nGO";
+        let pretty = pretty_ddl(raw);
+        assert!(pretty.contains("[dbo].[WMS_ITEM]"), "{pretty}");
+        assert!(pretty.contains("[ALLOCATION_GROUP]"), "{pretty}");
+        assert!(pretty.contains("[ID]"), "{pretty}");
+        assert!(!pretty.contains("[ ID ]"), "{pretty}");
+    }
+
     #[gpui_kit::test]
     fn the_ddl_tab_loads_the_formatted_ddl_lazily(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext;

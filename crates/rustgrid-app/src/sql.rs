@@ -84,13 +84,17 @@ pub fn highlight_for(sql: &str, dialect: &dyn Dialect) -> Vec<SqlSpan> {
     spans
 }
 
-/// Beautify `sql` using `sqlformat` (uppercasing keywords).
+/// Beautify `sql` using `sqlformat` (uppercasing keywords). `[bracketed identifiers]` are
+/// treated as quoted names on every connection, not only SQL Server ones: users paste SQL Server
+/// scripts into MySQL/PostgreSQL tabs (Navicat formats them the same way), and the generic
+/// tokenizer would turn `[dbo]` into `[ dbo ]`, changing the object name.
 pub fn format(sql: &str) -> String {
     sqlformat::format(
         sql,
         &sqlformat::QueryParams::None,
         &sqlformat::FormatOptions {
             uppercase: Some(true),
+            dialect: sqlformat::Dialect::SQLServer,
             ..Default::default()
         },
     )
@@ -2069,6 +2073,36 @@ mod tests {
         let formatted = format("select id from users where a = 1");
         assert!(formatted.contains("SELECT"));
         assert!(formatted.contains("FROM"));
+    }
+
+    #[test]
+    fn formatting_keeps_bracketed_identifiers_whole_on_every_connection() {
+        // SQL Server SQL pasted into a MySQL/PostgreSQL tab must still format correctly.
+        let query = "SELECT * FROM [jiepu_wms].[dbo].[WMS_ITEM] WHERE ([ALLOCATION_GROUP] = '默认分组') ORDER BY [ID] OFFSET 0 ROWS FETCH NEXT 1000 ROWS ONLY";
+        let formatted = format(query);
+        assert!(
+            formatted.contains("[jiepu_wms].[dbo].[WMS_ITEM]"),
+            "{formatted}"
+        );
+        assert!(formatted.contains("[ALLOCATION_GROUP]"), "{formatted}");
+        assert!(formatted.contains("[ID]"), "{formatted}");
+        assert!(!formatted.contains("[ jiepu_wms ]"), "{formatted}");
+        assert!(formatted.contains("SELECT"), "{formatted}");
+        assert!(
+            formatted.contains("FETCH NEXT 1000 ROWS ONLY"),
+            "{formatted}"
+        );
+    }
+
+    #[test]
+    fn formatting_preserves_brackets_in_other_engines_syntax() {
+        let mysql = format("select json_extract(doc, '$[0]') from t where `id` = 1");
+        assert!(mysql.contains("'$[0]'"), "{mysql}");
+        assert!(mysql.contains("`id`"), "{mysql}");
+
+        let postgres = format("select array[1, 2], arr[1] from t");
+        assert!(postgres.contains("[1, 2]"), "{postgres}");
+        assert!(postgres.contains("[1]"), "{postgres}");
     }
 
     #[test]
