@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use super::object_columns::{ObjectDetailColumn, ObjectSort, effective_object_sort, view_columns};
+use super::table_paste::PasteTarget;
 use super::*;
 
 /// The object pane's current selection plus its database coordinates and whether it is a view.
@@ -3684,23 +3685,29 @@ impl ObjectPane {
         let connection_index = self.connection_index;
         let database_index = self.database_index;
         if let Some(app) = self.app.upgrade() {
-            app.update(cx, |app, _| {
+            app.update(cx, |app, cx| {
                 if !app.driver_supports(connection_index, DriverCapability::KeyValue)
                     && !app.driver_supports(connection_index, DriverCapability::Documents)
                 {
-                    app.set_table_clipboard(connection_index, database_index, names);
+                    app.set_table_clipboard(connection_index, database_index, names, true, cx);
                 }
             });
         }
     }
 
-    /// Ctrl/Cmd+V duplicates the remembered table (structure and data).
+    /// Ctrl/Cmd+V pastes the remembered tables into the list's database (duplicating them there,
+    /// or copying them across when the clipboard came from another database/connection).
     fn object_paste(&mut self, cx: &mut Context<'_, Self>) {
         if self.category != Category::Tables {
             return;
         }
+        let target = PasteTarget {
+            connection_index: self.connection_index,
+            database_index: self.database_index,
+            schema: self.schema.clone(),
+        };
         if let Some(app) = self.app.upgrade() {
-            app.update(cx, |app, cx| app.paste_table_clipboard(cx));
+            app.update(cx, |app, cx| app.paste_table_clipboard(target, cx));
         }
     }
 

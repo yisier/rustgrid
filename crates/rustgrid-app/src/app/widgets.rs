@@ -1,3 +1,4 @@
+use super::table_paste::PasteTarget;
 use super::*;
 use gpui::{ElementId, Focusable as _};
 use gpui_kit::base::SelectableText;
@@ -472,6 +473,11 @@ impl AppView {
                     ));
                 }
 
+                if let Some(item) = self.paste_table_menu_item(ci, di, None, Some("tree.paste"), cx)
+                {
+                    items = items.child(item);
+                }
+
                 if documents {
                     // A document store's database level creates collections, not tables:
                     // 新建集合 is the action that applies here (the connection-level 新建数据库
@@ -676,6 +682,11 @@ impl AppView {
                             this.open_schema(ci, di, open_schema_name.clone(), cx);
                         }),
                     ));
+                }
+                if let Some(item) =
+                    self.paste_table_menu_item(ci, di, Some(schema.clone()), Some("tree.paste"), cx)
+                {
+                    items = items.child(item);
                 }
                 items = items
                     .child(PopupMenuItem::separator())
@@ -1053,12 +1064,24 @@ impl AppView {
                         items = items.child(self.copy_table_submenu_item(
                             ci,
                             di,
-                            name.clone(),
-                            multi_selected,
                             selected_names.clone(),
                             window,
                             cx,
                         ));
+                        let schema_hint = name
+                            .split_once('.')
+                            .filter(|(prefix, object)| !prefix.is_empty() && !object.is_empty())
+                            .map(|(prefix, _)| prefix.to_string());
+                        let shortcut = if pane == RowPane::Tree {
+                            Some("tree.paste")
+                        } else {
+                            Some("objects.paste")
+                        };
+                        if let Some(item) =
+                            self.paste_table_menu_item(ci, di, schema_hint, shortcut, cx)
+                        {
+                            items = items.child(item);
+                        }
                     }
                     items = items
                         .child(PopupMenuItem::separator())
@@ -1221,6 +1244,7 @@ impl AppView {
                 let ci = *connection_index;
                 let di = *database_index;
                 let schema = schema.clone();
+                let paste_schema = schema.clone();
                 let new_database = self.database_name(ci, di);
                 let documents = self.driver_supports(ci, DriverCapability::Documents);
                 if documents {
@@ -1265,7 +1289,11 @@ impl AppView {
                             this.context_menu = None;
                             this.open_export_wizard(ci, di, &[], cx);
                         }),
-                    ))
+                    ));
+                if let Some(item) = self.paste_table_menu_item(ci, di, paste_schema, None, cx) {
+                    items = items.child(item);
+                }
+                items = items
                     .child(PopupMenuItem::separator())
                     .child(self.context_item(
                         "tablecat-refresh",
@@ -2423,17 +2451,13 @@ impl AppView {
         PopupMenuItem::new(label).disabled(true)
     }
 
-    /// The table context menu's 复制 submenu: duplicate the table with its structure and data,
-    /// copy its structure only, or copy its name. A single table's duplicate asks for the new name
-    /// in a dialog; a multi-selection copies every selected table under its next free
-    /// `<name>-copy[N]` name, like the pre-dialog Ctrl+V behaviour.
-    #[allow(clippy::too_many_arguments)]
+    /// The table context menu's 复制 submenu: remember the selected table(s) with their structure
+    /// and data, or their structure only, so they can be pasted into any database (pasting in the
+    /// same schema duplicates them there), or copy their names.
     fn copy_table_submenu_item(
         &self,
         connection_index: usize,
         database_index: usize,
-        name: String,
-        multi_selected: bool,
         selected_names: Vec<String>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -2444,28 +2468,17 @@ impl AppView {
         ];
         let mut items = Vec::new();
         for (label, include_data) in choices {
-            let target = name.clone();
             let copy_names = selected_names.clone();
             items.push(PopupMenuItem::new(label).on_click(cx.listener(
                 move |this, _event, _window, cx| {
                     this.context_menu = None;
-                    if multi_selected {
-                        this.copy_tables(
-                            connection_index,
-                            database_index,
-                            copy_names.clone(),
-                            include_data,
-                            cx,
-                        );
-                    } else {
-                        this.begin_copy_table(
-                            connection_index,
-                            database_index,
-                            target.clone(),
-                            include_data,
-                            cx,
-                        );
-                    }
+                    this.set_table_clipboard(
+                        connection_index,
+                        database_index,
+                        copy_names.clone(),
+                        include_data,
+                        cx,
+                    );
                 },
             )));
         }
@@ -2491,6 +2504,42 @@ impl AppView {
             menu
         });
         PopupMenuItem::submenu(t!("object.copy_table").to_string(), menu)
+    }
+
+    /// The context menu's paste item, offered on database, schema, tables-category and table rows
+    /// while the in-app table clipboard holds tables and the target is a SQL table engine.
+    fn paste_table_menu_item(
+        &self,
+        connection_index: usize,
+        database_index: usize,
+        schema: Option<String>,
+        shortcut_command: Option<&'static str>,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<PopupMenuItem> {
+        self.table_clipboard.as_ref()?;
+        if self.driver_supports(connection_index, DriverCapability::KeyValue)
+            || self.driver_supports(connection_index, DriverCapability::Documents)
+        {
+            return None;
+        }
+        let label = t!("object.paste_table").to_string();
+        let handler = cx.listener(move |this, _event, _window, cx| {
+            this.context_menu = None;
+            this.paste_table_clipboard(
+                PasteTarget {
+                    connection_index,
+                    database_index,
+                    schema: schema.clone(),
+                },
+                cx,
+            );
+        });
+        if let Some(command) = shortcut_command {
+            let shortcut = self.command_shortcut_label(command, cx.platform_info().os);
+            Some(self.context_item_shortcut("paste-table", label, shortcut, handler))
+        } else {
+            Some(self.context_item("paste-table", label, handler))
+        }
     }
 
     /// The 编写脚本为 submenu: generate a `SELECT` / `INSERT` / `UPDATE` / `DELETE` template for

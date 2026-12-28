@@ -1416,8 +1416,8 @@ impl TreePane {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        app.update(cx, |app, _| {
-            app.set_table_clipboard(connection_index, database_index, vec![name]);
+        app.update(cx, |app, cx| {
+            app.set_table_clipboard(connection_index, database_index, vec![name], true, cx);
         });
     }
 
@@ -4064,7 +4064,7 @@ impl Render for TreePane {
                                 if app.clipboard_has_datagrip(cx) {
                                     app.paste_datagrip_connections(cx);
                                 } else {
-                                    app.paste_table_clipboard(cx);
+                                    app.paste_table_clipboard_from_tree(cx);
                                 }
                             });
                         });

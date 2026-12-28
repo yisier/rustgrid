@@ -3016,57 +3016,6 @@ impl AppView {
         .detach();
     }
 
-    /// Remember one or more tables for Ctrl+C / Ctrl+V duplication.
-    pub(super) fn set_table_clipboard(
-        &mut self,
-        connection_index: usize,
-        database_index: usize,
-        names: Vec<String>,
-    ) {
-        if names.is_empty() {
-            return;
-        }
-        self.table_clipboard = Some(TableClipboard {
-            connection_index,
-            database_index,
-            names,
-        });
-    }
-
-    /// Duplicate the copied table(s) (structure and data) in the database they came from. A
-    /// single copied table asks for its new name in a dialog; a multi-selection asks for
-    /// confirmation before copying every table under its automatic `<name>-copy[N]` name.
-    pub(super) fn paste_table_clipboard(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(clipboard) = self.table_clipboard.clone() else {
-            return;
-        };
-        if clipboard.names.len() > 1 {
-            if self.connection_arc(clipboard.connection_index).is_none()
-                || self
-                    .database_name(clipboard.connection_index, clipboard.database_index)
-                    .is_none()
-                || self.driver_supports(clipboard.connection_index, DriverCapability::KeyValue)
-                || self.driver_supports(clipboard.connection_index, DriverCapability::Documents)
-            {
-                return;
-            }
-            self.copy_tables_confirm = Some(CopyTablesConfirm {
-                connection_index: clipboard.connection_index,
-                database_index: clipboard.database_index,
-                names: clipboard.names,
-            });
-            cx.notify();
-        } else if let Some(name) = clipboard.names.into_iter().next() {
-            self.begin_copy_table(
-                clipboard.connection_index,
-                clipboard.database_index,
-                name,
-                true,
-                cx,
-            );
-        }
-    }
-
     pub(super) fn confirm_copy_tables(&mut self, cx: &mut Context<'_, Self>) {
         let Some(confirm) = self.copy_tables_confirm.take() else {
             return;
@@ -3075,7 +3024,7 @@ impl AppView {
             confirm.connection_index,
             confirm.database_index,
             confirm.names,
-            true,
+            confirm.include_data,
             cx,
         );
         cx.notify();

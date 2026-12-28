@@ -52,6 +52,8 @@ pub fn map_schema(
     source: DriverDialect,
     target: DriverDialect,
 ) -> TableSchema {
+    let mysql_to_mysql =
+        matches!(source, DriverDialect::Mysql) && matches!(target, DriverDialect::Mysql);
     let columns = schema
         .columns
         .iter()
@@ -101,17 +103,20 @@ pub fn map_schema(
         foreign_keys,
         triggers: Vec::new(),
         options: TableOptions {
-            engine: if matches!(target, DriverDialect::Mysql) {
+            // MySQL engine/charset/collation spellings are engine-specific and only portable
+            // between MySQL-dialect engines; copying a SQL Server collation into MySQL makes the
+            // CREATE TABLE fail with "Unknown collation".
+            engine: if mysql_to_mysql {
                 schema.options.engine.clone()
             } else {
                 String::new()
             },
-            charset: if matches!(target, DriverDialect::Mysql) {
+            charset: if mysql_to_mysql {
                 schema.options.charset.clone()
             } else {
                 String::new()
             },
-            collation: if matches!(target, DriverDialect::Mysql) {
+            collation: if mysql_to_mysql {
                 schema.options.collation.clone()
             } else {
                 String::new()
@@ -316,10 +321,21 @@ fn map_default(column: &ColumnDef, target: DriverDialect) -> String {
             DriverDialect::Generic | DriverDialect::Db2 => value.to_string(),
         };
     }
-    // Literal numbers, quoted strings, NULL and booleans are portable as written.
+    // Booleans are portable, but only engines with a real boolean type understand the words;
+    // numeric boolean targets (MySQL's tinyint(1), SQL Server's bit, Oracle's NUMBER(1), SQLite's
+    // INTEGER) need 1/0 or the driver quotes the word and MySQL rejects `DEFAULT 'true'`.
+    if lower == "true" || lower == "false" {
+        return match target {
+            DriverDialect::Mysql
+            | DriverDialect::SqlServer
+            | DriverDialect::Oracle
+            | DriverDialect::Sqlite => if lower == "true" { "1" } else { "0" }.to_string(),
+            DriverDialect::Postgres | DriverDialect::ClickHouse => lower,
+            DriverDialect::Generic | DriverDialect::Db2 => value.to_string(),
+        };
+    }
+    // Literal numbers, quoted strings and NULL are portable as written.
     if lower == "null"
-        || lower == "true"
-        || lower == "false"
         || value.parse::<f64>().is_ok()
         || (value.starts_with('\'') && value.ends_with('\''))
         || (value.starts_with('"') && value.ends_with('"'))
@@ -1008,5 +1024,65 @@ mod tests {
         let mapped = map_schema(&schema, DriverDialect::Mysql, DriverDialect::Oracle);
         assert!(mapped.checks.is_empty());
         assert!(mapped.triggers.is_empty());
+    }
+
+    #[test]
+    fn boolean_defaults_use_the_target_literal() {
+        let mut truthy = column("boolean", "0", "0");
+        truthy.default = "true".to_string();
+        let mut falsy = column("boolean", "0", "0");
+        falsy.default = "false".to_string();
+        let schema = TableSchema {
+            columns: vec![truthy, falsy],
+            ..Default::default()
+        };
+        let mysql = map_schema(&schema, DriverDialect::Postgres, DriverDialect::Mysql);
+        assert_eq!(mysql.columns[0].default, "1");
+        assert_eq!(mysql.columns[1].default, "0");
+        let oracle = map_schema(&schema, DriverDialect::Postgres, DriverDialect::Oracle);
+        assert_eq!(oracle.columns[0].default, "1");
+        assert_eq!(oracle.columns[1].default, "0");
+        let sqlite = map_schema(&schema, DriverDialect::Postgres, DriverDialect::Sqlite);
+        assert_eq!(sqlite.columns[0].default, "1");
+        assert_eq!(sqlite.columns[1].default, "0");
+        let postgres = map_schema(&schema, DriverDialect::Mysql, DriverDialect::Postgres);
+        assert_eq!(postgres.columns[0].default, "true");
+        assert_eq!(postgres.columns[1].default, "false");
+        let clickhouse = map_schema(&schema, DriverDialect::Mysql, DriverDialect::ClickHouse);
+        assert_eq!(clickhouse.columns[0].default, "true");
+    }
+
+    #[test]
+    fn mysql_table_options_do_not_leak_across_engines() {
+        let mysql_schema = TableSchema {
+            options: crate::model::TableOptions {
+                engine: "InnoDB".to_string(),
+                charset: "utf8mb4".to_string(),
+                collation: "utf8mb4_0900_ai_ci".to_string(),
+                comment: "note".to_string(),
+                auto_increment: "10".to_string(),
+            },
+            ..Default::default()
+        };
+        let postgres = map_schema(&mysql_schema, DriverDialect::Mysql, DriverDialect::Postgres);
+        assert!(postgres.options.engine.is_empty());
+        assert!(postgres.options.charset.is_empty());
+        assert!(postgres.options.collation.is_empty());
+        assert_eq!(postgres.options.comment, "note");
+
+        // A SQL Server collation would make MySQL reject the CREATE TABLE.
+        let mssql_schema = TableSchema {
+            options: crate::model::TableOptions {
+                collation: "SQL_Latin1_General_CP1_CI_AS".to_string(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mysql = map_schema(
+            &mssql_schema,
+            DriverDialect::SqlServer,
+            DriverDialect::Mysql,
+        );
+        assert!(mysql.options.collation.is_empty());
     }
 }

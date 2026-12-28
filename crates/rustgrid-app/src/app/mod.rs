@@ -505,6 +505,7 @@ struct CopyTablesConfirm {
     connection_index: usize,
     database_index: usize,
     names: Vec<String>,
+    include_data: bool,
 }
 
 /// The 新建/设计集合 dialog (document-store engines).
@@ -610,12 +611,18 @@ struct BackupClipboard {
     path: std::path::PathBuf,
 }
 
-/// An in-app copy of one or more tables, so Ctrl+C / Ctrl+V duplicates their structure and data.
+/// An in-app copy of one or more tables, so Ctrl+C / Ctrl+V duplicates them in the same database
+/// or pastes them into another database/connection/engine.
 #[derive(Clone)]
 struct TableClipboard {
-    connection_index: usize,
-    database_index: usize,
+    /// Source connection profile id (stable when connections are reordered).
+    connection_id: String,
+    database: String,
+    /// Source schema for schema-aware engines; empty otherwise.
+    schema: String,
     names: Vec<String>,
+    /// Whether the copy includes rows; a pasted cross-database copy starts from this choice.
+    include_data: bool,
 }
 
 /// A saved-query `.sql` file discovered under the config dir's `queries/` tree.
@@ -2509,6 +2516,10 @@ enum DialogKind {
     CopyTable,
     /// The multi-table Ctrl+V paste confirmation.
     CopyTablesConfirm,
+    /// The cross-database table paste confirmation.
+    PasteTable,
+    /// The progress dialog of a running cross-database paste.
+    PasteProgress,
     /// The 新建/设计集合 dialog (document-store engines).
     Collection,
     Password,
@@ -2856,6 +2867,10 @@ pub struct AppView {
     copy_table_dialog: Option<CopyTableDialog>,
     copy_table_input: Option<Entity<TextInput>>,
     copy_tables_confirm: Option<CopyTablesConfirm>,
+    /// The cross-database paste confirmation dialog, if any.
+    paste_table_dialog: Option<table_paste::PasteTableDialog>,
+    /// Progress of a running cross-database paste, if any.
+    paste_tables_progress: Option<table_paste::PasteTablesProgress>,
     create_table_input: Option<Entity<TextInput>>,
     /// The 新建/设计集合 dialog and its fields (document-store engines).
     collection_dialog: Option<CollectionDialog>,
@@ -3586,6 +3601,10 @@ mod sidebar;
 mod sql_completion;
 pub(crate) mod sql_lex;
 mod sync;
+mod table_paste;
+mod table_transfer;
+#[cfg(test)]
+mod table_transfer_live;
 mod tabs;
 mod toolbar;
 mod transfer;
@@ -4025,6 +4044,8 @@ impl AppView {
             copy_table_dialog: None,
             copy_table_input: None,
             copy_tables_confirm: None,
+            paste_table_dialog: None,
+            paste_tables_progress: None,
             collection_dialog: None,
             collection_name_input: None,
             collection_validator_input: None,

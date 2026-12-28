@@ -5,6 +5,7 @@
 //! or closing as needed.
 
 use super::objects::object_display;
+use super::table_transfer::{CopyContent, ExistingConflict};
 use super::*;
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::WindowExt;
@@ -34,6 +35,27 @@ pub(super) fn take_dialog_focus(done: &mut bool) -> bool {
     }
 }
 
+/// One radio row of the cross-database paste dialog.
+fn paste_choice_row(
+    id: String,
+    label: String,
+    selected: bool,
+    theme: Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(SharedString::from(id))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .h(px(24.0))
+        .cursor_pointer()
+        .on_click(on_click)
+        .child(ui::radio_box(selected, theme))
+        .child(div().text_size(px(12.0)).child(label))
+}
+
 impl AppView {
     /// Reconciles AppView dialog state with the `Root`-owned dialog stack. Called every render.
     pub(super) fn sync_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -49,6 +71,10 @@ impl AppView {
             Some(DialogKind::CopyTable)
         } else if self.copy_tables_confirm.is_some() {
             Some(DialogKind::CopyTablesConfirm)
+        } else if self.paste_table_dialog.is_some() {
+            Some(DialogKind::PasteTable)
+        } else if self.paste_tables_progress.is_some() {
+            Some(DialogKind::PasteProgress)
         } else if self.collection_dialog.is_some() {
             Some(DialogKind::Collection)
         } else if self.password_prompt.is_some() {
@@ -88,6 +114,8 @@ impl AppView {
             Some(DialogKind::CreateTable) => self.open_create_table_modal(window, cx),
             Some(DialogKind::CopyTable) => self.open_copy_table_modal(window, cx),
             Some(DialogKind::CopyTablesConfirm) => self.open_copy_tables_confirm_dialog(window, cx),
+            Some(DialogKind::PasteTable) => self.open_paste_table_dialog(window, cx),
+            Some(DialogKind::PasteProgress) => self.open_paste_progress_dialog(window, cx),
             Some(DialogKind::Collection) => self.open_collection_modal(window, cx),
             Some(DialogKind::Password) => self.open_password_prompt(window, cx),
             Some(DialogKind::SaveQuery) => self.open_save_query_dialog(window, cx),
@@ -1953,6 +1981,338 @@ impl AppView {
         self.create_table_dialog = None;
         self.create_table_input = None;
         cx.notify();
+    }
+
+    /// Open the cross-database table paste dialog.
+    fn open_paste_table_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let app = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let footer = app.update(cx, |app, cx| {
+                app.paste_table_dialog_footer(cx).into_any_element()
+            });
+            let on_ok = app.downgrade();
+            let on_cancel = app.downgrade();
+            let on_close = app.downgrade();
+            let content_app = app.clone();
+            dialog
+                .entrance(DIALOG_ENTRANCE)
+                .title(t!("object.paste_table_title").to_string())
+                .w(px(480.0))
+                .centered()
+                .content(move |content, _window, cx| {
+                    let body = content_app.update(cx, |app, cx| {
+                        app.paste_table_dialog_body(cx).into_any_element()
+                    });
+                    content.child(body)
+                })
+                .footer(footer)
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(t!("object.paste_table_confirm").to_string())
+                        .cancel_text(t!("form.cancel").to_string())
+                        .show_cancel(true)
+                        .on_ok(move |_, _, cx| {
+                            let _ = on_ok.update(cx, |app, cx| app.confirm_paste_table_dialog(cx));
+                            false
+                        })
+                        .on_cancel(move |_, _, cx| {
+                            let _ =
+                                on_cancel.update(cx, |app, cx| app.cancel_paste_table_dialog(cx));
+                            true
+                        }),
+                )
+                .on_close(move |_, _, cx| {
+                    let _ = on_close.update(cx, |app, cx| app.cancel_paste_table_dialog(cx));
+                })
+        });
+    }
+
+    fn paste_table_dialog_body(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+        let theme = self.theme;
+        let Some(dialog) = self.paste_table_dialog.as_ref() else {
+            return div().into_any_element();
+        };
+        let mut source_scope = format!(
+            "{} / {}",
+            dialog.source_connection_name, dialog.source_database
+        );
+        if !dialog.source_schema.is_empty() {
+            source_scope.push_str(" / ");
+            source_scope.push_str(&dialog.source_schema);
+        }
+        let source_scope = if dialog.source_engine.is_empty() {
+            source_scope
+        } else {
+            format!("{} · {source_scope}", dialog.source_engine)
+        };
+        let mut target_scope = format!(
+            "{} / {}",
+            dialog.target_connection_name, dialog.target_database
+        );
+        if !dialog.target_schema.is_empty() {
+            target_scope.push_str(" / ");
+            target_scope.push_str(&dialog.target_schema);
+        }
+        let target_scope = if dialog.target_engine.is_empty() {
+            target_scope
+        } else {
+            format!("{} · {target_scope}", dialog.target_engine)
+        };
+        let names_preview = if dialog.names.len() <= 4 {
+            dialog
+                .names
+                .iter()
+                .map(|name| object_display(name))
+                .collect::<Vec<_>>()
+                .join(", ")
+        } else {
+            let head = dialog
+                .names
+                .iter()
+                .take(4)
+                .map(|name| object_display(name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{head}, …")
+        };
+        let content = dialog.content;
+        let conflict = dialog.conflict;
+        let same_engine = dialog.same_engine;
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .text_size(px(12.0))
+            .child(
+                div()
+                    .text_color(rgb(theme.text_muted))
+                    .child(t!("object.paste_source_line", scope = source_scope).to_string()),
+            )
+            .child(
+                div()
+                    .text_color(rgb(theme.text_muted))
+                    .child(t!("object.paste_target_line", scope = target_scope).to_string()),
+            )
+            .child(
+                div().child(
+                    t!(
+                        "object.paste_tables_line",
+                        count = dialog.names.len(),
+                        names = names_preview
+                    )
+                    .to_string(),
+                ),
+            )
+            .child(div().h(px(1.0)).w_full().bg(rgb(theme.border)))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(t!("object.paste_content_label").to_string()),
+            );
+        body = body.child(paste_choice_row(
+            "paste-content-structure-and-data".to_string(),
+            t!("object.copy_structure_and_data").to_string(),
+            content == CopyContent::StructureAndData,
+            theme,
+            cx.listener(|this, _event, _window, cx| {
+                this.paste_dialog_set_content(CopyContent::StructureAndData, cx)
+            }),
+        ));
+        body = body.child(paste_choice_row(
+            "paste-content-structure-only".to_string(),
+            t!("object.copy_structure_only").to_string(),
+            content == CopyContent::StructureOnly,
+            theme,
+            cx.listener(|this, _event, _window, cx| {
+                this.paste_dialog_set_content(CopyContent::StructureOnly, cx)
+            }),
+        ));
+        body = body
+            .child(div().h(px(1.0)).w_full().bg(rgb(theme.border)))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(t!("object.paste_conflict_label").to_string()),
+            );
+        for (value, label, id) in [
+            (
+                ExistingConflict::Rename,
+                t!("object.paste_conflict_rename").to_string(),
+                "paste-conflict-rename",
+            ),
+            (
+                ExistingConflict::Skip,
+                t!("object.paste_conflict_skip").to_string(),
+                "paste-conflict-skip",
+            ),
+            (
+                ExistingConflict::Overwrite,
+                t!("object.paste_conflict_overwrite").to_string(),
+                "paste-conflict-overwrite",
+            ),
+        ] {
+            body = body.child(paste_choice_row(
+                id.to_string(),
+                label,
+                conflict == value,
+                theme,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.paste_dialog_set_conflict(value, cx)
+                }),
+            ));
+        }
+        if conflict == ExistingConflict::Overwrite {
+            let hint = if same_engine {
+                t!("object.paste_overwrite_hint_same").to_string()
+            } else {
+                t!("object.paste_overwrite_hint_cross").to_string()
+            };
+            body = body.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme.text_muted))
+                    .child(hint),
+            );
+        }
+        if !same_engine {
+            body = body.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme.warning))
+                    .child(t!("object.paste_cross_hint").to_string()),
+            );
+        }
+        body.into_any_element()
+    }
+
+    fn paste_table_dialog_footer(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let cancel = cx.weak_entity();
+        let confirm = cx.weak_entity();
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .w_full()
+            .gap_2()
+            .h(px(46.0))
+            .child(ui::button(
+                "paste-table-cancel",
+                t!("form.cancel").to_string(),
+                ButtonKind::Normal,
+                theme,
+                move |_event, _window, cx| {
+                    let _ = cancel.update(cx, |app, cx| app.cancel_paste_table_dialog(cx));
+                },
+            ))
+            .child(ui::button(
+                "paste-table-ok",
+                t!("object.paste_table_confirm").to_string(),
+                ButtonKind::Default,
+                theme,
+                move |_event, _window, cx| {
+                    let _ = confirm.update(cx, |app, cx| app.confirm_paste_table_dialog(cx));
+                },
+            ))
+    }
+
+    /// Open the cancelable progress dialog shown while a cross-database paste runs.
+    fn open_paste_progress_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let app = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let theme = app.read(cx).theme;
+            let (done, total, current, cancelling) = app
+                .read(cx)
+                .paste_tables_progress
+                .as_ref()
+                .map(|progress| {
+                    (
+                        progress.done,
+                        progress.total,
+                        progress.current.clone(),
+                        progress.cancelling,
+                    )
+                })
+                .unwrap_or((0, 0, String::new(), false));
+            let message = if current.is_empty() {
+                t!("object.paste_progress_preparing").to_string()
+            } else {
+                t!(
+                    "object.paste_progress_table",
+                    table = object_display(&current),
+                    done = done,
+                    total = total
+                )
+                .to_string()
+            };
+            let cancel_label = if cancelling {
+                t!("object.paste_progress_cancelling").to_string()
+            } else {
+                t!("form.cancel").to_string()
+            };
+            let fraction = if total > 0 {
+                done as f32 / total as f32
+            } else {
+                0.0
+            };
+            let cancel = app.downgrade();
+            dialog
+                .entrance(DIALOG_ENTRANCE)
+                .title(t!("object.paste_progress_title").to_string())
+                .w(px(420.0))
+                .centered()
+                .overlay_closable(false)
+                .keyboard(false)
+                .close_button(false)
+                .content(move |content, _window, _cx| {
+                    content.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .p_4()
+                            .text_size(px(12.0))
+                            .child(message.clone())
+                            .child(
+                                div()
+                                    .h(px(6.0))
+                                    .w_full()
+                                    .rounded(px(3.0))
+                                    .bg(rgb(theme.header_bg))
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(relative(fraction.clamp(0.0, 1.0)))
+                                            .rounded(px(3.0))
+                                            .bg(rgb(theme.brand)),
+                                    ),
+                            ),
+                    )
+                })
+                .footer(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .w_full()
+                        .child(ui::button(
+                            "paste-progress-cancel",
+                            cancel_label,
+                            if cancelling {
+                                ButtonKind::Disabled
+                            } else {
+                                ButtonKind::Normal
+                            },
+                            theme,
+                            move |_event, _window, cx| {
+                                let _ = cancel.update(cx, |app, cx| app.cancel_paste_tables(cx));
+                            },
+                        )),
+                )
+        });
     }
 
     fn open_copy_table_modal(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {

@@ -29,13 +29,17 @@ use std::time::{Duration, Instant};
 use rustgrid_core::{
     CellValue, ColumnInfo, DataDiff, FilterCondition, FilterNode, FilterOperator, ObjectKind,
     PageRequest, RowChange, RowChangeKind, SchemaChange, SortColumn, TableSchema, TransferMode,
-    delete_row_change, diff_rows, diff_schema, insert_row_change, map_schema, map_table_name,
-    render_change_sql, update_row_change, usable_key_columns,
+    delete_row_change, diff_rows, diff_schema, insert_row_change, map_schema, render_change_sql,
+    update_row_change, usable_key_columns,
 };
 
 use futures_util::StreamExt;
 
 use super::backup::{format_count, format_hms, now_timestamp};
+use super::table_transfer::{
+    RowCopyError, copy_table_rows, create_table_from_source, in_schema, is_oracle_lob, schema_of,
+    skip_write_columns, target_table_name,
+};
 use super::*;
 use gpui_kit::base::SelectableText;
 
@@ -1115,7 +1119,7 @@ impl AppView {
             self.sync.target_schema_load.token = token;
             self.sync.target_schemas.clear();
         }
-        let preferred = self.sync_preferred_schema(index);
+        let preferred = self.preferred_schema(index);
         let runtime = self.runtime.clone();
         cx.spawn(async move |this, cx| {
             let schemas = list_schemas(runtime, connection, database)
@@ -1509,7 +1513,7 @@ impl AppView {
 
     /// The schema a schema-aware connection defaults to for a fresh scope. PostgreSQL uses
     /// `public`, SQL Server `dbo` and Oracle the login's own schema; other engines have none.
-    fn sync_preferred_schema(&self, connection: usize) -> String {
+    pub(super) fn preferred_schema(&self, connection: usize) -> String {
         if !self.driver_supports(connection, DriverCapability::Schemas) {
             return String::new();
         }
@@ -2236,8 +2240,8 @@ impl AppView {
         let supports_target_schemas = self.driver_supports(target_index, DriverCapability::Schemas);
         let source_schema = self.sync.source_schema.clone();
         let target_schema = self.sync.target_schema.clone();
-        let source_default_schema = self.sync_preferred_schema(source_index);
-        let target_default_schema = self.sync_preferred_schema(target_index);
+        let source_default_schema = self.preferred_schema(source_index);
+        let target_default_schema = self.preferred_schema(target_index);
         let mode = self.sync.mode;
         let same_engine = self.sync_same_engine();
         let source_dialect = self.driver_dialect(source_index);
@@ -2843,20 +2847,7 @@ impl AppView {
         let Some(schema) = table.source_schema.as_ref() else {
             return Vec::new();
         };
-        let oracle = matches!(
-            self.driver_dialect(connection),
-            rustgrid_core::DriverDialect::Oracle
-        );
-        schema
-            .columns
-            .iter()
-            .filter(|column| {
-                !column.generated.trim().is_empty()
-                    || (oracle && column.identity.eq_ignore_ascii_case("ALWAYS"))
-                    || (oracle && is_oracle_lob(&column.data_type))
-            })
-            .map(|column| column.name.clone())
-            .collect()
+        skip_write_columns(schema, self.driver_dialect(connection))
     }
 
     /// Apply the checked tables' plans, sequentially, streaming the log.
@@ -6262,36 +6253,6 @@ async fn compare_table(
     compared
 }
 
-fn is_oracle_lob(data_type: &str) -> bool {
-    let base = data_type
-        .split('(')
-        .next()
-        .unwrap_or(data_type)
-        .trim()
-        .to_ascii_uppercase();
-    matches!(
-        base.as_str(),
-        "BLOB" | "CLOB" | "NCLOB" | "LONG" | "LONG RAW"
-    )
-}
-
-/// The schema part of a possibly qualified `schema.table` name.
-fn schema_of(name: &str) -> Option<&str> {
-    name.rsplit_once('.').map(|(schema, _)| schema)
-}
-
-/// The bare table name of a possibly qualified `schema.table` name.
-fn bare_name(name: &str) -> &str {
-    name.rsplit_once('.')
-        .map(|(_, table)| table)
-        .unwrap_or(name)
-}
-
-/// Whether `name` belongs to `schema`. An empty schema (a schema-less engine) matches everything.
-fn in_schema(name: &str, schema: &str) -> bool {
-    schema.is_empty() || schema_of(name).is_some_and(|part| part.eq_ignore_ascii_case(schema))
-}
-
 /// The distinct schema prefixes the table list exposes, sorted case-insensitively.
 fn schema_names(tables: &[rustgrid_core::TableInfo]) -> Vec<String> {
     let mut names: Vec<String> = tables
@@ -6326,46 +6287,6 @@ fn choose_schema(previous: &str, available: &[String], preferred: &str, supporte
         .first()
         .cloned()
         .unwrap_or_else(|| preferred.to_string())
-}
-
-/// The target's name for one source table, plus whether it already exists in the selected target
-/// schema. A schema-aware target always receives the selected target schema (so PostgreSQL's
-/// `public.users` becomes SQL Server's `dbo.users` rather than a literal `public` schema), while a
-/// schema-less target receives the bare name.
-fn target_table_name(
-    source: &str,
-    target_names: &[String],
-    target_dialect: rustgrid_core::DriverDialect,
-    target_schema: &str,
-    target_has_schemas: bool,
-) -> (String, bool) {
-    let bare = bare_name(source);
-    let existing = target_names
-        .iter()
-        .find(|candidate| candidate.eq_ignore_ascii_case(source))
-        .or_else(|| {
-            target_names
-                .iter()
-                .find(|candidate| bare_name(candidate).eq_ignore_ascii_case(bare))
-        });
-    match existing {
-        Some(found) => {
-            let name = if target_has_schemas && !target_schema.is_empty() {
-                format!("{target_schema}.{}", bare_name(found))
-            } else {
-                found.clone()
-            };
-            (name, true)
-        }
-        None => {
-            let name = if target_has_schemas && !target_schema.is_empty() {
-                format!("{target_schema}.{bare}")
-            } else {
-                map_table_name(source, target_dialect)
-            };
-            (name, false)
-        }
-    }
 }
 
 /// Whether a merge join over the key's server-side order is safe.
@@ -6794,23 +6715,6 @@ fn prune_skipped_changes(data: &mut DataDiff, skipped: &[&str]) {
         .count();
 }
 
-/// Read a table's columns through the runtime (the data copy path).
-async fn load_columns(
-    runtime: Arc<Runtime>,
-    connection: Arc<dyn Connection>,
-    database: String,
-    table: String,
-) -> Result<Vec<ColumnInfo>, String> {
-    match runtime
-        .spawn(async move { connection.columns(&database, &table).await })
-        .await
-    {
-        Ok(Ok(columns)) => Ok(columns),
-        Ok(Err(error)) => Err(error.to_string()),
-        Err(error) => Err(error.to_string()),
-    }
-}
-
 /// Read every row of a table up to [`SYNC_MAX_ROWS`], returning the rows and whether the cap was
 /// hit. `order_by` is the primary key, so pages stay coherent.
 async fn fetch_all_rows(
@@ -7164,42 +7068,26 @@ async fn run_sync_table(
         let Some(source_schema) = plan.source_schema.clone() else {
             return Err(t!("sync.error.no_schema").to_string());
         };
-        let mapped_schema = if same_engine {
-            source_schema.clone()
-        } else {
-            map_schema(&source_schema, source_dialect, target_dialect)
-        };
-        if mode == SyncMode::Transfer && plan.in_target && same_engine {
-            let target_connection = target.clone();
-            let database = target_database.clone();
-            let table = target_name.clone();
-            match runtime
-                .spawn(async move { target_connection.drop_table(&database, &table).await })
-                .await
-            {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => return Err(error.to_string()),
-                Err(error) => return Err(error.to_string()),
-            }
-        }
         let recreate = mode == SyncMode::Transfer || !plan.in_target;
         if recreate {
-            let target_connection = target.clone();
-            let database = target_database.clone();
-            let table = target_name.clone();
-            match runtime
-                .spawn(async move {
-                    target_connection
-                        .save_table_schema(&database, &table, None, &mapped_schema)
-                        .await
-                })
-                .await
-            {
-                Ok(Ok(())) => created = true,
-                Ok(Err(error)) => return Err(error.to_string()),
-                Err(error) => return Err(error.to_string()),
-            }
+            let drop_existing = mode == SyncMode::Transfer && plan.in_target && same_engine;
+            create_table_from_source(
+                &runtime,
+                &source_schema,
+                &target,
+                &target_database,
+                &target_name,
+                source_dialect,
+                target_dialect,
+                same_engine,
+                drop_existing,
+                false,
+            )
+            .await?;
+            created = true;
         } else {
+            // Only a schema-compatible existing target reaches here (same engine): let its
+            // driver diff the old snapshot into ALTER statements.
             let target_schema = plan.target_schema.clone();
             let target_connection = target.clone();
             let database = target_database.clone();
@@ -7211,7 +7099,7 @@ async fn run_sync_table(
                             &database,
                             &table,
                             target_schema.as_ref(),
-                            &mapped_schema,
+                            &source_schema,
                         )
                         .await
                 })
@@ -7248,126 +7136,29 @@ async fn run_sync_table(
         if !plan.in_target && !created {
             return Err(t!("sync.error.missing_target").to_string());
         }
-        if !created {
-            let target_connection = target.clone();
-            let database = target_database.clone();
-            let table = target_name.clone();
-            match runtime
-                .spawn(async move { target_connection.empty_table(&database, &table).await })
-                .await
-            {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => return Err(error.to_string()),
-                Err(error) => return Err(error.to_string()),
-            }
-        }
-        let target_columns = load_columns(
-            runtime.clone(),
-            target.clone(),
-            target_database.clone(),
-            target_name.clone(),
-        )
-        .await
-        .unwrap_or_default();
-        let source_columns = load_columns(
-            runtime.clone(),
+        match copy_table_rows(
+            &runtime,
             source.clone(),
             source_database.clone(),
             name.clone(),
+            target.clone(),
+            target_database.clone(),
+            target_name.clone(),
+            target_dialect,
+            !created,
+            plan.skip_write.clone(),
+            cancel.clone(),
         )
         .await
-        .unwrap_or_default();
-        let keys: Vec<String> = source_columns
-            .iter()
-            .filter(|column| column.primary_key)
-            .map(|column| column.name.clone())
-            .collect();
-        let order_by: Vec<SortColumn> = keys
-            .iter()
-            .map(|column| SortColumn {
-                column: column.clone(),
-                descending: false,
-            })
-            .collect();
-        let mut page = 0u64;
-        let mut copied = 0usize;
-        loop {
-            if cancel.load(Ordering::Relaxed) {
+        {
+            Ok(copied) => {
+                return Ok(t!("sync.log.table_transfer", name = name, rows = copied).to_string());
+            }
+            Err(RowCopyError::Cancelled) => {
                 return Err(t!("sync.log.cancelled").to_string());
             }
-            let request = PageRequest::new(page, SYNC_PAGE_SIZE).with_order_by(order_by.clone());
-            let source_connection = source.clone();
-            let database = source_database.clone();
-            let table = name.clone();
-            let fetched = match runtime
-                .spawn(async move {
-                    source_connection
-                        .fetch_page(&database, &table, request)
-                        .await
-                })
-                .await
-            {
-                Ok(Ok(page)) => page,
-                Ok(Err(error)) => return Err(error.to_string()),
-                Err(error) => return Err(error.to_string()),
-            };
-            let count = fetched.rows.len();
-            if count == 0 {
-                break;
-            }
-            let rows: Vec<RowInsert> = fetched
-                .rows
-                .iter()
-                .map(|row| RowInsert {
-                    values: fetched
-                        .columns
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, column)| {
-                            target_columns
-                                .iter()
-                                .any(|target| target.name == column.name)
-                        })
-                        .filter(|(_, column)| {
-                            !plan
-                                .skip_write
-                                .iter()
-                                .any(|skipped| skipped.eq_ignore_ascii_case(&column.name))
-                        })
-                        .filter_map(|(index, column)| {
-                            let value = row.get(index)?.as_edit_value();
-                            Some((column.name.clone(), value))
-                        })
-                        .collect(),
-                })
-                .collect();
-            // A table whose columns share no name with the target cannot be written row by row;
-            // report that instead of sending an empty `VALUES ()`.
-            if rows.iter().all(|row| row.values.is_empty()) {
-                return Err(t!("sync.error.no_shared_columns").to_string());
-            }
-            copied += rows.len();
-            let target_connection = target.clone();
-            let database = target_database.clone();
-            let table = target_name.clone();
-            match runtime
-                .spawn(async move {
-                    target_connection
-                        .insert_rows(&database, &table, &rows)
-                        .await
-                })
-                .await
-            {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => return Err(error.to_string()),
-                Err(error) => return Err(error.to_string()),
-            }
-            if count < SYNC_PAGE_SIZE as usize {
-                break;
-            }
-            page += 1;
+            Err(RowCopyError::Failed(error)) => return Err(error),
         }
-        return Ok(t!("sync.log.table_transfer", name = name, rows = copied).to_string());
     }
 
     // Incremental data.
