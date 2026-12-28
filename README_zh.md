@@ -104,6 +104,24 @@ MongoDB 数据库管理工具。它的界面布局和交互习惯对齐 Navicat�
   Русский，可自定义快捷键，编辑器字体 / 行号 / 自动换行 / Ctrl + 滚轮缩放，启动时恢复会话，
   单击打开模式，网格显示选项，以及内置自动更新。
 
+## 安装
+
+从 [GitHub Releases](https://github.com/yisier/rustgrid/releases) 或
+[官网](https://rustgrid.dev/zh/guide/install.html) 下载对应平台的便携压缩包。
+
+Windows 上可以使用 [Scoop](https://scoop.sh/) 安装并随版本更新：
+
+```powershell
+scoop bucket add rustgrid https://github.com/yisier/scoop-rustgrid
+scoop install rustgrid
+```
+
+macOS 和 Linux 上可以使用 [Homebrew](https://brew.sh/)：
+
+```bash
+brew install yisier/rustgrid/rustgrid
+```
+
 ## 从源码构建
 
 前置要求：Rust stable（edition 2024，工具链已在 `rust-toolchain.toml` 中固定）。

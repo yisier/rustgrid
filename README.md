@@ -114,6 +114,25 @@ Click a screenshot to view it full size.
   한국어 / Русский, rebindable shortcuts, editor font / line numbers / word wrap / Ctrl + wheel
   zoom, session restore, single-click mode, grid display options and a built-in self-updater.
 
+## Install
+
+Download the portable archive for your platform from
+[GitHub Releases](https://github.com/yisier/rustgrid/releases) or the
+[website](https://rustgrid.dev/guide/install.html).
+
+On Windows, [Scoop](https://scoop.sh/) installs RustGrid and keeps it updated:
+
+```powershell
+scoop bucket add rustgrid https://github.com/yisier/scoop-rustgrid
+scoop install rustgrid
+```
+
+On macOS and Linux, [Homebrew](https://brew.sh/) does the same:
+
+```bash
+brew install yisier/rustgrid/rustgrid
+```
+
 ## Build from source
 
 Prerequisite: Rust stable (edition 2024; the toolchain is pinned in `rust-toolchain.toml`).
