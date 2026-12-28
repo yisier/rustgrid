@@ -27,51 +27,6 @@ impl IntoIterator for MenuItemList {
 }
 
 impl AppView {
-    pub(super) fn render_selectable_text(
-        &self,
-        id: &'static str,
-        text: &str,
-        color: u32,
-        cx: &mut Context<'_, Self>,
-    ) -> impl IntoElement {
-        let theme = self.theme;
-        let (start, end) = self.db_sql_selection_range();
-        let mut styled = StyledText::new(text.to_string());
-        if start < end {
-            styled = styled.with_highlights(vec![(
-                start..end,
-                HighlightStyle {
-                    background_color: Some(rgb(theme.tree_selected_bg).into()),
-                    ..Default::default()
-                },
-            )]);
-        }
-        *self.db_sql_layout.borrow_mut() = styled.layout().clone();
-        *self.db_sql_text.borrow_mut() = text.to_string();
-
-        div()
-            .id(id)
-            .track_focus(&self.db_sql_focus)
-            .cursor_text()
-            .w_full()
-            .overflow_hidden()
-            .text_size(px(12.0))
-            .text_color(rgb(color))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    window.focus(&this.db_sql_focus, cx);
-                    let index = this.db_sql_index_for_position(event.position);
-                    this.db_sql_anchor = index;
-                    this.db_sql_cursor = index;
-                    this.db_sql_selecting = true;
-                    cx.notify();
-                }),
-            )
-            .on_key_down(cx.listener(|this, event, _window, cx| this.db_sql_key(event, cx)))
-            .child(styled)
-    }
-
     /// A selectable error message, used wherever a driver/validation failure is shown.
     ///
     /// Built on `gpui_base::SelectableText`, the plain-text primitive that participates in the
