@@ -1696,7 +1696,7 @@ impl AppView {
     /// main tab, otherwise the object list's category (表 / 视图 / 函数). `None` when the shown page
     /// keeps its own search box (用户, 备份) or the content pane shows something else entirely.
     fn object_search_page(&self, cx: &App) -> Option<&'static str> {
-        if self.main_tab == MainTab::Queries {
+        if self.effective_main_tab(cx) == MainTab::Queries {
             return Some(VIEW_PAGE_QUERIES);
         }
         let category = self

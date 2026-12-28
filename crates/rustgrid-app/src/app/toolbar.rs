@@ -961,6 +961,68 @@ mod tests {
         let _ = std::fs::remove_dir_all(path);
     }
 
+    /// Navicat's interaction: opening or switching query tabs does not change the Objects tab's
+    /// section; only clicking another top main tab does. Returning to the Objects tab therefore
+    /// shows the list that was there before the query opened.
+    #[gpui_kit::test]
+    fn query_tabs_keep_the_objects_section(cx: &mut gpui::TestAppContext) {
+        let path = std::env::temp_dir().join(format!(
+            "rustgrid-query-objects-{}-{}",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let config = Arc::new(ConfigStore::with_root(&path));
+        let mut registry = DriverRegistry::new();
+        registry.register(Arc::new(rustgrid_mysql::MysqlDriver::new()));
+        let app = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.new(|cx| AppView::new(Arc::new(registry), config, Arc::new(Runtime::new()), cx))
+        });
+        app.update(cx, |app, cx| {
+            app.connections = vec![node("mysql", "mysql")];
+            app.show_tree_category(0, 0, None, Category::Tables, cx);
+            assert!(matches!(app.main_tab, MainTab::Tables));
+
+            // 新建查询 opens a query tab but leaves the Objects section on 表.
+            app.open_new_query(cx);
+            assert_eq!(app.queries.len(), 1);
+            assert_eq!(app.active_query, Some(0));
+            assert!(matches!(app.main_tab, MainTab::Tables));
+            assert!(
+                app.object_pane
+                    .as_ref()
+                    .is_some_and(|pane| matches!(pane.read(cx).category, Category::Tables))
+            );
+
+            // Switching to another query tab also leaves Objects unchanged.
+            app.open_query_with(Some(0), Some("db".to_string()), None, cx);
+            assert_eq!(app.queries.len(), 2);
+            app.activate_query(0, cx);
+            assert_eq!(app.active_query, Some(0));
+            assert!(matches!(app.main_tab, MainTab::Tables));
+
+            // The fixed Objects tab returns to the table list, not the saved-queries page.
+            app.activate_grid(None, cx);
+            assert_eq!(app.active_query, None);
+            assert!(matches!(app.main_tab, MainTab::Tables));
+            assert!(
+                app.object_pane
+                    .as_ref()
+                    .is_some_and(|pane| matches!(pane.read(cx).category, Category::Tables))
+            );
+
+            // Clicking another top main tab is what changes the Objects section.
+            app.select_main_tab(MainTab::Views, cx);
+            assert!(matches!(app.main_tab, MainTab::Views));
+            assert!(
+                app.object_pane
+                    .as_ref()
+                    .is_some_and(|pane| matches!(pane.read(cx).category, Category::Views))
+            );
+        });
+        let _ = std::fs::remove_dir_all(path);
+    }
+
     /// Switching a main tab from the toolbar must not steal a selected table leaf: the tree keeps
     /// the table highlighted (and F2's table target), while the content pane shows the new
     /// category scoped to the same database. A bare connection selection still follows the tab.

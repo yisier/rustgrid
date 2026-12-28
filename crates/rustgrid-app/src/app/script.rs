@@ -86,7 +86,6 @@ impl AppView {
         self.active_design = None;
         self.clear_object_search_unless_kept(cx);
         self.query_focus_pending = true;
-        self.main_tab = MainTab::Queries;
         cx.notify();
     }
 }

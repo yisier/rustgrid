@@ -2565,11 +2565,6 @@ impl AppView {
                 ))
             });
         if let Some((is_view, connection, database, table, is_key)) = object_tab {
-            self.main_tab = if is_view {
-                MainTab::Views
-            } else {
-                MainTab::Tables
-            };
             let location = self
                 .connection_index_of(&connection)
                 .and_then(|connection_index| {

@@ -126,7 +126,6 @@ impl AppView {
         self.active_query = Some(index);
         self.active_design = None;
         self.active_grid = None;
-        self.main_tab = MainTab::Sequences;
         let inputs = self.make_sequence_inputs(id, cx);
         self.sequence_inputs.insert(id, inputs);
         self.refresh_sequence_details_by_id(id, cx);

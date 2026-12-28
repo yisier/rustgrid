@@ -261,7 +261,7 @@ impl AppView {
     /// state. Called every render; only does work when the target connection changed or was
     /// connected/reconnected since the last load.
     pub(super) fn sync_users(&mut self, cx: &mut Context<'_, Self>) {
-        if self.main_tab != MainTab::Users {
+        if self.effective_main_tab(cx) != MainTab::Users {
             return;
         }
         let current = self.users_connection_index(cx);

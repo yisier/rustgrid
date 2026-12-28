@@ -5101,6 +5101,44 @@ impl AppView {
         }
     }
 
+    /// The main section the active document belongs to: query tabs map to Queries/Views/
+    /// Functions/Sequences, grids and designers to Tables/Views. With no active document this is
+    /// `main_tab` itself (the Objects section). Opening a document leaves `main_tab` alone so the
+    /// Objects tab keeps its list, as Navicat's main window does when a query window opens; this
+    /// helper covers the places whose behavior still follows the document's own section.
+    fn effective_main_tab(&self, cx: &App) -> MainTab {
+        if let Some(tab) = self.active_query.and_then(|index| self.queries.get(index)) {
+            if tab.view.is_some() {
+                return MainTab::Views;
+            }
+            if tab.routine.is_some() {
+                return MainTab::Functions;
+            }
+            if tab.sequence.is_some() {
+                return MainTab::Sequences;
+            }
+            return MainTab::Queries;
+        }
+        if let Some(design) = self.active_design.and_then(|index| self.designs.get(index)) {
+            return if design.read(cx).is_view {
+                MainTab::Views
+            } else {
+                MainTab::Tables
+            };
+        }
+        if let Some(grid) = self.active_grid.and_then(|index| self.grids.get(index)) {
+            let grid = grid.read(cx);
+            if grid.state.sql.is_none() {
+                return if grid.state.is_view {
+                    MainTab::Views
+                } else {
+                    MainTab::Tables
+                };
+            }
+        }
+        self.main_tab
+    }
+
     /// Re-render the object pane (if any) after state it reads from `AppView` — loaded tables,
     /// theme, search text — changed.
     fn notify_object_pane(&self, cx: &mut Context<'_, Self>) {
@@ -5656,7 +5694,8 @@ impl AppView {
     /// rounds with the frame's bottom corners.
     fn render_status_bar(&self, radii: Corners<Pixels>, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
-        let center: AnyElement = if self.main_tab == MainTab::Backups {
+        let main_tab = self.effective_main_tab(cx);
+        let center: AnyElement = if main_tab == MainTab::Backups {
             let count = self.visible_backup_files(cx).len() + self.visible_backup_configs(cx).len();
             div()
                 .flex_1()
@@ -5666,13 +5705,13 @@ impl AppView {
                 .text_color(rgb(theme.text))
                 .child(format!("{count} {}", t!("common.backup")))
                 .into_any_element()
-        } else if self.main_tab == MainTab::Users {
+        } else if main_tab == MainTab::Users {
             div()
                 .flex_1()
                 .min_w(px(0.0))
                 .child(self.render_users_status())
                 .into_any_element()
-        } else if self.main_tab == MainTab::Sync {
+        } else if main_tab == MainTab::Sync {
             let count = self.visible_transfer_indices().len();
             div()
                 .flex_1()

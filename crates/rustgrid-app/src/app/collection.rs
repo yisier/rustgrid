@@ -18,7 +18,6 @@ impl AppView {
         database_index: usize,
         cx: &mut Context<'_, Self>,
     ) {
-        self.main_tab = MainTab::Tables;
         let weak = cx.weak_entity();
         self.collection_dialog = Some(CollectionDialog {
             connection_index,
@@ -59,7 +58,6 @@ impl AppView {
         let Some(database) = self.database_name(connection_index, database_index) else {
             return;
         };
-        self.main_tab = MainTab::Tables;
         let weak = cx.weak_entity();
         self.collection_dialog = Some(CollectionDialog {
             connection_index,

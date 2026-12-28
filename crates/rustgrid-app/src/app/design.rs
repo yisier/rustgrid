@@ -6370,11 +6370,6 @@ impl AppView {
         self.active_design = Some(self.designs.len() - 1);
         self.active_grid = None;
         self.active_query = None;
-        self.main_tab = if is_view {
-            MainTab::Views
-        } else {
-            MainTab::Tables
-        };
         entity.update(cx, |design, cx| {
             design.load_schema(cx);
             if design.needs_option_catalogs() {
@@ -6429,7 +6424,6 @@ impl AppView {
         self.active_design = Some(self.designs.len() - 1);
         self.active_grid = None;
         self.active_query = None;
-        self.main_tab = MainTab::Tables;
         // Start with one field so the grid is not empty.
         entity.update(cx, |design, cx| {
             design.add_field(cx);
@@ -6474,13 +6468,6 @@ impl AppView {
         self.active_design = index;
         self.active_query = None;
         self.active_grid = None;
-        if let Some(design) = index.and_then(|index| self.designs.get(index)) {
-            self.main_tab = if design.read(cx).is_view {
-                MainTab::Views
-            } else {
-                MainTab::Tables
-            };
-        }
         // The designer's key context only applies while it (or a cell editor inside it) holds focus,
         // so bringing it to the front takes focus for it.
         if let Some(design) = index.and_then(|index| self.designs.get(index)).cloned() {

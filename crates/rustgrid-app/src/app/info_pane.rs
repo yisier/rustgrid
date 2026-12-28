@@ -1618,12 +1618,13 @@ impl AppView {
     /// Compute what the info pane should describe from the current selection. The Backup and
     /// Queries main tabs own their own selections; otherwise the connection tree decides.
     fn info_target(&self, cx: &App) -> InfoTarget {
-        if self.main_tab == MainTab::Sync {
+        let main_tab = self.effective_main_tab(cx);
+        if main_tab == MainTab::Sync {
             // The sync page owns its own inspector; the tree selection must not describe a table
             // that the page is not showing.
             return InfoTarget::None;
         }
-        if self.main_tab == MainTab::Backups {
+        if main_tab == MainTab::Backups {
             match self.backup_selected {
                 Some(BackupSelection::File(index)) if index < self.backup_files.len() => {
                     return InfoTarget::BackupFile(index);
@@ -1634,7 +1635,7 @@ impl AppView {
                 _ => {}
             }
         }
-        if self.main_tab == MainTab::Queries
+        if main_tab == MainTab::Queries
             && let Some(index) = self.saved_query_selected
             && index < self.query_files.len()
         {
@@ -1642,7 +1643,7 @@ impl AppView {
         }
 
         // The Users tab describes the selected account.
-        if self.main_tab == MainTab::Users
+        if main_tab == MainTab::Users
             && let (Some(connection), Some(index)) = (self.users_connection, self.selected_user)
             && matches!(&self.users, Loadable::Loaded(users) if index < users.len())
         {
@@ -1651,7 +1652,7 @@ impl AppView {
 
         // The routine selection (set by the object list or the connection tree) describes a routine
         // while the Functions tab is showing.
-        if self.main_tab == MainTab::Functions
+        if main_tab == MainTab::Functions
             && let Some((connection, database, name, kind)) = self.info_routine_selected.clone()
         {
             return InfoTarget::Routine(connection, database, name, kind);
@@ -1659,7 +1660,7 @@ impl AppView {
 
         // The table selection (set by the object list or the connection tree) describes a table
         // while the Tables/Views tabs are showing.
-        if matches!(self.main_tab, MainTab::Tables | MainTab::Views)
+        if matches!(main_tab, MainTab::Tables | MainTab::Views)
             && let Some((connection, database, name)) = self.info_table_selected.clone()
         {
             return InfoTarget::Table(connection, database, name);

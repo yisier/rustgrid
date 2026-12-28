@@ -2904,7 +2904,9 @@ impl TreePane {
                 let click_count = event.click_count();
                 let modifiers = event.modifiers();
                 let _ = app.update(cx, |app, cx| {
-                    if app.click_is_plain(click_count) && app.main_tab != MainTab::Functions {
+                    if app.click_is_plain(click_count)
+                        && app.effective_main_tab(cx) != MainTab::Functions
+                    {
                         app.show_tree_category(
                             connection_index,
                             database_index,
@@ -3034,7 +3036,9 @@ impl TreePane {
                 let click_count = event.click_count();
                 let modifiers = event.modifiers();
                 let _ = app.update(cx, |app, cx| {
-                    if app.click_is_plain(click_count) && app.main_tab != MainTab::Sequences {
+                    if app.click_is_plain(click_count)
+                        && app.effective_main_tab(cx) != MainTab::Sequences
+                    {
                         app.show_tree_category(
                             connection_index,
                             database_index,
@@ -3203,7 +3207,7 @@ impl TreePane {
                         } else {
                             MainTab::Tables
                         };
-                        if app.main_tab != target {
+                        if app.effective_main_tab(cx) != target {
                             let category = if is_view {
                                 Category::Views
                             } else {
@@ -3295,7 +3299,7 @@ impl TreePane {
                 .is_some_and(|app| app.read(cx).query_selection.contains(&query.key));
         let rename = self.app.upgrade().and_then(|app| {
             let app = app.read(cx);
-            (app.main_tab != MainTab::Queries)
+            (app.effective_main_tab(cx) != MainTab::Queries)
                 .then(|| {
                     app.query_rename
                         .as_ref()
@@ -3364,7 +3368,7 @@ impl TreePane {
                 // has returned.
                 cx.defer(move |cx| {
                     let _ = app.update(cx, |app, cx| {
-                        if app.main_tab != MainTab::Queries {
+                        if app.effective_main_tab(cx) != MainTab::Queries {
                             app.show_tree_category(
                                 connection_index,
                                 database_index,
@@ -3438,7 +3442,7 @@ impl TreePane {
                 .is_some_and(|app| app.read(cx).backups_selection.contains(&backup.key));
         let rename = self.app.upgrade().and_then(|app| {
             let app = app.read(cx);
-            (app.main_tab != MainTab::Backups)
+            (app.effective_main_tab(cx) != MainTab::Backups)
                 .then(|| {
                     app.backup_rename
                         .as_ref()
@@ -3510,7 +3514,7 @@ impl TreePane {
                 // after this row's listener releases the tree pane.
                 cx.defer(move |cx| {
                     let _ = app.update(cx, |app, cx| {
-                        if app.main_tab != MainTab::Backups {
+                        if app.effective_main_tab(cx) != MainTab::Backups {
                             app.show_tree_category(
                                 connection_index,
                                 database_index,

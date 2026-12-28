@@ -178,7 +178,6 @@ impl AppView {
         self.active_design = None;
         self.clear_object_search_unless_kept(cx);
         self.query_focus_pending = true;
-        self.main_tab = MainTab::Queries;
         cx.notify();
     }
 
@@ -263,23 +262,11 @@ impl AppView {
         // Switching to a query tab clears every list's search unless 保留对象搜索 keeps them.
         self.clear_object_search_unless_kept(cx);
         self.query_focus_pending = true;
-        self.main_tab = MainTab::Queries;
         cx.notify();
     }
 
     pub(super) fn activate_query(&mut self, index: usize, cx: &mut Context<'_, Self>) {
         self.active_query = Some(index);
-        if let Some(tab) = self.queries.get(index) {
-            self.main_tab = if tab.view.is_some() {
-                MainTab::Views
-            } else if tab.routine.is_some() {
-                MainTab::Functions
-            } else if tab.sequence.is_some() {
-                MainTab::Sequences
-            } else {
-                MainTab::Queries
-            };
-        }
         self.active_design = None;
         self.active_grid = self
             .queries
@@ -2688,7 +2675,6 @@ impl AppView {
             }
             self.save_query_dialog = None;
             self.query_name_input = None;
-            self.main_tab = MainTab::Queries;
             self.toast(ToastKind::Success, saved, cx);
             cx.notify();
             return;
@@ -2759,7 +2745,6 @@ impl AppView {
         }
         self.save_query_dialog = None;
         self.query_name_input = None;
-        self.main_tab = MainTab::Queries;
         self.toast(ToastKind::Success, saved, cx);
         cx.notify();
     }
