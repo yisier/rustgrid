@@ -20,6 +20,19 @@
 //! secrets in its own store (`<secret-storage>`), never in this payload, so the password is always
 //! absent.
 //!
+//! A fifth shape is also clipboard-only: a single **database connection URL** — a JDBC URL
+//! (`jdbc:postgresql://host/db`), an R2DBC URL (`r2dbc:postgresql://host/db`, optionally with a
+//! `pool`/`failover`/`loadbalance`/`replication` modifier and a comma-separated host list), or the
+//! plain `scheme://user:password@host:port/db?params` DSN shape Python/Node/Go clients read from a
+//! `DATABASE_URL` environment variable (an optional `NAME=`/`export NAME=` wrapper and surrounding
+//! quotes are stripped). [`looks_like_connection_url`] recognises it; [`SourceFormat::ConnectionUrl`]
+//! parses it into exactly one connection, reusing the JDBC authority/query parsing built for
+//! [`SourceFormat::DataGrip`]. Scoped to the engines whose JDBC/DSN shape is a plain
+//! `//host:port/database?key=value` authority (PostgreSQL, MySQL, MariaDB, ClickHouse); SQL
+//! Server's `;key=value;` properties and Oracle's `@host:port:sid`/TNS shapes need their own import
+//! path (a DataGrip `.idea/dataSources.xml` or clipboard paste already covers both). A multi-host
+//! authority keeps only its first host — RustGrid connects to one server at a time.
+//!
 //! `TransferConnection` is the common DTO the app turns into [`ConnectionProfile`]s; keeping the
 //! parsers here means a new external format is one function, with no UI changes.
 
@@ -122,6 +135,8 @@ pub enum SourceFormat {
     Dbx,
     /// DataGrip/IntelliJ IDEA's dataSources.xml or clipboard "Copy DataSource" payload.
     DataGrip,
+    /// A pasted JDBC, R2DBC or plain `scheme://` database connection URL.
+    ConnectionUrl,
 }
 
 /// The result of parsing a transfer file: the connections that map onto a supported engine, the
@@ -147,6 +162,8 @@ pub enum TransferError {
     /// A DataGrip source could not be converted; see [`DataGripIssue`].
     #[error("{0}")]
     DataGrip(DataGripIssue),
+    #[error("RustGrid cannot preserve PostgreSQL hostaddr routing when importing a URL.")]
+    UnsupportedPostgresHostaddr,
 }
 
 /// One DataGrip `<data-source>` that was skipped, and why.
@@ -296,6 +313,7 @@ pub fn parse(content: &str, format: SourceFormat) -> Result<ParsedConnections, T
         SourceFormat::Navicat => parse_navicat(content),
         SourceFormat::Dbx => parse_dbx(content),
         SourceFormat::DataGrip => parse_datagrip(content, None),
+        SourceFormat::ConnectionUrl => parse_connection_url(content),
     }
 }
 
@@ -335,6 +353,21 @@ fn datagrip_project_dir(data_sources_path: &Path) -> Option<&Path> {
 /// without the user choosing a format from a menu.
 pub fn looks_like_datagrip(content: &str) -> bool {
     content.contains("#DataSourceSettings#") && content.contains("<data-source")
+}
+
+/// Whether `content` looks like a pasted database connection URL (a `jdbc:`/`r2dbc:` URL, or a
+/// plain `scheme://` DSN of a supported engine), so a clipboard paste onto the connection tree can
+/// be routed to [`SourceFormat::ConnectionUrl`] without a format picker, the same way
+/// [`looks_like_datagrip`] recognises DataGrip's payload. Matches any `jdbc:`/`r2dbc:`-prefixed
+/// text regardless of engine, so an unsupported one (SQL Server, Oracle, ...) still reports a clear
+/// error from [`parse`] instead of being silently treated as an ordinary clipboard paste.
+pub fn looks_like_connection_url(content: &str) -> bool {
+    let lower = connection_url_body(content).to_ascii_lowercase();
+    lower.starts_with("jdbc:")
+        || lower.starts_with("r2dbc:")
+        || lower
+            .split_once("://")
+            .is_some_and(|(scheme, _)| connection_url_driver(scheme).is_some())
 }
 
 /// Build a RustGrid bundle from connections already prepared for export, plus the tree layout that
@@ -1014,7 +1047,12 @@ fn parse_datagrip(
                             TransferError::DataGrip(issue) => issue,
                             // Generic parse fallout has no structured variant yet; keep the
                             // payload out of the issue so the UI never shows English text.
-                            TransferError::Parse(_) => DataGripIssue::Other,
+                            // `UnsupportedPostgresHostaddr` is never actually produced here —
+                            // `datagrip_connection` doesn't read `hostaddr` — but the arm must
+                            // stay exhaustive, so it maps to `Other` rather than being silently
+                            // dropped if that ever changes.
+                            TransferError::Parse(_)
+                            | TransferError::UnsupportedPostgresHostaddr => DataGripIssue::Other,
                         };
                         let label = name
                             .as_deref()
@@ -1378,7 +1416,12 @@ fn datagrip_connection(
             } else {
                 (None, rest)
             };
-            let parsed = parse_jdbc_slash(authority, driver == "postgresql")?;
+            let syntax = if driver == "postgresql" {
+                SlashUrlSyntax::PostgresJdbc
+            } else {
+                SlashUrlSyntax::Other
+            };
+            let parsed = parse_slash_url(authority, syntax)?;
             let mut params = std::mem::take(&mut fields.jdbc_properties);
             // Explicit JDBC URL properties take precedence over the driver's Properties defaults.
             params.extend(parsed.params);
@@ -1421,20 +1464,8 @@ fn datagrip_connection(
             }
             if let Some(key) = params.get("sslkey") {
                 let key = expand_datagrip_macros(key, project_dir)?;
-                if driver == "postgresql"
-                    && std::path::Path::new(&key)
-                        .extension()
-                        .and_then(|extension| extension.to_str())
-                        .is_some_and(|extension| {
-                            matches!(
-                                extension.to_ascii_lowercase().as_str(),
-                                "pk8" | "der" | "p12" | "pfx"
-                            )
-                        })
-                {
-                    return Err(TransferError::DataGrip(
-                        DataGripIssue::PostgresRequiresPemClientKey,
-                    ));
+                if driver == "postgresql" {
+                    validate_postgres_client_key(&key)?;
                 }
                 settings.tls.key = key;
             }
@@ -1512,15 +1543,44 @@ struct JdbcAuthority {
     params: BTreeMap<String, String>,
 }
 
+fn validate_postgres_client_key(key: &str) -> Result<(), TransferError> {
+    if Path::new(key.trim())
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "pk8" | "der" | "p12" | "pfx"
+            )
+        })
+    {
+        return Err(TransferError::DataGrip(
+            DataGripIssue::PostgresRequiresPemClientKey,
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlashUrlSyntax {
+    PostgresJdbc,
+    PostgresUri,
+    Other,
+}
+
 /// `host[:port][/database][?key=value&key=value...]`, or just a database name for PostgreSQL.
-fn parse_jdbc_slash(rest: &str, postgres: bool) -> Result<JdbcAuthority, TransferError> {
+fn parse_slash_url(rest: &str, syntax: SlashUrlSyntax) -> Result<JdbcAuthority, TransferError> {
+    let postgres = syntax != SlashUrlSyntax::Other;
     let (before_query, query) = split_once_char(rest, '?');
     let (authority, path) = match before_query.strip_prefix("//") {
         Some(authority) => split_once_char(authority, '/'),
         None if postgres => ("localhost", Some(before_query)),
         None => split_once_char(before_query, '/'),
     };
-    let authority = if postgres && authority.is_empty() {
+    // An empty authority (`mysql://user:pass@/db`, a common Unix-socket DSN style for
+    // Rails/PHP/Node clients) must not leave `host` empty — default it like libpq does for
+    // PostgreSQL instead of producing a connection profile that silently can't connect.
+    let authority = if authority.is_empty() {
         "localhost"
     } else {
         authority
@@ -1530,22 +1590,39 @@ fn parse_jdbc_slash(rest: &str, postgres: bool) -> Result<JdbcAuthority, Transfe
         .map(|value| value.trim_matches('/'))
         .filter(|value| !value.is_empty())
         .map(|value| {
-            if postgres {
+            if syntax == SlashUrlSyntax::PostgresJdbc {
                 decode_jdbc_form_component(value)
             } else {
                 decode_jdbc_component(value)
             }
         })
         .transpose()?;
-    let mut params = parse_jdbc_query_params(query.unwrap_or_default());
-    for (key, value) in params.iter_mut() {
-        // pgJDBC form-decodes every URL parameter, including certificate paths.
-        *value = if !postgres && matches!(key.as_str(), "sslrootcert" | "sslcert" | "sslkey") {
-            decode_jdbc_component(value)?
-        } else {
-            decode_jdbc_form_component(value)?
-        };
-    }
+    let query = query.unwrap_or_default();
+    let params = if syntax == SlashUrlSyntax::PostgresUri {
+        // libpq percent-decodes URI keys and values and preserves literal plus signs.
+        query
+            .split('&')
+            .filter(|pair| !pair.is_empty())
+            .map(|pair| {
+                let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+                Ok((
+                    decode_jdbc_component(key)?.to_ascii_lowercase(),
+                    decode_jdbc_component(value)?,
+                ))
+            })
+            .collect::<Result<_, TransferError>>()?
+    } else {
+        let mut params = parse_jdbc_query_params(query);
+        for (key, value) in &mut params {
+            // pgJDBC form-decodes every URL parameter, including certificate paths.
+            *value = if !postgres && matches!(key.as_str(), "sslrootcert" | "sslcert" | "sslkey") {
+                decode_jdbc_component(value)?
+            } else {
+                decode_jdbc_form_component(value)?
+            };
+        }
+        params
+    };
     Ok(JdbcAuthority {
         host,
         port,
@@ -1960,6 +2037,250 @@ fn truthy_param(value: Option<&String>) -> bool {
         value.map(|value| value.trim().to_ascii_lowercase()),
         Some(ref value) if matches!(value.as_str(), "1" | "true" | "yes" | "on")
     )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Connection URL paste (JDBC / R2DBC / plain DSN)
+// ---------------------------------------------------------------------------------------------
+
+/// Strip an optional `NAME=`/`export NAME=` environment-variable wrapper and surrounding quotes
+/// from a pasted `DATABASE_URL`-style line, leaving just the URL. The `=` before any `://` guard
+/// keeps a bare URL whose query string happens to contain `=` (every one does) from being
+/// mistaken for an assignment.
+fn connection_url_body(content: &str) -> &str {
+    let mut body = content.trim();
+    if let Some(rest) = body.strip_prefix("export ") {
+        body = rest.trim_start();
+    }
+    if let Some(eq) = body.find('=') {
+        let name = &body[..eq];
+        if !name.contains("://")
+            && !name.is_empty()
+            && name
+                .chars()
+                .next()
+                .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+            && name
+                .chars()
+                .all(|char| char.is_ascii_alphanumeric() || char == '_')
+        {
+            body = body[eq + 1..].trim_start();
+        }
+    }
+    let bytes = body.as_bytes();
+    match (bytes.first(), bytes.last()) {
+        (Some(b'"'), Some(b'"')) | (Some(b'\''), Some(b'\'')) if bytes.len() >= 2 => {
+            &body[1..body.len() - 1]
+        }
+        _ => body,
+    }
+}
+
+/// Map a connection URL's scheme (lowercased, with any `jdbc:`/`r2dbc:` wrapper and R2DBC
+/// pooling/failover modifier already stripped) to the engine it names. See the module doc comment
+/// for why this is narrower than [`datagrip_driver`]'s engine list.
+fn connection_url_driver(scheme: &str) -> Option<&'static str> {
+    match scheme {
+        "postgres" | "postgresql" => Some("postgresql"),
+        "mysql" => Some("mysql"),
+        "mariadb" => Some("mariadb"),
+        "clickhouse" | "clickhouses" => Some("clickhouse"),
+        _ => None,
+    }
+}
+
+/// R2DBC's own URL shape wraps the real driver name in a pooling/failover modifier
+/// (`r2dbc:pool:postgresql://...`, `r2dbc:postgresql:failover://...`); find the segment that
+/// isn't one of those modifiers.
+fn r2dbc_scheme(prefix: &str) -> Option<&str> {
+    const MODIFIERS: &[&str] = &["pool", "failover", "loadbalance", "replication"];
+    prefix.split(':').find(|segment| {
+        !MODIFIERS
+            .iter()
+            .any(|modifier| segment.eq_ignore_ascii_case(modifier))
+    })
+}
+
+/// Split a connection URL's authority (`[user[:password]@]host[:port][,host2...][/database]
+/// [?params]`, already past the scheme and its `://`) into userinfo and the
+/// `//host[:port][,...][/database][?params]` shape [`parse_slash_url`] expects — which, unlike a
+/// true JDBC URL, is never embedded with credentials.
+fn strip_url_userinfo(
+    authority_and_tail: &str,
+) -> Result<(String, Option<String>, String), TransferError> {
+    let boundary = authority_and_tail
+        .find(['/', '?'])
+        .unwrap_or(authority_and_tail.len());
+    let (authority, tail) = authority_and_tail.split_at(boundary);
+    let Some((userinfo, hostports)) = authority.rsplit_once('@') else {
+        return Ok((String::new(), None, format!("//{authority_and_tail}")));
+    };
+    let (username, password) = match userinfo.split_once(':') {
+        Some((user, password)) => (
+            decode_jdbc_component(user)?,
+            Some(decode_jdbc_component(password)?),
+        ),
+        None => (decode_jdbc_component(userinfo)?, None),
+    };
+    Ok((username, password, format!("//{hostports}{tail}")))
+}
+
+/// Parse a pasted database connection URL into exactly one connection, with no tree layout —
+/// mirroring a single DataGrip `<data-source>` paste.
+fn parse_connection_url(content: &str) -> Result<ParsedConnections, TransferError> {
+    let connection = connection_url_to_transfer(connection_url_body(content))?;
+    Ok(ParsedConnections {
+        connections: vec![connection],
+        ..ParsedConnections::default()
+    })
+}
+
+/// Case-insensitively strips `prefix` (an ASCII literal) from the start of `body`, the way
+/// [`looks_like_connection_url`] matches `jdbc:`/`r2dbc:` — so a non-lowercase prefix (e.g.
+/// `JDBC:...`, common when copied from Java config/docs) that was detected as pasteable still
+/// parses instead of falling through to the generic `scheme://` error.
+fn strip_prefix_ignore_ascii_case<'a>(body: &'a str, prefix: &str) -> Option<&'a str> {
+    let (head, tail) = body.split_at_checked(prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then_some(tail)
+}
+
+fn connection_url_to_transfer(body: &str) -> Result<TransferConnection, TransferError> {
+    let not_recognized = || {
+        TransferError::Parse("not a recognized or supported database connection URL".to_string())
+    };
+
+    let (scheme, after_scheme) =
+        if let Some(after_jdbc) = strip_prefix_ignore_ascii_case(body, "jdbc:") {
+            after_jdbc.split_once("://").ok_or_else(not_recognized)?
+        } else if let Some(after_r2dbc) = strip_prefix_ignore_ascii_case(body, "r2dbc:") {
+            let (prefix, authority) = after_r2dbc.split_once("://").ok_or_else(not_recognized)?;
+            let scheme = r2dbc_scheme(prefix).ok_or_else(not_recognized)?;
+            (scheme, authority)
+        } else {
+            body.split_once("://").ok_or_else(not_recognized)?
+        };
+    let lower_scheme = scheme.to_ascii_lowercase();
+    let secure_clickhouse = lower_scheme == "clickhouses";
+    let driver = connection_url_driver(&lower_scheme).ok_or_else(not_recognized)?;
+    let r2dbc = strip_prefix_ignore_ascii_case(body, "r2dbc:").is_some();
+    let syntax = match driver {
+        "postgresql" if !r2dbc && strip_prefix_ignore_ascii_case(body, "jdbc:").is_none() => {
+            SlashUrlSyntax::PostgresUri
+        }
+        "postgresql" => SlashUrlSyntax::PostgresJdbc,
+        _ => SlashUrlSyntax::Other,
+    };
+
+    let (mut username, mut password, rest) = strip_url_userinfo(after_scheme)?;
+    let parsed = parse_slash_url(&rest, syntax)?;
+    let mut params = parsed.params;
+    if driver == "postgresql" && params.contains_key("hostaddr") {
+        return Err(TransferError::UnsupportedPostgresHostaddr);
+    }
+    if driver == "postgresql"
+        && r2dbc
+        && let Some(mode) = params.get_mut("sslmode")
+    {
+        *mode = mode.replace('_', "-");
+    }
+
+    let mut host = parsed.host;
+    if let Some(literal) = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+    {
+        host = literal.to_owned();
+    }
+    if username.is_empty() {
+        username = params.get("user").cloned().unwrap_or_default();
+    }
+    if password.is_none() {
+        password = params.get("password").cloned();
+    }
+    let database = parsed
+        .database
+        .or_else(|| (driver == "postgresql" && !username.is_empty()).then(|| username.clone()));
+
+    let mut settings = ConnectionOptions::default();
+    settings.tls.mode = match driver {
+        "postgresql" => jdbc_postgres_tls_mode(&params)?,
+        "mysql" => jdbc_mysql_tls_mode(&params)?,
+        "mariadb" => {
+            if params.contains_key("sslmode")
+                || params.contains_key("usessl")
+                || params.contains_key("ssl")
+            {
+                jdbc_mariadb_tls_mode(&params, None)?
+            } else {
+                // No TLS hint at all: default to opportunistic TLS like a bare MySQL DSN,
+                // not `jdbc_mariadb_tls_mode`'s own no-version default (verified TLS, chosen
+                // for DataGrip imports of an already-connected Connector/J 4.0+ driver).
+                TlsMode::Preferred
+            }
+        }
+        "clickhouse"
+            if secure_clickhouse
+                || truthy_param(params.get("ssl").or_else(|| params.get("secure"))) =>
+        {
+            TlsMode::VerifyIdentity
+        }
+        _ => TlsMode::Disabled,
+    };
+    if let Some(ca) = params.get("sslrootcert") {
+        settings.tls.ca = ca.clone();
+        // libpq verifies the CA in require mode when its root CA file exists. Keep that
+        // verification enabled for an explicit CA path, even if it is unavailable at import.
+        if syntax == SlashUrlSyntax::PostgresUri
+            && settings.tls.mode == TlsMode::Required
+            && !ca.trim().is_empty()
+        {
+            settings.tls.mode = TlsMode::VerifyCa;
+        }
+    }
+    if let Some(cert) = params.get("sslcert") {
+        settings.tls.cert = cert.clone();
+    }
+    if let Some(key) = params.get("sslkey") {
+        if driver == "postgresql" {
+            validate_postgres_client_key(key)?;
+        }
+        settings.tls.key = key.clone();
+    }
+    if let Some(seconds) = params
+        .get("connect_timeout")
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|seconds| *seconds > 0)
+    {
+        settings.connect_timeout = Some(seconds);
+    }
+
+    let name = database
+        .clone()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| host.clone());
+
+    // The engine's registered default port (8123) is for plain HTTP.
+    let port = parsed.port.unwrap_or(
+        if driver == "clickhouse" && settings.tls.mode == TlsMode::VerifyIdentity {
+            8443
+        } else {
+            0
+        },
+    );
+
+    Ok(TransferConnection {
+        id: None,
+        name,
+        driver: driver.to_string(),
+        host,
+        port,
+        username,
+        database,
+        options: BTreeMap::new(),
+        settings,
+        password,
+        color: None,
+    })
 }
 
 /// Expand known DataGrip path macros using the import's filesystem context. Any `$NAME$` token
@@ -3260,5 +3581,258 @@ mod tests {
         assert_eq!(parsed.connections[0].database, Some("appdb".to_string()));
         assert_eq!(parsed.connections[1].name, "otherdb@localhost");
         assert_eq!(parsed.connections[1].database, Some("otherdb".to_string()));
+    }
+
+    #[test]
+    fn connection_url_is_detected_in_jdbc_r2dbc_and_dsn_forms() {
+        assert!(looks_like_connection_url("jdbc:postgresql://host:5432/db"));
+        assert!(looks_like_connection_url(
+            "r2dbc:postgresql:failover://host1,host2/db"
+        ));
+        assert!(looks_like_connection_url("postgresql://host/db"));
+        assert!(looks_like_connection_url(
+            r#"DATABASE_URL="postgresql://host/db""#
+        ));
+        assert!(looks_like_connection_url(
+            "export DATABASE_URL=postgresql://host/db"
+        ));
+        assert!(!looks_like_connection_url("select 1;"));
+        assert!(!looks_like_connection_url(""));
+        assert!(!looks_like_connection_url(
+            "#DataSourceSettings#\n#BEGIN#\n<data-source/>\n#END#\n"
+        ));
+    }
+
+    #[test]
+    fn connection_url_parses_a_database_url_env_line_with_tls_and_timeout() {
+        let text = r#"DATABASE_URL="postgresql://maniacs2_runtime@os.brn.pw:15432/maniacs2?sslmode=verify-full&sslrootcert=%2Fopt%2Fmaniacs2%2Ftls%2Fserver-ca.crt&sslcert=%2Fopt%2Fmaniacs2%2Ftls%2Fruntime.crt&sslkey=%2Fopt%2Fmaniacs2%2Ftls%2Fruntime.key&connect_timeout=10""#;
+        let parsed = parse(text, SourceFormat::ConnectionUrl).unwrap();
+        assert_eq!(parsed.connections.len(), 1);
+        let connection = &parsed.connections[0];
+        assert_eq!(connection.driver, "postgresql");
+        assert_eq!(connection.host, "os.brn.pw");
+        assert_eq!(connection.port, 15432);
+        assert_eq!(connection.database, Some("maniacs2".to_string()));
+        assert_eq!(connection.username, "maniacs2_runtime");
+        assert_eq!(connection.password, None);
+        assert_eq!(connection.name, "maniacs2");
+        assert_eq!(connection.settings.tls.mode, TlsMode::VerifyIdentity);
+        assert_eq!(
+            connection.settings.tls.ca,
+            "/opt/maniacs2/tls/server-ca.crt"
+        );
+        assert_eq!(
+            connection.settings.tls.cert,
+            "/opt/maniacs2/tls/runtime.crt"
+        );
+        assert_eq!(connection.settings.tls.key, "/opt/maniacs2/tls/runtime.key");
+        assert_eq!(connection.settings.connect_timeout, Some(10));
+    }
+
+    #[test]
+    fn connection_url_plain_postgres_require_preserves_explicit_ca_verification() {
+        for (url, mode, ca) in [
+            (
+                "postgresql://host/db?sslmode=require&sslrootcert=/certs/root.pem",
+                TlsMode::VerifyCa,
+                "/certs/root.pem",
+            ),
+            (
+                "jdbc:postgresql://host/db?sslmode=require&sslrootcert=/certs/root.pem",
+                TlsMode::Required,
+                "/certs/root.pem",
+            ),
+            (
+                "postgresql://host/db?sslmode=require",
+                TlsMode::Required,
+                "",
+            ),
+        ] {
+            let parsed = parse(url, SourceFormat::ConnectionUrl).unwrap();
+            let tls = &parsed.connections[0].settings.tls;
+            assert_eq!(tls.mode, mode, "{url}");
+            assert_eq!(tls.ca, ca, "{url}");
+        }
+    }
+
+    #[test]
+    fn connection_url_rejects_postgres_hostaddr() {
+        for url in [
+            "postgresql://remote.example/db?hostaddr=127.0.0.1&sslmode=verify-full",
+            "postgresql:///db?host%61ddr=127.0.0.1",
+        ] {
+            assert!(matches!(
+                parse(url, SourceFormat::ConnectionUrl),
+                Err(TransferError::UnsupportedPostgresHostaddr)
+            ));
+        }
+    }
+
+    #[test]
+    fn connection_url_preserves_plain_postgres_plus_signs() {
+        let parsed = parse(
+            "postgresql://host/sales+archive%2B2026?password=a+b%2Bc&sslrootcert=/ca+root.pem",
+            SourceFormat::ConnectionUrl,
+        )
+        .unwrap();
+        let connection = &parsed.connections[0];
+        assert_eq!(connection.database.as_deref(), Some("sales+archive+2026"));
+        assert_eq!(connection.password.as_deref(), Some("a+b+c"));
+        assert_eq!(connection.settings.tls.ca, "/ca+root.pem");
+    }
+
+    #[test]
+    fn connection_url_diagnoses_unsupported_postgres_client_keys() {
+        for key in ["client%2Epk8", "client.DER", "client.p12", "client.pfx"] {
+            let url = format!("jdbc:postgresql://host/db?sslmode=verify-full&sslkey=/certs/{key}");
+            assert!(matches!(
+                parse(&url, SourceFormat::ConnectionUrl),
+                Err(TransferError::DataGrip(
+                    DataGripIssue::PostgresRequiresPemClientKey
+                ))
+            ));
+        }
+    }
+
+    #[test]
+    fn connection_url_parses_a_bare_jdbc_postgresql_url() {
+        let parsed = parse(
+            "jdbc:postgresql://10.10.90.92:5432/cpg_alicia_merchant_mapping",
+            SourceFormat::ConnectionUrl,
+        )
+        .unwrap();
+        let connection = &parsed.connections[0];
+        assert_eq!(connection.driver, "postgresql");
+        assert_eq!(connection.host, "10.10.90.92");
+        assert_eq!(connection.port, 5432);
+        assert_eq!(
+            connection.database,
+            Some("cpg_alicia_merchant_mapping".to_string())
+        );
+        assert!(connection.username.is_empty());
+        assert_eq!(connection.password, None);
+    }
+
+    #[test]
+    fn connection_url_prefix_detection_matches_parsing_case_insensitively() {
+        for url in [
+            "JDBC:postgresql://host/db",
+            "Jdbc:postgresql://host/db",
+            "R2DBC:postgresql://host/db",
+            "R2dbc:postgresql:failover://host/db",
+        ] {
+            assert!(looks_like_connection_url(url), "{url}");
+            let parsed = parse(url, SourceFormat::ConnectionUrl).unwrap();
+            assert_eq!(parsed.connections[0].driver, "postgresql", "{url}");
+        }
+    }
+
+    #[test]
+    fn connection_url_defaults_host_when_authority_is_empty() {
+        for (url, driver) in [
+            ("mysql://user:pass@/mydb", "mysql"),
+            ("mariadb://user:pass@/mydb", "mariadb"),
+            ("clickhouse://user:pass@/mydb", "clickhouse"),
+        ] {
+            let parsed = parse(url, SourceFormat::ConnectionUrl).unwrap();
+            let connection = &parsed.connections[0];
+            assert_eq!(connection.driver, driver, "{url}");
+            assert_eq!(connection.host, "localhost", "{url}");
+            assert_eq!(connection.database, Some("mydb".to_string()), "{url}");
+        }
+    }
+
+    #[test]
+    fn connection_url_parses_r2dbc_failover_using_only_the_first_host() {
+        let parsed = parse(
+            "r2dbc:postgresql:failover://user:foo@host1:5433,host2:5432,host3/dbname?targetServerType=primary",
+            SourceFormat::ConnectionUrl,
+        )
+        .unwrap();
+        let connection = &parsed.connections[0];
+        assert_eq!(connection.driver, "postgresql");
+        assert_eq!(connection.host, "host1");
+        assert_eq!(connection.port, 5433);
+        assert_eq!(connection.database, Some("dbname".to_string()));
+        assert_eq!(connection.username, "user");
+        assert_eq!(connection.password, Some("foo".to_string()));
+    }
+
+    #[test]
+    fn connection_url_accepts_postgres_r2dbc_verification_modes() {
+        for (mode, expected) in [
+            ("VERIFY_FULL", TlsMode::VerifyIdentity),
+            ("VERIFY_CA", TlsMode::VerifyCa),
+        ] {
+            let url = format!("r2dbc:postgresql://host/db?sslMode={mode}");
+            let parsed = parse(&url, SourceFormat::ConnectionUrl).unwrap();
+            assert_eq!(parsed.connections[0].settings.tls.mode, expected);
+        }
+    }
+
+    #[test]
+    fn connection_url_rejects_unsupported_engines_and_garbage() {
+        assert!(matches!(
+            parse(
+                "jdbc:sqlserver://host:1433;databaseName=db",
+                SourceFormat::ConnectionUrl
+            ),
+            Err(TransferError::Parse(_))
+        ));
+        assert!(matches!(
+            parse("not a url at all", SourceFormat::ConnectionUrl),
+            Err(TransferError::Parse(_))
+        ));
+    }
+
+    #[test]
+    fn connection_url_clickhouse_tls_defaults_to_https_port() {
+        for (url, port) in [
+            ("clickhouses://host/db", 8443),
+            ("jdbc:clickhouse://host/db?ssl=true", 8443),
+            ("clickhouse://host/db?secure=true", 8443),
+            ("jdbc:clickhouse://host:9443/db?ssl=true", 9443),
+        ] {
+            let parsed = parse(url, SourceFormat::ConnectionUrl).unwrap();
+            let connection = &parsed.connections[0];
+            assert_eq!(connection.driver, "clickhouse");
+            assert_eq!(connection.port, port, "{url}");
+            assert_eq!(
+                connection.settings.tls.mode,
+                TlsMode::VerifyIdentity,
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn connection_url_clickhouse_plain_scheme_stays_unencrypted_by_default() {
+        let parsed = parse("clickhouse://host/db", SourceFormat::ConnectionUrl).unwrap();
+        let connection = &parsed.connections[0];
+        assert_eq!(connection.port, 0);
+        assert_eq!(connection.settings.tls.mode, TlsMode::Disabled);
+    }
+
+    #[test]
+    fn connection_url_reads_a_password_passed_as_a_query_parameter() {
+        let parsed = parse(
+            "clickhouse://host:8123/db?user=default&password=secret",
+            SourceFormat::ConnectionUrl,
+        )
+        .unwrap();
+        let connection = &parsed.connections[0];
+        assert_eq!(connection.username, "default");
+        assert_eq!(connection.password, Some("secret".to_string()));
+    }
+
+    #[test]
+    fn connection_url_bare_mariadb_dsn_defaults_to_preferred_tls_like_mysql() {
+        let parsed = parse(
+            "mariadb://user:pass@host:3306/db",
+            SourceFormat::ConnectionUrl,
+        )
+        .unwrap();
+        let connection = &parsed.connections[0];
+        assert_eq!(connection.settings.tls.mode, TlsMode::Preferred);
     }
 }
