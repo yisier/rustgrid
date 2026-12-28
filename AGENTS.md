@@ -225,7 +225,7 @@ never in UI code) and **small install size is a hard requirement**.
 - **Toolbars** are flat ghost icon+label items with thin separators (`ui::toolbar_item`: 16px
   icon/12px label); push buttons (`win_button`/`dialog_button`) belong in dialogs.
 - **Grid header** optionally shows type (数据) then comment (`grid_show_types`/`grid_show_comments`,
-  both off by default) as muted 10px lines; header grows `GRID_HEADER_LINE_HEIGHT` (14px) per
+  types on and comments off by default) as muted 10px lines; header grows `GRID_HEADER_LINE_HEIGHT` (14px) per
   line and truncates with hover tooltip. Date picker positions from `header_height`.
 - **Copyable read-only text**: `SelectableText` drag-selects but Ctrl+C only reaches it when
   focused; render copyable previews via read-only `ui::SqlEditor` (owns Copy + highlighting).
