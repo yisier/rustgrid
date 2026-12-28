@@ -4,7 +4,8 @@
 
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime};
 use rustgrid_core::{
-    CellValue, FilterCondition, FilterConjunction, FilterNode, FilterOperator, PageRequest,
+    CellValue, ColumnInfo, FilterCondition, FilterConjunction, FilterNode, FilterOperator,
+    PageRequest,
 };
 use tiberius::{ColumnData, FromSql, Row};
 
@@ -457,6 +458,58 @@ fn has_sql_content(fragment: &str) -> bool {
     false
 }
 
+/// The major version from a SQL Server product version string (`10.50.4000.0` → 10).
+pub(crate) fn server_major_version(version: &str) -> Option<u16> {
+    version.trim().split('.').next()?.trim().parse::<u16>().ok()
+}
+
+/// The page statement for a server that cannot use `OFFSET … FETCH NEXT` (SQL Server 2008 R2 and
+/// older). `ROW_NUMBER()` numbers rows in the page's order inside a derived table, and the outer
+/// query slices that numbering while selecting only the table's own columns (so the helper column
+/// never leaks into the grid).
+pub(crate) fn row_number_page_sql(
+    qualified: &str,
+    columns: &[ColumnInfo],
+    where_clause: &str,
+    order_clause: &str,
+    offset: u64,
+    limit: u64,
+) -> String {
+    let projection = columns
+        .iter()
+        .map(|column| quote_identifier(&column.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let projection = if projection.is_empty() {
+        "*".to_string()
+    } else {
+        projection
+    };
+    let order = order_clause.trim();
+    let order = if order.is_empty() {
+        "ORDER BY (SELECT NULL)"
+    } else {
+        order
+    };
+    // Keep the helper column name distinct from every table column so the outer query can
+    // reference it unambiguously even on a table that already has such a column.
+    let mut row_number_name = "__rg_row_number".to_string();
+    while columns
+        .iter()
+        .any(|column| column.name.eq_ignore_ascii_case(&row_number_name))
+    {
+        row_number_name.push('_');
+    }
+    let row_number = quote_identifier(&row_number_name);
+    let end = offset.saturating_add(limit);
+    format!(
+        "SELECT {projection} FROM (SELECT {projection}, \
+         ROW_NUMBER() OVER ({order}) AS {row_number} FROM {qualified}{where_clause}) \
+         AS [__rg_paged] WHERE {row_number} > {offset} AND {row_number} <= {end} \
+         ORDER BY {row_number}"
+    )
+}
+
 /// The `ORDER BY` clause for a page. `OFFSET`/`FETCH` requires an ordering; when none is
 /// requested the caller supplies `ORDER BY (SELECT NULL)`.
 pub(crate) fn order_clause(page: &PageRequest) -> String {
@@ -827,6 +880,55 @@ mod tests {
         }]);
         assert_eq!(order_clause(&page), " ORDER BY [name] DESC");
         assert_eq!(order_clause(&PageRequest::new(0, 10)), "");
+    }
+
+    #[test]
+    fn product_version_reads_the_engine_major_version() {
+        assert_eq!(server_major_version("10.50.4000.0"), Some(10));
+        assert_eq!(server_major_version("10.0.1600.22"), Some(10));
+        assert_eq!(server_major_version("9.00.5000.00"), Some(9));
+        assert_eq!(server_major_version("11.0.2100.60"), Some(11));
+        assert_eq!(server_major_version("15.0.2000.5"), Some(15));
+        assert_eq!(server_major_version(""), None);
+        assert_eq!(server_major_version("unknown"), None);
+    }
+
+    fn test_column(name: &str) -> ColumnInfo {
+        ColumnInfo {
+            name: name.to_string(),
+            data_type: "int".to_string(),
+            nullable: true,
+            primary_key: false,
+            auto_increment: false,
+            generated: false,
+            comment: String::new(),
+        }
+    }
+
+    #[test]
+    fn row_number_page_sql_slices_without_offset_fetch() {
+        let columns = vec![test_column("id"), test_column("name")];
+        let sql = row_number_page_sql(
+            "[app].[dbo].[users]",
+            &columns,
+            " WHERE [name] = @P1",
+            " ORDER BY [id]",
+            40,
+            20,
+        );
+        assert_eq!(
+            sql,
+            "SELECT [id], [name] FROM (SELECT [id], [name], ROW_NUMBER() OVER (ORDER BY [id]) \
+             AS [__rg_row_number] FROM [app].[dbo].[users] WHERE [name] = @P1) AS [__rg_paged] \
+             WHERE [__rg_row_number] > 40 AND [__rg_row_number] <= 60 \
+             ORDER BY [__rg_row_number]"
+        );
+        assert!(!sql.contains("OFFSET"));
+        assert!(!sql.contains("FETCH"));
+        // A missing order still gets a valid window ordering instead of the modern clause's
+        // `ORDER BY` placement after `WHERE`.
+        let unordered = row_number_page_sql("[t]", &columns, "", "", 0, 1000);
+        assert!(unordered.contains("ROW_NUMBER() OVER (ORDER BY (SELECT NULL))"));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 
 use async_trait::async_trait;
 use futures_util::TryStreamExt;
@@ -19,7 +20,8 @@ use tiberius::{QueryItem, Row, ToSql};
 use crate::driver::map_query_error;
 use crate::helpers::{
     decode_cell, filter_clause, is_dml, leading_keyword, order_clause, qualified_name,
-    quote_identifier, quote_literal, render_literal, returns_result_set, split_statements,
+    quote_identifier, quote_literal, render_literal, returns_result_set, row_number_page_sql,
+    server_major_version, split_statements,
 };
 use crate::pool::{ConnectionManager, SqlClient};
 use crate::user;
@@ -34,6 +36,9 @@ pub struct SqlServerConnection {
     /// refused. The TDS `ApplicationIntent=ReadOnly` login flag is only a routing hint, so the
     /// driver enforces read-only itself.
     read_only: bool,
+    /// The server's engine major version (10 = SQL Server 2008/2008 R2), probed once on the
+    /// first page fetch. `OFFSET … FETCH NEXT` paging needs 11 (SQL Server 2012) or newer.
+    server_major: OnceLock<Option<u16>>,
     /// The tunnel forwarding this connection, kept alive for as long as the connection is.
     _tunnel: Option<rustgrid_tunnel::Tunnel>,
 }
@@ -47,6 +52,7 @@ impl SqlServerConnection {
         Self {
             pool,
             read_only,
+            server_major: OnceLock::new(),
             _tunnel: tunnel,
         }
     }
@@ -89,6 +95,35 @@ impl SqlServerConnection {
                 CellValue::Null => None,
                 other => Some(other.as_display()),
             }))
+    }
+
+    /// The server's engine major version, read once from `SERVERPROPERTY('ProductVersion')`.
+    async fn server_major_version(&self) -> Option<u16> {
+        if let Some(major) = self.server_major.get() {
+            return *major;
+        }
+        let version = self
+            .scalar_text(
+                None,
+                "SELECT CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(128))",
+                &[],
+            )
+            .await
+            .ok()
+            .flatten();
+        let major = version.as_deref().and_then(server_major_version);
+        let _ = self.server_major.set(major);
+        major
+    }
+
+    /// Whether a page query must use `ROW_NUMBER()` instead of `OFFSET … FETCH NEXT`. SQL Server
+    /// 2008 R2 and older reject the latter (it arrived in 2012 / engine major 11). Database
+    /// compatibility level does not gate the syntax, so only the engine version matters.
+    async fn needs_row_number_paging(&self) -> bool {
+        // Unknown version: keep the modern syntax, matching the previous behavior.
+        self.server_major_version()
+            .await
+            .is_some_and(|major| major < 11)
     }
 
     /// Resolve a possibly schema-qualified object name into `(schema, bare_name)`.
@@ -540,12 +575,23 @@ impl Connection for SqlServerConnection {
             order_clause(&page)
         };
 
-        let sql = format!(
-            "SELECT * FROM {qualified}{where_clause}{order} \
-             OFFSET {} ROWS FETCH NEXT {} ROWS ONLY",
-            page.offset(),
-            page.page_size
-        );
+        let sql = if self.needs_row_number_paging().await {
+            row_number_page_sql(
+                &qualified,
+                &columns,
+                &where_clause,
+                &order,
+                page.offset(),
+                page.page_size,
+            )
+        } else {
+            format!(
+                "SELECT * FROM {qualified}{where_clause}{order} \
+                 OFFSET {} ROWS FETCH NEXT {} ROWS ONLY",
+                page.offset(),
+                page.page_size
+            )
+        };
         let result = self.run(None, &sql, &filter_params).await?;
         let spatial_kinds: Vec<Option<bool>> = columns
             .iter()
