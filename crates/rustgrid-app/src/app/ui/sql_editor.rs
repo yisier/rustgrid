@@ -1100,6 +1100,64 @@ mod tests {
         assert_eq!(copied, selected, "Ctrl+C should copy the selected script");
     }
 
+    /// Issue #152: double-clicking Chinese text in the SQL editor must select the whole run of
+    /// characters, not just the single character under the pointer.
+    #[gpui_kit::test]
+    fn double_click_selects_the_whole_chinese_phrase(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let sql = "SELECT '用户登录失败' FROM t";
+        let harness = cx.update(|cx| {
+            let harness = cx.new(|cx| PreviewHarness {
+                editor: cx.new(|cx| {
+                    SqlEditor::new(cx).options(SqlEditorOptions {
+                        language: "sql".into(),
+                        font_family: "Consolas".into(),
+                        font_size: 12.0,
+                        line_number: false,
+                        readonly: false,
+                    })
+                }),
+            });
+            harness.update(cx, |harness, cx| {
+                harness
+                    .editor
+                    .update(cx, |editor, cx| editor.set_text(sql, cx));
+            });
+            harness
+        });
+        let (handle, harness) =
+            crate::app::open_test_window(cx, size(px(800.0), px(600.0)), harness);
+        let mut cx = VisualTestContext::from_window(handle, cx);
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        // Anywhere inside the string literal's Chinese run; each character is ~12px wide after
+        // the ASCII prefix and padding.
+        let position = point(px(90.), px(24.));
+        let modifiers = Modifiers::default();
+        cx.simulate_event(MouseDownEvent {
+            position,
+            modifiers,
+            button: MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position,
+            modifiers,
+            button: MouseButton::Left,
+            click_count: 2,
+        });
+        let selected = cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let editor = harness.read(cx).editor.clone();
+            let editor = editor.read(cx);
+            let (start, end) = editor.selected_range(cx);
+            editor.live_text(cx)[start..end].to_string()
+        });
+        assert_eq!(selected, "用户登录失败");
+    }
+
     #[gpui_kit::test]
     fn on_change_fires_for_the_first_edit_after_set_text(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
