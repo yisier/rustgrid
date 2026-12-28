@@ -409,3 +409,49 @@ async fn socks5_connect(
 
     Ok(stream)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ssh_config_keeps_modern_algorithms_first_and_appends_legacy_fallbacks() {
+        let config = ssh_client_config();
+        let defaults = russh::Preferred::default();
+
+        assert_eq!(
+            &config.preferred.kex[..defaults.kex.len()],
+            &defaults.kex[..]
+        );
+        assert_eq!(
+            &config.preferred.cipher[..defaults.cipher.len()],
+            &defaults.cipher[..]
+        );
+        assert_eq!(
+            &config.preferred.mac[..defaults.mac.len()],
+            &defaults.mac[..]
+        );
+
+        for name in [
+            russh::kex::ECDH_SHA2_NISTP256,
+            russh::kex::DH_G14_SHA1,
+            russh::kex::DH_GEX_SHA1,
+            russh::kex::DH_G1_SHA1,
+        ] {
+            assert!(config.preferred.kex.contains(&name), "missing kex {name:?}");
+        }
+        for name in [
+            russh::cipher::AES_128_CBC,
+            russh::cipher::AES_192_CBC,
+            russh::cipher::AES_256_CBC,
+        ] {
+            assert!(
+                config.preferred.cipher.contains(&name),
+                "missing cipher {name:?}"
+            );
+        }
+        for name in [russh::mac::HMAC_SHA1, russh::mac::HMAC_SHA1_ETM] {
+            assert!(config.preferred.mac.contains(&name), "missing mac {name:?}");
+        }
+    }
+}
