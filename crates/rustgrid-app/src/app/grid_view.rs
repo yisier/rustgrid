@@ -210,7 +210,7 @@ impl GridView {
             field_filter_drag: None,
             field_filter_anchor: Rc::new(RefCell::new(Point::default())),
             grid_pane_bounds: Rc::new(RefCell::new(Bounds::default())),
-            field_filter_active: 0,
+            field_filter_active: None,
             field_filter_scroll: ScrollHandle::new(),
             status_sql_focus: cx.focus_handle(),
             status_sql_layout: TextLayout::default(),
@@ -1445,10 +1445,16 @@ impl Render for GridView {
                 }))
                 // Keyboard commands (keymap): F5 refresh and the spreadsheet jumps.
                 .on_action(cx.listener(|this, _: &GridRefresh, _window, cx| this.refresh(cx)))
-                .on_action(cx.listener(|this, _: &GridFind, _window, cx| this.open_grid_find(cx)))
                 .on_action(
-                    cx.listener(|this, _: &GridFields, _window, cx| this.toggle_field_filter(cx)),
+                    cx.listener(|this, _: &GridFind, window, cx| this.toggle_grid_find(window, cx)),
                 )
+                .on_action(cx.listener(|this, _: &GridFields, window, cx| {
+                    if this.field_filter_open {
+                        this.dismiss_field_filter(window, cx);
+                    } else {
+                        this.toggle_field_filter(cx);
+                    }
+                }))
                 .on_action(cx.listener(|this, _: &GridFindNext, _window, cx| this.find_next(cx)))
                 .on_action(cx.listener(|this, _: &GridFindPrev, _window, cx| this.find_prev(cx)))
                 .on_action(cx.listener(|this, _: &GridInsertRow, window, cx| {

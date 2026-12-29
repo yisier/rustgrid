@@ -544,16 +544,6 @@ impl GridView {
         cx.notify();
     }
 
-    /// Ctrl+F while the find box itself already has focus: keep its query and just select it.
-    pub(super) fn focus_grid_find(&mut self, cx: &mut Context<'_, Self>) {
-        if self.is_key_page() {
-            return;
-        }
-        self.find.open = true;
-        self.find.focus_search_pending = true;
-        cx.notify();
-    }
-
     fn selected_find_text(&self, cx: &Context<'_, Self>) -> Option<String> {
         // Text selected inside a cell editor (or the read-only viewer) is the most explicit seed.
         if let Some(editor) = self.cell_editor.as_ref()
@@ -1005,7 +995,9 @@ impl GridView {
             .border_b_1()
             .border_color(rgb(theme.border))
             .key_context(GRID_CONTEXT)
-            .on_action(cx.listener(|this, _: &GridFind, _window, cx| this.focus_grid_find(cx)))
+            .on_action(
+                cx.listener(|this, _: &GridFind, window, cx| this.toggle_grid_find(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &GridFindNext, _window, cx| this.find_next(cx)))
             .on_action(cx.listener(|this, _: &GridFindPrev, _window, cx| this.find_prev(cx)))
             .child(ui::find_bar_list().child(panel))

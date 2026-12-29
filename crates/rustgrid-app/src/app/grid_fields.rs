@@ -39,8 +39,9 @@ pub(super) fn make_field_filter_search_input(
             .on_change(Rc::new(move |text, _window, cx| {
                 let _ = change.update(cx, |grid, cx| {
                     grid.field_filter_search = text.to_string();
-                    // A narrowed list starts its keyboard highlight over from the first match.
-                    grid.field_filter_active = 0;
+                    // A narrowed list starts with no keyboard highlight; Down picks the first
+                    // match, Enter jumps to it.
+                    grid.field_filter_active = None;
                     grid.field_filter_scroll.set_offset(Point::default());
                     cx.notify();
                 });
@@ -114,7 +115,7 @@ impl GridView {
         let input = self.field_filter_search_input.clone();
         input.update(cx, |input, cx| input.set_text(String::new(), cx));
         self.field_filter_drag = None;
-        self.field_filter_active = 0;
+        self.field_filter_active = None;
         self.field_filter_scroll.set_offset(Point::default());
         self.field_filter_open = true;
         self.field_filter_focus_pending = true;
@@ -293,28 +294,31 @@ impl GridView {
             .collect()
     }
 
-    /// Move the highlighted jump target with Up (`down == false`) or Down, keeping it in view.
+    /// Move the highlighted jump target with Up (`down == false`) or Down, keeping it in view. The
+    /// highlight only appears once the keyboard navigates: the first Down picks the first target,
+    /// the first Up picks the last.
     pub(super) fn field_filter_move_active(&mut self, down: bool, cx: &mut Context<'_, Self>) {
         let rows = self.field_filter_rows();
         let targets = Self::field_filter_jump_targets(&rows);
         if targets.is_empty() {
-            self.field_filter_active = 0;
+            self.field_filter_active = None;
             return;
         }
         let last = targets.len() - 1;
-        let active = self.field_filter_active.min(last);
-        self.field_filter_active = if down {
-            (active + 1).min(last)
-        } else {
-            active.saturating_sub(1)
+        let active = match (self.field_filter_active, down) {
+            (Some(active), true) => (active.min(last) + 1).min(last),
+            (Some(active), false) => active.min(last).saturating_sub(1),
+            (None, true) => 0,
+            (None, false) => last,
         };
+        self.field_filter_active = Some(active);
         // Jump targets skip rows hidden by the applied layout, so scroll by rendered row index.
-        self.field_filter_scroll
-            .scroll_to_item(targets[self.field_filter_active]);
+        self.field_filter_scroll.scroll_to_item(targets[active]);
         cx.notify();
     }
 
-    /// Jump to the highlighted field (Enter in the search field).
+    /// Jump to the highlighted field (Enter in the search field; with no keyboard highlight, the
+    /// first jump target).
     pub(super) fn field_filter_jump_active(
         &mut self,
         window: &mut Window,
@@ -324,6 +328,7 @@ impl GridView {
         let targets = Self::field_filter_jump_targets(&rows);
         let active = self
             .field_filter_active
+            .unwrap_or(0)
             .min(targets.len().saturating_sub(1));
         let Some(col) = targets
             .get(active)
@@ -333,6 +338,13 @@ impl GridView {
             return;
         };
         self.field_filter_jump_to_col(col, window, cx);
+    }
+
+    /// Close the popup and hand the keyboard back to the grid (the 字段 shortcut again while the
+    /// popup is open, or Esc from its search field).
+    pub(super) fn dismiss_field_filter(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.close_field_filter(cx);
+        window.focus(&self.focus, cx);
     }
 
     /// 全选: show the fields the search currently lists (every field when the search is empty),
@@ -559,12 +571,11 @@ impl GridView {
         let weak = self.self_weak.clone();
         let rows = self.field_filter_rows();
         let targets = Self::field_filter_jump_targets(&rows);
-        let active_row = targets
-            .get(
-                self.field_filter_active
-                    .min(targets.len().saturating_sub(1)),
-            )
-            .copied();
+        let active_row = self.field_filter_active.and_then(|active| {
+            targets
+                .get(active.min(targets.len().saturating_sub(1)))
+                .copied()
+        });
         let total = if jump_only {
             self.state.visible_columns
         } else {
@@ -716,7 +727,6 @@ impl GridView {
                 label = label
                     .cursor_pointer()
                     .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
-                    .tooltip(ui::text_tooltip(t!("grid.field_filter_jump").to_string()))
                     .on_click(cx.listener(move |this, _event, window, cx| {
                         this.field_filter_jump_to_col(col, window, cx);
                     }));
@@ -766,12 +776,26 @@ impl GridView {
                     .child(format!("{visible_total}/{total}")),
             );
 
-        // The layout-editing footer belongs to table grids only; a query result's picker is
-        // jump-only (Esc, click-away or clicking a field closes it).
-        let footer = if jump_only {
-            None
-        } else {
-            Some(
+        // The hint line lives in the footer for both modes: the row tooltip that used to explain
+        // the jump was painted under this deferred panel, so it was invisible.
+        let hint = div()
+            .px_2()
+            .pt_1()
+            .flex_none()
+            .text_size(px(11.0))
+            .text_color(rgb(theme.text_muted))
+            .child(t!("grid.field_filter_jump_hint").to_string());
+        let mut footer = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .border_t_1()
+            .border_color(rgb(theme.border))
+            .child(hint);
+        if !jump_only {
+            // The layout-editing actions belong to table grids only; a query result's picker is
+            // jump-only (Esc, click-away or clicking a field closes it).
+            footer = footer.child(
                 div()
                     .flex()
                     .flex_row()
@@ -781,8 +805,6 @@ impl GridView {
                     .px_2()
                     .py_1()
                     .flex_none()
-                    .border_t_1()
-                    .border_color(rgb(theme.border))
                     .child(
                         div()
                             .flex()
@@ -840,16 +862,22 @@ impl GridView {
                                 }),
                             )),
                     ),
-            )
-        };
+            );
+        }
 
-        let mut panel = ui::popup_panel(theme)
+        let panel = ui::popup_panel(theme)
             .id("field-filter-popup")
             .left(px(left))
             .top(px(top))
             .w(px(FIELD_FILTER_POPUP_WIDTH))
             .flex()
             .flex_col()
+            // While the popup's search field holds focus the grid's context is not active, so the
+            // popup carries GRID_CONTEXT itself: pressing the 字段 shortcut again closes it.
+            .key_context(GRID_CONTEXT)
+            .on_action(cx.listener(|this, _: &GridFields, window, cx| {
+                this.dismiss_field_filter(window, cx);
+            }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
                 this.field_filter_drag_move(event, cx);
             }))
@@ -867,10 +895,8 @@ impl GridView {
                     .flex_none()
                     .child(self.field_filter_search_input.clone()),
             )
-            .child(list);
-        if let Some(footer) = footer {
-            panel = panel.child(footer);
-        }
+            .child(list)
+            .child(footer);
 
         deferred(panel)
             .with_priority(FIELD_FILTER_POPUP_PRIORITY)

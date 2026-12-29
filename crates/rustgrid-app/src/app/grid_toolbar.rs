@@ -217,7 +217,7 @@ impl GridView {
                     && !self.state.all_columns.is_empty(),
                 active,
                 false,
-                None,
+                Some(&GridFields),
                 cx.listener(|this, _event, _window, cx| this.toggle_field_filter(cx)),
             ))
             .into_any_element()

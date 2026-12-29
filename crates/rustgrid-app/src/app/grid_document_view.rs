@@ -1659,7 +1659,9 @@ impl GridView {
             .text_size(px(font_size))
             .cursor_text()
             .key_context(GRID_CONTEXT)
-            .on_action(cx.listener(|this, _: &GridFind, _window, cx| this.open_grid_find(cx)))
+            .on_action(
+                cx.listener(|this, _: &GridFind, window, cx| this.toggle_grid_find(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &GridFindNext, _window, cx| this.find_next(cx)))
             .on_action(cx.listener(|this, _: &GridFindPrev, _window, cx| this.find_prev(cx)))
             .track_focus(&self.document_view_focus)
