@@ -2126,3 +2126,4 @@ sequence.not_loaded: "Последовательность не загружен
 sequence.error.number: "«%{field}» должно быть целым числом."
 sequence.tab.properties: "Свойства"
 sequence.tab.ddl: "DDL"
+query.diagnostic.syntax: "Синтаксическая ошибка SQL"

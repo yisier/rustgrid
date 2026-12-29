@@ -162,6 +162,22 @@ pub(crate) struct SqlEditor {
     pending_replace: bool,
 }
 
+fn byte_position(text: &str, byte_offset: usize) -> gpui_kit::component::input::Position {
+    let offset = byte_offset.min(text.len());
+    let mut boundary = offset;
+    while !text.is_char_boundary(boundary) {
+        boundary -= 1;
+    }
+    let before = &text[..boundary];
+    let row = before.bytes().filter(|byte| *byte == b'\n').count();
+    let column = before
+        .rsplit_once('\n')
+        .map_or(before, |(_, tail)| tail)
+        .chars()
+        .count();
+    gpui_kit::component::input::Position::new(row as u32, column as u32)
+}
+
 impl SqlEditor {
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
         let _ = cx;
@@ -491,6 +507,45 @@ impl SqlEditor {
         self.pending_replace = true;
         self.refresh_run_rows(cx);
         cx.notify();
+    }
+
+    /// Replace parser diagnostics while preserving the editor's own diagnostic popover and
+    /// squiggle rendering. Ranges are byte offsets in the same text snapshot.
+    pub(crate) fn set_diagnostics(
+        &mut self,
+        diagnostics: &[crate::app::sql_diagnostics::SqlDiagnostic],
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = &self.state else { return };
+        let text = self.text.clone();
+        state.update(cx, |state, cx| {
+            if let Some(set) = state.diagnostics_mut() {
+                set.clear();
+                for diagnostic in diagnostics {
+                    let start = byte_position(&text, diagnostic.range.start);
+                    let end = byte_position(&text, diagnostic.range.end);
+                    let severity = match diagnostic.severity {
+                        crate::app::sql_diagnostics::Severity::Error => {
+                            lsp_types::DiagnosticSeverity::ERROR
+                        }
+                    };
+                    let message =
+                        format!("{}: {}", t!("query.diagnostic.syntax"), diagnostic.message);
+                    set.push(lsp_types::Diagnostic {
+                        range: lsp_types::Range::new(start, end),
+                        severity: Some(severity),
+                        code: None,
+                        code_description: None,
+                        source: Some("RustGrid SQL".into()),
+                        message,
+                        related_information: None,
+                        tags: None,
+                        data: None,
+                    });
+                }
+            }
+            cx.notify();
+        });
     }
 
     /// Recompute the gutter run-button rows from the current text and dialect.

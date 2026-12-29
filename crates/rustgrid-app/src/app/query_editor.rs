@@ -194,6 +194,49 @@ impl AppView {
                         self.ensure_query_columns(cx, connection_index, &database, &table);
                     }
                 }
+                let scope_snapshot = scope.clone();
+                let catalog_snapshot = self
+                    .completion_catalog
+                    .read()
+                    .ok()
+                    .map(|catalog| catalog.clone())
+                    .unwrap_or_default();
+                let text_snapshot = text.to_string();
+                let text_for_parse = text_snapshot.clone();
+                let dialect = scope.dialect;
+                let editor = self
+                    .query_editors
+                    .get(index)
+                    .and_then(Option::as_ref)
+                    .cloned();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(300))
+                        .await;
+                    let diagnostics = cx
+                        .background_executor()
+                        .spawn(async move {
+                            crate::app::sql_diagnostics::diagnose(
+                                &text_for_parse,
+                                dialect,
+                                &catalog_snapshot,
+                                &scope_snapshot,
+                            )
+                        })
+                        .await;
+                    let _ = this.update(cx, |app, cx| {
+                        if app
+                            .queries
+                            .get(index)
+                            .is_some_and(|tab| tab.sql == text_snapshot)
+                            && let Some(editor) = editor
+                        {
+                            editor
+                                .update(cx, |editor, cx| editor.set_diagnostics(&diagnostics, cx));
+                        }
+                    });
+                })
+                .detach();
             }
         }
         cx.notify();
@@ -393,6 +436,11 @@ impl AppView {
         for (connection_index, node) in self.connections.iter().enumerate() {
             if let Loadable::Loaded(databases) = &node.databases {
                 for database in databases {
+                    if let Some(Loadable::Loaded(schemas)) = &database.schemas {
+                        catalog
+                            .schemas
+                            .insert((connection_index, database.name.clone()), schemas.clone());
+                    }
                     if let Loadable::Loaded(tables) = &database.tables {
                         let names: Vec<String> =
                             tables.iter().map(|table| table.name.clone()).collect();

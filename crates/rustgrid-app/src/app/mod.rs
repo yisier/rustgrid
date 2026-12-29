@@ -3592,6 +3592,7 @@ mod script;
 mod sequence;
 mod sidebar;
 mod sql_completion;
+mod sql_diagnostics;
 pub(crate) mod sql_lex;
 mod sync;
 mod table_paste;

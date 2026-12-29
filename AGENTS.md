@@ -161,7 +161,8 @@ never in UI code) and **small install size is a hard requirement**.
   MySQL, unclosed `/*` to end, DDL rewrite, MySQL script split with `DELIMITER`). Completion
   sets explicit `CompletionTextEdit::Edit` on every item anchored at
   `SqlCompletionContext::prefix_start..caret` (gpui otherwise replaces after the trigger
-  keystroke).
+  keystroke). Schema-aware SQL completion keeps object names schema-qualified; local parser
+  diagnostics are advisory, debounced, and never block execution.
 - **Config**: always `rustgrid_config::ConfigStore`; bump the matching `*_VERSION` and extend
   `migrate()` on schema changes. Secrets only in encrypted `secrets.json`/`secret.key`. Keymap
   overrides, grid field layouts, colours/remarks, group tree, UI state live in `settings.json`.
