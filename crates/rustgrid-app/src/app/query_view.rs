@@ -1257,10 +1257,7 @@ impl AppView {
             self.sorted_visible_query_files(cx, &self.object_search_text(VIEW_PAGE_QUERIES));
         if visible.is_empty() {
             let searching = !self.object_search_text(VIEW_PAGE_QUERIES).trim().is_empty();
-            let missing = self
-                .queries_dir
-                .as_ref()
-                .is_some_and(|path| std::fs::read_dir(path).is_err());
+            let missing = self.queries_dir_missing;
             let title = if searching {
                 t!("query.empty.search").to_string()
             } else {
@@ -1361,9 +1358,10 @@ impl AppView {
             let Some(file) = self.query_files.get(*index) else {
                 continue;
             };
+            let owner = self.query_owner_label(file);
             for (slot, value) in [
                 file.name.as_str(),
-                file.connection_id.as_str(),
+                owner.as_str(),
                 file.database.as_str(),
                 file.schema.as_deref().unwrap_or(""),
             ]
@@ -1539,7 +1537,7 @@ impl AppView {
             }),
         )
         .child(name)
-        .child(self.query_location_cell(index, 1, &file.connection_id, widths[1], theme))
+        .child(self.query_location_cell(index, 1, &self.query_owner_label(file), widths[1], theme))
         .child(self.query_location_cell(index, 2, &file.database, widths[2], theme))
         .child(self.query_location_cell(
             index,

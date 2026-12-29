@@ -3377,6 +3377,8 @@ pub struct AppView {
     view_modes: BTreeMap<String, String>,
     /// Optional saved-query root; None follows the active data directory.
     queries_dir: Option<std::path::PathBuf>,
+    /// The configured query folder could not be read at the last scan.
+    queries_dir_missing: bool,
     /// Remembered expanded databases per connection-profile id, restored when a connection's
     /// database list first loads.
     remembered_db_expansion: BTreeMap<String, Vec<String>>,
@@ -4389,6 +4391,10 @@ impl AppView {
             info_open: settings.show_info_pane,
             form_open: false,
             view_modes: settings.view_modes.clone(),
+            queries_dir_missing: settings
+                .queries_dir
+                .as_ref()
+                .is_some_and(|path| std::fs::read_dir(path).is_err()),
             queries_dir: settings.queries_dir.clone(),
             remembered_db_expansion,
             info_loaded_for: None,

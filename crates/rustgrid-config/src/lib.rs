@@ -4,6 +4,7 @@ pub mod transfer;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 use directories::ProjectDirs;
 use rustgrid_core::{ConnectionProfile, SavedBackup, SavedQuery, SavedTransfer};
@@ -159,6 +160,9 @@ pub struct ConfigStore {
     home: PathBuf,
     /// The directory holding the actual user data.
     root: PathBuf,
+    /// The configured query folder (`Some(None)`: the default one), read from the settings once.
+    /// The UI asks for it on every frame, so it must not parse `settings.json` each time.
+    queries_dir: Arc<RwLock<Option<Option<PathBuf>>>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -726,15 +730,26 @@ impl ConfigStore {
             }
         };
         let root = load_data_dir(&home).unwrap_or_else(|| home.clone());
-        Ok(Self { home, root })
+        Ok(Self::at(home, root))
     }
 
     /// A store rooted at `root`, for tests and tools that already know the directory.
     pub fn with_root(root: impl Into<PathBuf>) -> Self {
         let root = root.into();
+        Self::at(root.clone(), root)
+    }
+
+    fn at(home: PathBuf, root: PathBuf) -> Self {
         Self {
-            home: root.clone(),
+            home,
             root,
+            queries_dir: Arc::default(),
+        }
+    }
+
+    fn remember_queries_dir(&self, path: Option<PathBuf>) {
+        if let Ok(mut cached) = self.queries_dir.write() {
+            *cached = Some(path);
         }
     }
 
@@ -918,10 +933,16 @@ impl ConfigStore {
     /// `<schema>/` segment when the query was saved while a schema was selected. A group query is
     /// filed under `<root>/queries/_groups/<group_id>/<name>.sql`.
     pub fn queries_dir(&self) -> PathBuf {
-        self.load_settings()
-            .ok()
-            .and_then(|settings| settings.queries_dir)
-            .unwrap_or_else(|| self.root.join(QUERIES_DIR))
+        let cached = self.queries_dir.read().ok().and_then(|dir| dir.clone());
+        let configured = cached.unwrap_or_else(|| {
+            let configured = self
+                .load_settings()
+                .ok()
+                .and_then(|settings| settings.queries_dir);
+            self.remember_queries_dir(configured.clone());
+            configured
+        });
+        configured.unwrap_or_else(|| self.root.join(QUERIES_DIR))
     }
 
     /// Copy the saved-query tree to another folder without replacing any existing file. Returns
@@ -1191,6 +1212,7 @@ impl ConfigStore {
         };
         let contents = serde_json::to_string_pretty(&file)?;
         fs::write(self.settings_path(), contents)?;
+        self.remember_queries_dir(settings.queries_dir.clone());
         Ok(())
     }
 
@@ -1344,10 +1366,7 @@ impl PendingDataDir {
     /// This runs on the caller's thread (the UI thread in the app), so no new edits can slip in
     /// between the reconcile and the pointer switch.
     pub fn finish(self) -> ConfigResult<ConfigStore> {
-        let store = ConfigStore {
-            home: self.home.clone(),
-            root: self.target.clone(),
-        };
+        let store = ConfigStore::at(self.home.clone(), self.target.clone());
         if self.same {
             store.record_data_dir(&self.target)?;
             return Ok(store);
@@ -1530,6 +1549,10 @@ mod tests {
             settings.queries_dir
         );
         assert_eq!(store.queries_dir(), root.join("outside"));
+        assert_eq!(
+            ConfigStore::with_root(&root).queries_dir(),
+            root.join("outside")
+        );
         assert_eq!(
             store.query_file_path("c", "db", Some("schema"), "q"),
             root.join("outside/c/db/schema/q.sql")

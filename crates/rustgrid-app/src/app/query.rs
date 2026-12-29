@@ -2637,13 +2637,22 @@ impl AppView {
         let Some(connection_index) = connection_index else {
             return Vec::new();
         };
-        let connection_id = &self.connections[connection_index].profile.id;
+        let Some(node) = self.connections.get(connection_index) else {
+            return Vec::new();
+        };
+        let connection_id = &node.profile.id;
         let mut schemas = self
             .query_files
             .iter()
             .filter(|file| file.connection_id == *connection_id && file.database == database)
             .filter_map(|file| file.schema.clone())
             .collect::<BTreeSet<_>>();
+        if let Loadable::Loaded(databases) = &node.databases
+            && let Some(database) = databases.iter().find(|node| node.name == database)
+            && let Some(Loadable::Loaded(loaded)) = &database.schemas
+        {
+            schemas.extend(loaded.iter().cloned());
+        }
         if let Some(schema) = self
             .save_query_dialog
             .as_ref()
@@ -2894,6 +2903,10 @@ impl AppView {
     /// Rescan the query directory tree for `.sql` files.
     pub(super) fn refresh_query_files(&mut self, cx: &mut Context<'_, Self>) {
         self.query_files = scan_query_files(&self.config);
+        self.queries_dir_missing = self
+            .queries_dir
+            .as_ref()
+            .is_some_and(|path| std::fs::read_dir(path).is_err());
         self.prune_query_selection();
         self.clamp_query_selection();
         cx.notify();
@@ -3011,6 +3024,23 @@ impl AppView {
         cx.notify();
     }
 
+    /// The name shown for whatever owns a saved query: its connection, or the group a group query
+    /// belongs to. A file whose owner was deleted keeps the folder name, so it stays findable.
+    pub(super) fn query_owner_label(&self, file: &QueryFileInfo) -> String {
+        if let Some(group_id) = file.group_id {
+            return self
+                .group(group_id)
+                .map_or_else(|| format!("#{group_id}"), |group| group.name.clone());
+        }
+        self.connections
+            .iter()
+            .find(|node| node.profile.id == file.connection_id)
+            .map_or_else(
+                || file.connection_id.clone(),
+                |node| node.profile.name.clone(),
+            )
+    }
+
     /// The scope the Queries tab is filtered to, taken from the connection tree's selection:
     /// `(connection_id, database, schema)`, where `schema` is `Some` when a schema's Queries
     /// category is selected. Query files do not depend on a live connection.
@@ -3022,9 +3052,7 @@ impl AppView {
         let database = match &node.databases {
             Loadable::Loaded(databases) => databases.get(database_index).map(|db| db.name.clone()),
             _ => self
-                .config
-                .load_database_cache()
-                .ok()?
+                .database_cache
                 .get(&node.profile.id)?
                 .get(database_index)
                 .cloned(),
@@ -3110,9 +3138,10 @@ impl AppView {
             .filter(|index| {
                 needle.is_empty() || {
                     let file = &self.query_files[*index];
+                    let connection = self.query_owner_label(file);
                     [
                         file.name.as_str(),
-                        file.connection_id.as_str(),
+                        connection.as_str(),
                         file.database.as_str(),
                         file.schema.as_deref().unwrap_or(""),
                     ]
@@ -3121,24 +3150,16 @@ impl AppView {
                 }
             })
             .collect();
-        // A just-saved query remains visible and selected even when Save As chose a different
-        // connection/database or the current search text does not match its new name.
-        if let Some(selected) = self.saved_query_selected
-            && selected < self.query_files.len()
-            && !indices.contains(&selected)
-        {
-            indices.push(selected);
-        }
         let sort = self.query_sort;
         indices.sort_by(|&a, &b| {
             let left = &self.query_files[a];
             let right = &self.query_files[b];
             let ordering = match sort.column {
                 QuerySortColumn::Name => left.name.to_lowercase().cmp(&right.name.to_lowercase()),
-                QuerySortColumn::Connection => left
-                    .connection_id
+                QuerySortColumn::Connection => self
+                    .query_owner_label(left)
                     .to_lowercase()
-                    .cmp(&right.connection_id.to_lowercase()),
+                    .cmp(&self.query_owner_label(right).to_lowercase()),
                 QuerySortColumn::Database => left
                     .database
                     .to_lowercase()
