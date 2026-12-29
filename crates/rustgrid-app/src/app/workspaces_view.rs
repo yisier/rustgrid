@@ -1,0 +1,199 @@
+use std::collections::BTreeSet;
+
+use gpui::Context;
+use rustgrid_config::Workspace;
+
+use super::AppView;
+
+pub(super) struct WorkspaceDialog {
+    pub(super) edit_id: Option<String>,
+    pub(super) name: String,
+    pub(super) connection_ids: BTreeSet<String>,
+    pub(super) search: String,
+}
+
+impl AppView {
+    pub(super) fn active_workspace(&self) -> Option<&Workspace> {
+        let id = self.workspaces.active_workspace_id.as_deref()?;
+        self.workspaces
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.id == id)
+    }
+
+    pub(super) fn set_active_workspace(&mut self, id: Option<String>, cx: &mut Context<'_, Self>) {
+        if id.as_ref() == self.workspaces.active_workspace_id.as_ref() {
+            return;
+        }
+        if id
+            .as_ref()
+            .is_some_and(|id| !self.workspaces.workspaces.iter().any(|ws| &ws.id == id))
+        {
+            return;
+        }
+        self.workspaces.active_workspace_id = id;
+        self.persist_workspaces(cx);
+        self.notify_workspace_views(cx);
+        cx.notify();
+    }
+
+    pub(super) fn persist_workspaces(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        if !self.workspace_config_writable {
+            return false;
+        }
+        match self.config.save_workspaces(&self.workspaces) {
+            Ok(()) => true,
+            Err(error) => {
+                self.error_dialog = Some(error.to_string());
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    pub(super) fn begin_workspace_create(&mut self, cx: &mut Context<'_, Self>) {
+        self.workspace_name_input = None;
+        self.workspace_search_input = None;
+        self.workspace_dialog = Some(WorkspaceDialog {
+            edit_id: None,
+            name: String::new(),
+            connection_ids: BTreeSet::new(),
+            search: String::new(),
+        });
+        cx.notify();
+    }
+
+    pub(super) fn begin_workspace_edit(&mut self, id: &str, cx: &mut Context<'_, Self>) {
+        let Some(workspace) = self.workspaces.workspaces.iter().find(|ws| ws.id == id) else {
+            return;
+        };
+        self.workspace_dialog = Some(WorkspaceDialog {
+            edit_id: Some(workspace.id.clone()),
+            name: workspace.name.clone(),
+            connection_ids: workspace.connection_ids.iter().cloned().collect(),
+            search: String::new(),
+        });
+        self.workspace_name_input = None;
+        self.workspace_search_input = None;
+        cx.notify();
+    }
+
+    fn notify_workspace_views(&mut self, cx: &mut Context<'_, Self>) {
+        self.tree_pane.update(cx, |_, cx| cx.notify());
+        self.sidebar_host.update(cx, |_, cx| cx.notify());
+        self.refresh_query_files(cx);
+    }
+
+    pub(super) fn set_workspace_search(&mut self, value: String, cx: &mut Context<'_, Self>) {
+        if let Some(dialog) = self.workspace_dialog.as_mut() {
+            dialog.search = value;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_workspace_name(&mut self, value: String, cx: &mut Context<'_, Self>) {
+        if let Some(dialog) = self.workspace_dialog.as_mut() {
+            dialog.name = value;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn toggle_workspace_connection(&mut self, id: &str, cx: &mut Context<'_, Self>) {
+        if let Some(dialog) = self.workspace_dialog.as_mut() {
+            if !dialog.connection_ids.insert(id.to_string()) {
+                dialog.connection_ids.remove(id);
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn save_workspace_dialog(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(dialog) = self.workspace_dialog.as_ref() else {
+            return;
+        };
+        let name = dialog.name.trim().to_string();
+        let edit_id = dialog.edit_id.clone();
+        let requested_ids = dialog.connection_ids.clone();
+        if name.is_empty() {
+            self.error_dialog = Some(t!("workspace.name_required").to_string());
+            cx.notify();
+            return;
+        }
+        if self.workspaces.workspaces.iter().any(|workspace| {
+            Some(workspace.id.as_str()) != edit_id.as_deref()
+                && workspace.name.eq_ignore_ascii_case(&name)
+        }) {
+            self.error_dialog = Some(t!("workspace.name_exists").to_string());
+            cx.notify();
+            return;
+        }
+        let id = edit_id.unwrap_or_else(new_workspace_id);
+        let connection_ids: Vec<String> = requested_ids
+            .iter()
+            .filter(|id| {
+                self.connections
+                    .iter()
+                    .any(|connection| &connection.profile.id == *id)
+            })
+            .cloned()
+            .collect();
+        let Some(existing) = self
+            .workspaces
+            .workspaces
+            .iter_mut()
+            .find(|workspace| workspace.id == id)
+        else {
+            self.workspaces.workspaces.push(Workspace {
+                id: id.clone(),
+                name,
+                connection_ids,
+                scripts: Vec::new(),
+            });
+            self.workspaces.active_workspace_id = Some(id);
+            self.workspace_dialog = None;
+            self.persist_workspaces(cx);
+            self.notify_workspace_views(cx);
+            cx.notify();
+            return;
+        };
+        existing.name = name;
+        existing.connection_ids = connection_ids;
+        self.workspace_dialog = None;
+        self.persist_workspaces(cx);
+        self.notify_workspace_views(cx);
+        cx.notify();
+    }
+
+    pub(super) fn cancel_workspace_dialog(&mut self, cx: &mut Context<'_, Self>) {
+        self.workspace_dialog = None;
+        cx.notify();
+    }
+
+    pub(super) fn open_workspace_manager(&mut self, cx: &mut Context<'_, Self>) {
+        let id = self
+            .active_workspace()
+            .map(|workspace| workspace.id.clone());
+        if let Some(id) = id {
+            self.begin_workspace_edit(&id, cx);
+        } else if let Some(id) = self
+            .workspaces
+            .workspaces
+            .first()
+            .map(|workspace| workspace.id.clone())
+        {
+            self.begin_workspace_edit(&id, cx);
+        } else {
+            self.begin_workspace_create(cx);
+        }
+    }
+}
+
+fn new_workspace_id() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    format!("workspace-{timestamp}-{serial}")
+}

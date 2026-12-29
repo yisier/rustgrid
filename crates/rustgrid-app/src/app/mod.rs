@@ -2520,6 +2520,7 @@ enum DialogKind {
     Collection,
     Password,
     SaveQuery,
+    Workspace,
     Error,
     Confirm,
     /// "Discard unsaved changes?" confirmation guarding a close/navigate action.
@@ -2757,6 +2758,11 @@ const FIELD_FILTER_CHROME_HEIGHT: f32 = 156.0;
 pub struct AppView {
     registry: Arc<DriverRegistry>,
     config: Arc<ConfigStore>,
+    workspaces: rustgrid_config::WorkspacesFile,
+    workspace_config_writable: bool,
+    workspace_dialog: Option<workspaces_view::WorkspaceDialog>,
+    workspace_name_input: Option<Entity<TextInput>>,
+    workspace_search_input: Option<Entity<TextInput>>,
     /// The last session's tables not yet reopened (their connection is not connected yet), and
     /// its active tab; see `workspace.rs`.
     pending_session_tables: Vec<rustgrid_config::SessionTable>,
@@ -3613,6 +3619,7 @@ mod view_view;
 mod widgets;
 mod window_geometry;
 mod workspace;
+mod workspaces_view;
 
 use info_pane::{InfoPane, SidebarHost};
 
@@ -3763,6 +3770,15 @@ impl AppView {
         settings: AppSettings,
         cx: &mut Context<'_, Self>,
     ) -> Self {
+        let (workspaces, workspace_config_writable, workspace_load_error) =
+            match config.load_workspaces() {
+                Ok(file) => (file, true, None),
+                Err(error) => (
+                    rustgrid_config::WorkspacesFile::default(),
+                    false,
+                    Some(error.to_string()),
+                ),
+            };
         let secrets = config.load_secrets().unwrap_or_default();
         let data_dir = config.root().display().to_string();
         // 启动时恢复 owns every bit of restored tree state — the open connections/databases as well
@@ -4264,7 +4280,12 @@ impl AppView {
                 })
             },
             delete_confirm: None,
-            error_dialog: None,
+            error_dialog: workspace_load_error,
+            workspaces,
+            workspace_config_writable,
+            workspace_dialog: None,
+            workspace_name_input: None,
+            workspace_search_input: None,
             busy: None,
             grid_clipboard: Rc::new(RefCell::new(GridClipboard::default())),
             pending_toasts: Vec::new(),
