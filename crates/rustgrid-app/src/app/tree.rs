@@ -2456,6 +2456,7 @@ impl AppView {
             connection_name,
             connection_id,
             database,
+            schema: None,
             table,
             is_view,
             key_status,

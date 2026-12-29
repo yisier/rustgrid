@@ -435,6 +435,7 @@ impl AppView {
                 connection_name,
                 connection_id: String::new(),
                 database,
+                schema: None,
                 table: String::new(),
                 is_view: true,
                 key_status: None,

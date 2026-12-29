@@ -149,7 +149,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData"] }
 lsp-types = "0.97"
 ropey = "=2.0.0-beta.1"
-sqlparser = "0.62"
+sqlparser = { version = "0.62", features = ["visitor"] }
 sqlformat = "0.5"
 rust_xlsxwriter = { version = "0.99", default-features = false }
 calamine = { version = "0.36", default-features = false, features = ["dates"] }

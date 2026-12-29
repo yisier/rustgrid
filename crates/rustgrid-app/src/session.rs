@@ -893,6 +893,8 @@ pub struct QueryResultPlan {
     pub editable: bool,
     /// The database the grid's edits should target (the statement's schema, else the query's).
     pub database: String,
+    /// Toolbar-selected schema used when rerunning the query result.
+    pub schema: Option<String>,
     /// The single table inferred from the statement, empty when it is not editable.
     pub table: String,
 }
@@ -1209,6 +1211,8 @@ pub struct GridState {
     /// columns are not a table's (a query result), so no field layout is applied to it.
     pub connection_id: String,
     pub database: String,
+    /// Schema selected for a query-result grid; used to rerun it and refresh catalog metadata.
+    pub schema: Option<String>,
     pub table: String,
     pub is_view: bool,
     /// The key-value object's overview (type / TTL / memory), when this grid shows a key. `None`

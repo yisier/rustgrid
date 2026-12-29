@@ -429,9 +429,13 @@ impl Driver for SqlServerDriver {
             builder = builder.idle_timeout(Some(Duration::from_secs(seconds)));
         }
 
-        let pool = builder.build(manager).await.map_err(map_connect_error)?;
+        let pool = builder
+            .build(manager.clone())
+            .await
+            .map_err(map_connect_error)?;
         Ok(Box::new(SqlServerConnection::new(
             pool,
+            manager,
             settings.read_only,
             tunnel,
         )))

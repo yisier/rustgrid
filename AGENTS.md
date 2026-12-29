@@ -336,7 +336,9 @@ never in UI code) and **small install size is a hard requirement**.
   serial + `scroll_to_item`). Temporal fields reuse the picker.
 - **Query tabs**: query grids are normal `GridState`s in `AppView::grids` with `sql = Some` and
   `show_toolbar = false`; `QueryTab::grid_id` links back; paging is client-side
-  (`page_size = rows.len()`); reload re-runs stored SQL. `Connection::execute_query` returns
+  (`page_size = rows.len()`); reload re-runs stored SQL. A query tab's selected schema must carry through
+  reruns, catalog metadata lookup, and result-grid writes; SQL Server qualifies only catalog-confirmed
+  unqualified relation names in its pinned schema session. `Connection::execute_query` returns
   metadata only: re-attach catalog `primary_key`/`data_type` on first run **and every reload**
   (`run_query` + `reload_query`) or edits degrade to all-column keys (1292). Editable only when
   `sqlparser` infers one table (`sql::infer_single_table`). Result grids use compact result

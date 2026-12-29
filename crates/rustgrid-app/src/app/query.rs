@@ -1102,6 +1102,7 @@ impl AppView {
                                 result,
                                 editable,
                                 database: grid_database,
+                                schema: supports_schemas.then(|| tab_schema.clone()).flatten(),
                                 table: grid_table,
                             }),
                         });
@@ -1778,6 +1779,7 @@ impl AppView {
             // A query result is not a table, so there is no field layout to key on.
             connection_id: String::new(),
             database: String::new(),
+            schema: None,
             table: String::new(),
             is_view: false,
             key_status: None,
@@ -2024,6 +2026,7 @@ impl AppView {
                         result,
                         editable,
                         database,
+                        schema,
                         table,
                     } = plan;
                     let summary = QueryResultSummary {
@@ -2050,6 +2053,7 @@ impl AppView {
                             // A query result is not a table, so there is no field layout to key on.
                             connection_id: String::new(),
                             database,
+                            schema,
                             table,
                             is_view: false,
                             key_status: None,
