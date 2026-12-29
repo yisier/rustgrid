@@ -345,6 +345,7 @@ impl AppView {
         self.rebuild_form_extra_inputs(cx);
         self.rebuild_form_engine_inputs(cx);
         self.rebuild_tunnel_inputs(cx);
+        self.rebuild_remote_inputs(cx);
         self.rebuild_form_db_picker(cx);
         self.open_connection_window(name_focus, cx);
         cx.notify();
@@ -427,10 +428,18 @@ impl AppView {
             .connections
             .iter()
             .filter(|node| node.password_saved)
-            .filter_map(|node| {
-                node.password
-                    .clone()
-                    .map(|password| (node.profile.id.clone(), password))
+            .flat_map(|node| {
+                let mut entries = Vec::new();
+                if let Some(password) = node.password.clone() {
+                    entries.push((node.profile.id.clone(), password));
+                }
+                if !node.profile.settings.remote.secret.is_empty() {
+                    entries.push((
+                        crate::form::remote_secret_key(&node.profile.id),
+                        node.profile.settings.remote.secret.clone(),
+                    ));
+                }
+                entries
             })
             .collect();
         if let Err(error) = self.config.save_secrets(&secrets) {
@@ -482,7 +491,7 @@ impl AppView {
             };
 
             let result = match runtime
-                .spawn(async move { driver.connect(&config).await })
+                .spawn(async move { rustgrid_remote::connect(driver.as_ref(), &config).await })
                 .await
             {
                 Ok(inner) => inner,

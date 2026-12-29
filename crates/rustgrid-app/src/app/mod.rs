@@ -3017,6 +3017,7 @@ pub struct AppView {
     form_errors: BTreeSet<FormField>,
     /// The tunnel-layer fields flagged as required by the same validation pass.
     form_tunnel_errors: BTreeSet<connection_form::TunnelField>,
+    form_remote_errors: bool,
     /// The TLS / advanced text inputs of the connection window, keyed by field.
     form_extra_inputs: BTreeMap<connection_form::FormExtra, Entity<TextInput>>,
     /// The engine-specific connection inputs, keyed by their `ConnectionProfile::options` key.
@@ -3027,6 +3028,8 @@ pub struct AppView {
     form_engine_select_anchor: Rc<RefCell<Point<Pixels>>>,
     /// The per-layer text inputs of the tunnel/proxy chain, parallel to `form.settings.tunnel`.
     form_tunnel_inputs: Vec<connection_form::TunnelInputs>,
+    /// SSH options entered on the remote-driver page.
+    form_remote_inputs: Option<connection_form::RemoteInputs>,
     /// The connection window's custom select (TLS mode): whether its menu is open and where its
     /// trigger sits.
     form_select_open: bool,
@@ -3772,9 +3775,13 @@ impl AppView {
             .load_profiles()
             .unwrap_or_default()
             .into_iter()
-            .map(|profile| {
+            .map(|mut profile| {
                 let password = secrets.get(&profile.id).cloned();
-                let password_saved = password.is_some();
+                let remote_secret = secrets
+                    .get(&crate::form::remote_secret_key(&profile.id))
+                    .cloned();
+                profile.settings.remote.secret = remote_secret.clone().unwrap_or_default();
+                let password_saved = password.is_some() || remote_secret.is_some();
                 let expanded =
                     restore_session && settings.expanded_connections.contains(&profile.id);
                 ConnectionNode {
@@ -4126,11 +4133,13 @@ impl AppView {
             form_odbc_driver: None,
             form_errors: BTreeSet::new(),
             form_tunnel_errors: BTreeSet::new(),
+            form_remote_errors: false,
             form_extra_inputs: BTreeMap::new(),
             form_engine_inputs: BTreeMap::new(),
             form_engine_select_open: None,
             form_engine_select_anchor: Rc::new(RefCell::new(Point::default())),
             form_tunnel_inputs: Vec::new(),
+            form_remote_inputs: None,
             form_select_open: false,
             form_select_anchor: Rc::new(RefCell::new(Point::default())),
             form_tunnel_select_open: false,

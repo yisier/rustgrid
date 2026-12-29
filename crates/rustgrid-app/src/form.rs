@@ -7,6 +7,10 @@ use rustgrid_core::{
     ConnectionStandardField, DriverId, TlsMode,
 };
 
+pub(super) fn remote_secret_key(profile_id: &str) -> String {
+    format!("{profile_id}#ssh")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FormField {
     Name,
@@ -120,6 +124,7 @@ impl Default for ConnectionForm {
                 ConnectionPage::Databases,
                 ConnectionPage::Tls,
                 ConnectionPage::Tunnel,
+                ConnectionPage::Remote,
                 ConnectionPage::Advanced,
             ],
             page: ConnectionPage::General,
@@ -204,6 +209,7 @@ impl ConnectionForm {
                 ConnectionPage::Databases,
                 ConnectionPage::Tls,
                 ConnectionPage::Tunnel,
+                ConnectionPage::Remote,
                 ConnectionPage::Advanced,
             ],
             page: ConnectionPage::General,
@@ -225,7 +231,19 @@ impl ConnectionForm {
         self.option_fields = spec.options.clone();
         self.advanced = spec.advanced;
         self.pages = std::iter::once(ConnectionPage::General)
-            .chain(spec.tabs.iter().copied())
+            .chain(
+                spec.tabs
+                    .iter()
+                    .copied()
+                    .filter(|page| *page != ConnectionPage::Advanced),
+            )
+            .chain((spec.home != ConnectionHomePage::Odbc).then_some(ConnectionPage::Remote))
+            .chain(
+                spec.tabs
+                    .iter()
+                    .copied()
+                    .filter(|page| *page == ConnectionPage::Advanced),
+            )
             .collect();
         if !self.pages.contains(&self.page) {
             self.page = ConnectionPage::General;
@@ -248,6 +266,14 @@ impl ConnectionForm {
         !self.settings.tunnel.is_empty()
     }
 
+    pub fn remote_enabled(&self) -> bool {
+        self.settings.remote.enabled
+    }
+
+    pub fn remote_host_missing(&self) -> bool {
+        self.remote_enabled() && self.settings.remote.host.trim().is_empty()
+    }
+
     /// The pages to show: the driver's page set minus the optional pages whose settings are off.
     /// 常规 is always first; 高级 is always kept (it holds the timeout/read-only knobs).
     pub fn visible_pages(&self) -> Vec<ConnectionPage> {
@@ -257,6 +283,7 @@ impl ConnectionForm {
             .filter(|page| match page {
                 ConnectionPage::Tls => self.tls_enabled(),
                 ConnectionPage::Tunnel => self.tunnel_enabled(),
+                ConnectionPage::Remote => self.remote_enabled(),
                 _ => true,
             })
             .collect()
@@ -810,6 +837,9 @@ mod tests {
                 ConnectionPage::Advanced
             ]
         );
+        form.settings.remote.enabled = true;
+        assert_eq!(form.visible_pages().last(), Some(&ConnectionPage::Advanced));
+        assert!(form.visible_pages().contains(&ConnectionPage::Remote));
     }
 
     /// A SQLite form only shows its password field while a SQLCipher encryption mode is chosen,
@@ -983,6 +1013,53 @@ mod tests {
             form.to_profile().settings.visible_databases,
             vec!["app".to_string(), "analytics".to_string()]
         );
+    }
+
+    #[test]
+    fn remote_profile_round_trip_keeps_options_but_not_serialized_secret() {
+        let spec = ConnectionFormSpec {
+            home: ConnectionHomePage::File,
+            tabs: vec![ConnectionPage::Advanced],
+            labels: Vec::new(),
+            optional_fields: Vec::new(),
+            options: Vec::new(),
+            advanced: AdvancedFields::NONE,
+        };
+        let mut form = ConnectionForm::default();
+        form.apply_spec(&spec);
+        assert_eq!(
+            form.pages,
+            vec![
+                ConnectionPage::General,
+                ConnectionPage::Remote,
+                ConnectionPage::Advanced
+            ]
+        );
+        form.settings.remote.enabled = true;
+        form.settings.remote.host = "db.example".into();
+        form.settings.remote.secret = "private-secret".into();
+        let profile = form.to_profile();
+        let json = serde_json::to_string(&profile).unwrap();
+        assert!(!json.contains("private-secret"));
+        let decoded: ConnectionProfile = serde_json::from_str(&json).unwrap();
+        assert!(decoded.settings.remote.enabled);
+        assert_eq!(decoded.settings.remote.host, "db.example");
+        assert_eq!(
+            remote_secret_key(&decoded.id),
+            format!("{}#ssh", decoded.id)
+        );
+        let restored = ConnectionForm::from_profile(&profile, None, true);
+        assert_eq!(restored.settings.remote.secret, "private-secret");
+    }
+
+    #[test]
+    fn remote_host_is_required_only_when_remote_mode_is_enabled() {
+        let mut form = ConnectionForm::default();
+        assert!(!form.remote_host_missing());
+        form.settings.remote.enabled = true;
+        assert!(form.remote_host_missing());
+        form.settings.remote.host = " ssh.example ".into();
+        assert!(!form.remote_host_missing());
     }
 
     #[test]

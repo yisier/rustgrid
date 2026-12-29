@@ -52,7 +52,7 @@ pub struct ConnectionProfile {
     pub settings: ConnectionOptions,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConnectionConfig {
     pub driver: DriverId,
     pub host: String,
@@ -96,7 +96,7 @@ pub struct DatabaseInfo {
 /// an engine does not use stay empty and their controls are hidden (see
 /// [`crate::driver::DatabaseEditorSpec`]). Every field is a plain string because the dialog edits
 /// text and passes it through to the engine unchanged.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DatabaseOptions {
     /// Default character set (MySQL/MariaDB). SQL Server selects it through the collation.
     pub charset: String,
@@ -120,7 +120,7 @@ pub struct DatabaseOptions {
 /// and its document validator. The validator stays text so the dialog shows exactly what the user
 /// typed; `validation_level` (`off`/`strict`/`moderate`) and `validation_action` (`warn`/`error`)
 /// are empty when the engine's default should apply.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CollectionDefinition {
     pub name: String,
     pub validator: String,
@@ -284,14 +284,14 @@ fn normalize_newlines(text: &str) -> String {
 }
 
 /// One column of an `ORDER BY` clause. `descending` selects `DESC` vs `ASC`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SortColumn {
     pub column: String,
     pub descending: bool,
 }
 
 /// A comparison operator available in the filter builder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FilterOperator {
     Equal,
     NotEqual,
@@ -384,7 +384,7 @@ impl FilterOperator {
 }
 
 /// How a filter condition joins to the condition before it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum FilterConjunction {
     #[default]
     And,
@@ -409,7 +409,7 @@ impl FilterConjunction {
 
 /// One row of the filter builder: a column, a comparison and up to two values. Engine-agnostic;
 /// each driver translates it into its own `WHERE` syntax.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FilterCondition {
     pub column: String,
     pub operator: FilterOperator,
@@ -451,7 +451,7 @@ impl Default for FilterCondition {
 /// A node of the filter tree: a single comparison or a parenthesized sub-group. Siblings are
 /// combined by each node's own conjunction (so a group may mix `AND` and `OR`), and a group
 /// renders as `( ... )` in the `WHERE` clause.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FilterNode {
     Condition(FilterCondition),
     Group(FilterGroup),
@@ -491,7 +491,7 @@ impl FilterNode {
 
 /// A parenthesized set of filter nodes. `conjunction` joins the group to its previous sibling;
 /// the children are joined with each child's own conjunction.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FilterGroup {
     pub conjunction: FilterConjunction,
     pub enabled: bool,
@@ -508,7 +508,7 @@ impl FilterGroup {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PageRequest {
     pub page: u64,
     pub page_size: u64,
@@ -564,7 +564,7 @@ pub struct TablePage {
 
 /// A single-row update: `SET` assignments plus the key columns used in the `WHERE` clause.
 /// A `None` key value means SQL `NULL` (rendered as `IS NULL`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RowUpdate {
     pub set: Vec<(String, Option<String>)>,
     pub keys: Vec<(String, Option<String>)>,
@@ -572,14 +572,14 @@ pub struct RowUpdate {
 
 /// A single-row insert: `(column, value)` assignments. A `None` value is an explicit SQL `NULL`;
 /// columns not listed take their default (or stay unset, e.g. for `AUTO_INCREMENT`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RowInsert {
     pub values: Vec<(String, Option<String>)>,
 }
 
 /// One column of a table as shown by the table designer. Engine-agnostic: the driver translates
 /// this to (and from) its own catalog and DDL syntax.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ColumnDef {
     pub name: String,
     /// The base type, e.g. `bigint`, `varchar`, `datetime`.
@@ -619,7 +619,7 @@ pub struct ColumnDef {
 ///
 /// B-tree engines let each column of an index sort its own way (`DESC`), and MySQL/MariaDB can
 /// index only a prefix of a long column (Navicat's 子部分).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct IndexColumnDef {
     pub name: String,
     /// `true` for a descending sort (`DESC`); the default `ASC` is `false`.
@@ -654,7 +654,7 @@ impl IndexColumnDef {
 }
 
 /// One index of a table.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct IndexDef {
     pub name: String,
     pub columns: Vec<IndexColumnDef>,
@@ -669,14 +669,14 @@ pub struct IndexDef {
 ///
 /// Engines differ in how they model uniqueness: MySQL reports a unique index (see [`IndexDef`]),
 /// while SQL Server keeps `UNIQUE` constraints apart from indexes, which is what this carries.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct UniqueKeyDef {
     pub name: String,
     pub columns: Vec<String>,
 }
 
 /// One check constraint of a table.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CheckDef {
     pub name: String,
     /// The constraint's expression, exactly as it should appear inside `CHECK (...)`.
@@ -684,7 +684,7 @@ pub struct CheckDef {
 }
 
 /// One foreign key constraint of a table.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ForeignKeyDef {
     pub name: String,
     pub columns: Vec<String>,
@@ -705,7 +705,7 @@ pub struct ForeignKeyDef {
 }
 
 /// One trigger of a table.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TriggerDef {
     pub name: String,
     /// `BEFORE` or `AFTER`.
@@ -716,7 +716,7 @@ pub struct TriggerDef {
 }
 
 /// Table-level storage options shown by the designer's *Options* tab.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TableOptions {
     pub engine: String,
     pub charset: String,
@@ -728,7 +728,7 @@ pub struct TableOptions {
 }
 
 /// A complete table definition: columns plus indexes, foreign keys, triggers and options.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TableSchema {
     pub columns: Vec<ColumnDef>,
     pub indexes: Vec<IndexDef>,
@@ -742,7 +742,7 @@ pub struct TableSchema {
 /// A `SHOW TABLE STATUS`-style summary of one table, shown by the object-info pane. Every field
 /// is optional because engines and even table types (views, partitioned tables) report different
 /// subsets.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableStatus {
     pub engine: Option<String>,
     pub rows: Option<u64>,
@@ -802,7 +802,7 @@ impl BackupObjectKind {
 /// One object dumped for a backup: its `CREATE` statement plus (for tables) the column names
 /// and one pre-rendered SQL value tuple per row. The tuple rendering lives in the driver so the
 /// container stays engine-agnostic and the values stay valid literals for that engine.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ObjectDump {
     pub name: String,
     pub kind: BackupObjectKind,
@@ -942,7 +942,7 @@ pub struct SavedTransfer {
 }
 
 /// The outcome of running an arbitrary SQL statement from the query editor.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueryResult {
     /// The statement that produced this result. For a multi-statement script each result carries
     /// its own statement, so a result grid can reload (and infer an editable table) on its own.

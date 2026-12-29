@@ -34,6 +34,9 @@ never in UI code) and **small install size is a hard requirement**.
   `rustgrid-clickhouse` (HTTP client), `rustgrid-redis` (redis-rs, RESP2), `rustgrid-mongodb`
   (official driver), `rustgrid-odbc` (default app feature `driver-odbc`, runtime ODBC manager),
   `rustgrid-tunnel` (shared SSH/SOCKS5/HTTP used by network drivers).
+- `rustgrid-remote` + `rustgrid-server` — run a connection's driver on a Linux host over SSH
+  (`docs/remote-ssh.md`): protocol, `Connection` proxy, server loop; the headless binary is a
+  static musl build without ODBC.
 - `vendor/*` — patched crates via `[patch.crates-io]`: `sqlx-mysql` (middleware fixes: no
   `CLIENT_DEPRECATE_EOF`, `select_database`, `server_version_string`), `libsqlite3-sys`
   (SQLCipher + libtomcrypt, no OpenSSL/Perl), `oracledb`/`tiberius` (rustls `ring`, no aws-lc),
@@ -107,6 +110,17 @@ never in UI code) and **small install size is a hard requirement**.
   their switches are on; options round-trip without migrating `connections.json`. ODBC keeps only
   the plain form (no TLS/tunnel/advanced). `Driver::default_username` seeds new forms
   (`root`/`postgres`/`sa`/empty).
+- **Remote server** (`ConnectionOptions::remote`): app code opens connections with
+  `rustgrid_remote::connect`, never `driver.connect` directly, or remote profiles would silently
+  run locally. A new `Connection` method (defaulted ones too) must be added to
+  `rustgrid-remote`'s `client.rs` and `server.rs` (`every_trait_method_is_forwarded` fails
+  otherwise) and its models need serde derives. Synchronous trait methods block the caller for a
+  round trip (5 s cap, cached until the next async call), so keep them pure and cheap. Lost links
+  fail running calls and the next async call reconnects; nothing is retried. The SSH secret is
+  `serde(skip)`: it lives in `secrets.json` under `<profile id>#ssh` and never reaches the server.
+  `rustgrid_tunnel::remote` drives the system `ssh` once per connection; its script must stay one
+  line without `'`, `\` or `!`. For `ssh -o`, the first value given wins. Server stdout carries only
+  protocol bytes. App and server versions must match exactly.
 - **Database filter** (`ConnectionOptions::visible_databases`, empty = all): 数据库 page has
   使用自定义数据库列表, search/仅看已选/全选/清空, manual 库名 box (unmatched entries badged
   未在服务端找到), `ConnectionForm::custom_databases` held in memory while off. Tree applies via

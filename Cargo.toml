@@ -15,6 +15,8 @@ members = [
     "crates/rustgrid-mongodb",
     "crates/rustgrid-tunnel",
     "crates/rustgrid-odbc",
+    "crates/rustgrid-remote",
+    "crates/rustgrid-server",
     "crates/rustgrid-config",
     "crates/rustgrid-app",
     "tools/rgbench",
@@ -52,6 +54,7 @@ rustgrid-postgresql = { path = "crates/rustgrid-postgresql" }
 rustgrid-oracle = { path = "crates/rustgrid-oracle" }
 rustgrid-clickhouse = { path = "crates/rustgrid-clickhouse" }
 rustgrid-tunnel = { path = "crates/rustgrid-tunnel" }
+rustgrid-remote = { path = "crates/rustgrid-remote" }
 rustgrid-odbc = { path = "crates/rustgrid-odbc" }
 rustgrid-redis = { path = "crates/rustgrid-redis" }
 rustgrid-mongodb = { path = "crates/rustgrid-mongodb" }
@@ -67,6 +70,9 @@ serde = { version = "1", features = ["derive"] }
 # (the command name must be the first key). Indexmap is already in the lock file.
 serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
+# Wire format of the remote server. MessagePack with named fields is self-describing, which the
+# models need (`skip_serializing_if`, adjacently tagged enums), and carries binary cells compactly.
+rmp-serde = "1"
 anyhow = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tracing = "0.1"

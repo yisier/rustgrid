@@ -46,7 +46,9 @@ pub use model::{
     TableInfo, TableOptions, TablePage, TableSchema, TableStatus, TransferMode, TriggerDef,
     UniqueKeyDef, reference_order,
 };
-pub use options::{ConnectionOptions, TlsMode, TlsOptions, TunnelAuth, TunnelKind, TunnelLayer};
+pub use options::{
+    ConnectionOptions, RemoteOptions, TlsMode, TlsOptions, TunnelAuth, TunnelKind, TunnelLayer,
+};
 pub use portable::{LogicalType, map_schema, map_table_name};
 pub use registry::{BuiltinDriverSource, DriverRegistry, DriverSource};
 pub use routine::{RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind};

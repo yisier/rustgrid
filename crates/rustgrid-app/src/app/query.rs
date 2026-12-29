@@ -1340,7 +1340,9 @@ impl AppView {
                         settings: profile.settings.clone(),
                     };
                     let connected = runtime
-                        .spawn(async move { driver.connect(&config).await })
+                        .spawn(
+                            async move { rustgrid_remote::connect(driver.as_ref(), &config).await },
+                        )
                         .await;
                     match connected {
                         Ok(Ok(connection)) => {

@@ -19,6 +19,11 @@ pub enum Error {
     #[error("authentication required")]
     AuthenticationRequired,
 
+    /// The SSH host has no `rustgrid-server` and this installation carries none for its platform.
+    /// Structured so the app can localize it.
+    #[error("no rustgrid-server binary is available for {os} {arch}")]
+    RemoteServerMissing { os: String, arch: String },
+
     #[error("{0}")]
     Query(String),
 
