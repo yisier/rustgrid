@@ -110,6 +110,10 @@ never in UI code) and **small install size is a hard requirement**.
   their switches are on; options round-trip without migrating `connections.json`. ODBC keeps only
   the plain form (no TLS/tunnel/advanced). `Driver::default_username` seeds new forms
   (`root`/`postgres`/`sa`/empty).
+- **Connection strings** (`rustgrid_config::connection_string`, dialog in
+  `app/connection_string.rs`): parsing never touches the UI and reports what it did not apply in
+  `ignored`; errors must not repeat the pasted text (it holds a password). A new form switches to
+  the string's engine, a saved connection never does. ODBC keeps its own raw field.
 - **Remote server** (`ConnectionOptions::remote`): app code opens connections with
   `rustgrid_remote::connect`, never `driver.connect` directly, or remote profiles would silently
   run locally. A new `Connection` method (defaulted ones too) must be added to
@@ -369,7 +373,10 @@ never in UI code) and **small install size is a hard requirement**.
   `ScrollableMask::vertical_wheel` + own hscrollbar (`render_object_hscrollbar`; gpui-pre paints
   none for `overflow_*`). Schema-qualified engines (SQL Server, PostgreSQL, Oracle, Dameng) add
   a schema level (database -> schema -> 表/视图/函数/查询/备份); queries/backups duplicated under
-  each schema. Plain click selects; clicking an already-open database/schema shows its objects
+  each schema. `tree_group_schemas` (Options → General / sidebar button, on) turned off drops that
+  level: categories sit under the database and labels are qualified. Ask `lists_schemas_flat`;
+  `open_object_pane`/`show_object_category` then ignore a schema scope. Whatever opens a database
+  must also call `load_schemas`, or the tree falls back to the flat list. Plain click selects; clicking an already-open database/schema shows its objects
   for active tab (`show_database_objects`/`show_schema_objects`); double-click/Enter opens or
   toggles (`opened_schemas`, `select_schema`). Tree 刷新 merges loaded databases then reloads
   previously loaded/failed tables **and** routines by new list positions (keep pairing or

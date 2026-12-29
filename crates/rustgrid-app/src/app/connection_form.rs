@@ -225,6 +225,8 @@ impl AppView {
         self.form_engine_inputs.clear();
         self.form_tunnel_inputs.clear();
         self.form_remote_inputs = None;
+        self.form_connection_string = None;
+        self.form_notice = None;
         self.form_select_open = false;
         self.form_tunnel_select_open = false;
         self.form_engine_select_open = None;
@@ -362,7 +364,20 @@ impl AppView {
                         .child(SelectableText::new("form-error", error.clone())),
                 )
                 .into_any_element(),
-            _ => div().into_any_element(),
+            _ => match self.form_notice.clone() {
+                Some(notice) => div()
+                    .flex_none()
+                    .w_full()
+                    .px_6()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(rgb(theme.border))
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme.text_muted))
+                    .child(notice)
+                    .into_any_element(),
+                None => div().into_any_element(),
+            },
         }
     }
 
@@ -555,6 +570,19 @@ impl AppView {
         };
 
         let mut page = div().flex().flex_col().gap_4();
+
+        // The ODBC layout has its own raw connection-string field.
+        if form.home != ConnectionHomePage::Odbc {
+            page = page.child(div().flex().flex_row().child(outline_icon_button(
+                "form-connection-string",
+                "icons/import.svg",
+                t!("form.connection_string.button").to_string(),
+                theme,
+                cx.listener(|this, _event, window, cx| {
+                    this.open_connection_string_dialog(window, cx);
+                }),
+            )));
+        }
 
         match form.home {
             // A file-based engine (SQLite) has no host/port/user/password: it edits one file.
@@ -926,9 +954,6 @@ impl AppView {
                             form.settings.remote.enabled = !remote_on;
                             if remote_on && form.page == ConnectionPage::Remote {
                                 form.page = ConnectionPage::General;
-                            }
-                            if !remote_on {
-                                form.page = ConnectionPage::Remote;
                             }
                         }
                         this.form_remote_errors = false;
@@ -3006,6 +3031,7 @@ impl AppView {
             return;
         };
         self.form = Some(initial);
+        self.form_notice = None;
         self.cancel_test_attempt();
         self.form_errors.clear();
         self.form_tunnel_errors.clear();

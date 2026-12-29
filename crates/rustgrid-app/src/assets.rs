@@ -76,6 +76,7 @@ impl AssetSource for Assets {
             "icons/refresh.svg" => Some(include_bytes!("../assets/icons/refresh.svg")),
             "icons/locate.svg" => Some(include_bytes!("../assets/icons/locate.svg")),
             "icons/collapse-all.svg" => Some(include_bytes!("../assets/icons/collapse-all.svg")),
+            "icons/folder-tree.svg" => Some(include_bytes!("../assets/icons/folder-tree.svg")),
             "icons/stop.svg" => Some(include_bytes!("../assets/icons/stop.svg")),
             "icons/plus.svg" => Some(include_bytes!("../assets/icons/plus.svg")),
             "icons/minus.svg" => Some(include_bytes!("../assets/icons/minus.svg")),

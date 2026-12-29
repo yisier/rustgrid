@@ -77,6 +77,7 @@ Click a screenshot to view it full size.
   are encrypted on disk (XChaCha20-Poly1305) and never stored in a profile.
 - **Remote server over SSH** — run a connection's driver on a Linux host through your system `ssh`
   client, to reach databases only that host can see; see [docs/remote-ssh.md](docs/remote-ssh.md).
+  *Fill from Connection String* reads a pasted URL, JDBC or `key=value` string into the form.
 - **Databases & schemas** — enumerate databases and create, edit or delete them where the engine
   allows; SQL Server, PostgreSQL and Oracle show their schemas as a tree level.
 - **Tables & views** — searchable object lists with sortable, resizable columns; a paginated data

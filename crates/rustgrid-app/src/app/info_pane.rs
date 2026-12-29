@@ -417,13 +417,14 @@ impl SidebarHost {
 
 impl Render for SidebarHost {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let (theme, tree, search) = match self.app.upgrade() {
+        let (theme, tree, search, group_schemas) = match self.app.upgrade() {
             Some(app) => {
                 let app = app.read(cx);
                 (
                     app.theme,
                     app.tree_pane.clone(),
                     app.tree_search_input.clone(),
+                    app.tree_group_schemas,
                 )
             }
             None => return div().into_any_element(),
@@ -446,6 +447,7 @@ impl Render for SidebarHost {
         // The search box's two tree actions: locate the active tab and collapse everything.
         let locate_app = self.app.clone();
         let collapse_app = self.app.clone();
+        let group_app = self.app.clone();
 
         div()
             .id("sidebar-column")
@@ -514,6 +516,36 @@ impl Render for SidebarHost {
                                     },
                                 )
                                 .tooltip(ui::text_tooltip(t!("sidebar.collapse_all").to_string())),
+                            )
+                            .child(
+                                ui::icon_button(
+                                    "sidebar-group-schemas",
+                                    "icons/folder-tree.svg",
+                                    if group_schemas {
+                                        theme.brand
+                                    } else {
+                                        theme.text_muted
+                                    },
+                                    20.0,
+                                    20.0,
+                                    false,
+                                    theme,
+                                    move |_event, _window, cx| {
+                                        if let Some(app) = group_app.upgrade() {
+                                            app.update(cx, |app, cx| {
+                                                app.set_tree_group_schemas(!group_schemas, cx);
+                                            });
+                                        }
+                                    },
+                                )
+                                .tooltip(ui::text_tooltip(
+                                    if group_schemas {
+                                        t!("sidebar.ungroup_schemas")
+                                    } else {
+                                        t!("sidebar.group_schemas")
+                                    }
+                                    .to_string(),
+                                )),
                             ),
                     ),
             )

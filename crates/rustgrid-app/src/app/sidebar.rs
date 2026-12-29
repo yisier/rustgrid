@@ -67,6 +67,8 @@ struct TreeDatabase {
     /// Whether this snapshot was filtered by the tree's search box. While it is, only 表/视图
     /// categories are drawn, and only when they hold a matching object.
     searching: bool,
+    /// Schema-aware drivers can show all schemas directly under the database.
+    flat: bool,
 }
 
 impl TreeDatabase {
@@ -122,10 +124,15 @@ fn table_nav_row(
     connection_index: usize,
     database_index: usize,
     table: &rustgrid_core::TableInfo,
+    flat: bool,
 ) -> NavRow {
     let mut nav = NavRow::new(
         format!("tbl-{connection_index}-{database_index}-{}", table.name),
-        table.name.clone(),
+        if flat {
+            table.name.clone()
+        } else {
+            table_display(&table.name).to_string()
+        },
     );
     nav.table = Some((
         connection_index,
@@ -411,6 +418,7 @@ fn snapshot_connections(app: &AppView, search: Option<&str>) -> Vec<TreeConnecti
                                 connection_matches,
                                 index,
                                 expansions,
+                                app.lists_schemas_flat(index),
                             )
                         })
                         .collect::<Vec<TreeDatabase>>(),
@@ -544,6 +552,7 @@ fn snapshot_database(
     parent_matched: bool,
     connection_index: usize,
     expansions: &BTreeMap<String, bool>,
+    flat: bool,
 ) -> Option<TreeDatabase> {
     let searching = search.is_some();
     let query = search.unwrap_or_default();
@@ -564,7 +573,7 @@ fn snapshot_database(
     // such gate.
     let qualified_search = query.contains('.');
     let schema_is_searchable = |schema: &str| {
-        qualified_search
+        flat || qualified_search
             || database.opened_schemas.contains(schema)
             || schema_search_matches(query, &database.name, schema)
     };
@@ -623,11 +632,12 @@ fn snapshot_database(
     };
     // Schema-less engines keep `schemas: None`; skip the table-name scan for them entirely so a
     // database with thousands of flat tables does not walk every name on each render.
-    let mut schemas = if (database.opened || database.expanded) && database.schemas.is_some() {
-        database_schemas(database)
-    } else {
-        Vec::new()
-    };
+    let mut schemas =
+        if !flat && (database.opened || database.expanded) && database.schemas.is_some() {
+            database_schemas(database)
+        } else {
+            Vec::new()
+        };
     // A schema with no matching table is only kept while its own name (or `database.schema`)
     // matches, or its database's name did, which keeps the database's direct children.
     if searching && !database_matches {
@@ -729,6 +739,7 @@ fn snapshot_database(
         opened_schemas: database.opened_schemas.clone(),
         namespaces,
         searching,
+        flat,
     })
 }
 
@@ -2022,7 +2033,7 @@ impl TreePane {
                         sub = sub.child(tree_message(error.clone(), 36.0, theme.danger));
                     }
                     Loadable::Loaded(_) => {
-                        if !supports_schemas || database.schemas.is_empty() {
+                        if !supports_schemas || database.flat || database.schemas.is_empty() {
                             // Schema-less engines (MySQL/SQLite), or a schema engine whose database
                             // has no user schemas yet, keep the flat category list.
                             for category in Category::ALL {
@@ -2629,7 +2640,12 @@ impl TreePane {
                             {
                                 continue;
                             }
-                            let nav = table_nav_row(connection_index, database_index, table);
+                            let nav = table_nav_row(
+                                connection_index,
+                                database_index,
+                                table,
+                                database.flat,
+                            );
                             let row_index = self.nav_build.borrow().len();
                             if !(row_index >= window_start && row_index < window_end) {
                                 // Outside the viewport: keep its keyboard metadata and collapse
@@ -2658,6 +2674,7 @@ impl TreePane {
                                 &database.name,
                                 indent + 18.0,
                                 table,
+                                database.flat,
                                 cx,
                             );
                             sub = sub.child(self.nav_row(element, nav));
@@ -2693,6 +2710,7 @@ impl TreePane {
                                 &database.name,
                                 indent + 18.0,
                                 routine,
+                                database.flat,
                                 cx,
                             );
                             // Enter opens the routine's editor, like a double-click.
@@ -2702,8 +2720,12 @@ impl TreePane {
                             let kind = routine.kind;
                             let nav = NavRow::new(
                                 format!("rtn-{connection_index}-{database_index}-{}", routine.name),
-                                split_schema(&routine.name)
-                                    .map_or(routine.name.as_str(), |(_, name)| name),
+                                if database.flat {
+                                    routine.name.as_str()
+                                } else {
+                                    split_schema(&routine.name)
+                                        .map_or(routine.name.as_str(), |(_, name)| name)
+                                },
                             )
                             .opens(Rc::new(
                                 move |_this, _window, cx| {
@@ -2744,14 +2766,17 @@ impl TreePane {
                                 &database.name,
                                 indent + 18.0,
                                 sequence,
+                                database.flat,
                                 cx,
                             );
                             let open_app = self.app.clone();
                             let open_database = database.name.clone();
                             let open_name = sequence.name.clone();
-                            let display = split_schema(&sequence.name)
-                                .map(|(_, name)| name.to_string())
-                                .unwrap_or_else(|| sequence.name.clone());
+                            let display = if database.flat {
+                                sequence.name.clone()
+                            } else {
+                                table_display(&sequence.name).to_string()
+                            };
                             let nav = NavRow::new(
                                 format!(
                                     "seq-{connection_index}-{database_index}-{}",
@@ -2780,13 +2805,15 @@ impl TreePane {
                 Category::Queries => {
                     for query in saved_queries.iter().filter(|query| {
                         query.database == database.name
-                            && match schema {
-                                // A schema shows its own queries plus the database-level ones.
-                                Some(scope) => {
-                                    query.schema.is_none() || query.schema.as_deref() == Some(scope)
-                                }
-                                None => query.schema.is_none(),
-                            }
+                            && (database.flat
+                                || match schema {
+                                    // A schema shows its own queries plus the database-level ones.
+                                    Some(scope) => {
+                                        query.schema.is_none()
+                                            || query.schema.as_deref() == Some(scope)
+                                    }
+                                    None => query.schema.is_none(),
+                                })
                     }) {
                         let element = self.render_saved_query(
                             connection_index,
@@ -2857,6 +2884,7 @@ impl TreePane {
         database_name: &str,
         indent: f32,
         routine: &RoutineInfo,
+        flat: bool,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
@@ -2865,9 +2893,13 @@ impl TreePane {
         let routine_id = format!("rtn-{connection_index}-{database_index}-{}", routine.name);
         let selected = self.selected.as_deref() == Some(routine_id.as_str());
         let name = routine.name.clone();
-        let display = split_schema(&routine.name)
-            .map(|(_, object)| object.to_string())
-            .unwrap_or_else(|| routine.name.clone());
+        let display = if flat {
+            routine.name.clone()
+        } else {
+            split_schema(&routine.name)
+                .map(|(_, object)| object.to_string())
+                .unwrap_or_else(|| routine.name.clone())
+        };
         let click_name = name.clone();
         let click_schema = split_schema(&routine.name).map(|(schema, _)| schema);
         let kind = routine.kind;
@@ -2991,6 +3023,7 @@ impl TreePane {
         database_name: &str,
         indent: f32,
         sequence: &SequenceInfo,
+        flat: bool,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
@@ -2998,9 +3031,13 @@ impl TreePane {
         let sequence_id = format!("seq-{connection_index}-{database_index}-{}", sequence.name);
         let selected = self.selected.as_deref() == Some(sequence_id.as_str());
         let name = sequence.name.clone();
-        let display = split_schema(&sequence.name)
-            .map(|(_, object)| object.to_string())
-            .unwrap_or_else(|| sequence.name.clone());
+        let display = if flat {
+            sequence.name.clone()
+        } else {
+            split_schema(&sequence.name)
+                .map(|(_, object)| object.to_string())
+                .unwrap_or_else(|| sequence.name.clone())
+        };
         let click_name = name.clone();
         let click_schema = split_schema(&sequence.name).map(|(schema, _)| schema);
         let click_id = sequence_id.clone();
@@ -3108,6 +3145,7 @@ impl TreePane {
         database_name: &str,
         indent: f32,
         table: &rustgrid_core::TableInfo,
+        flat: bool,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
@@ -3118,7 +3156,11 @@ impl TreePane {
         let selected = self.selected.as_deref() == Some(table_id.as_str());
         let table_name = table.name.clone();
         let click_schema = table_schema(&table.name).map(str::to_string);
-        let display = table_display(&table.name).to_string();
+        let display = if flat {
+            table.name.clone()
+        } else {
+            table_display(&table.name).to_string()
+        };
         let database_name = database_name.to_string();
         let click_id = table_id.clone();
         let menu_id = table_id.clone();
@@ -4257,8 +4299,8 @@ mod nav_tests {
         BTreeMap, BTreeSet, Category, CategoryExpansion, ConnectionGroup, DatabaseNode, GroupEntry,
         Loadable, NavRow, Rc, collect_connection_group_paths, collect_matched_group_connections,
         database_row_is_rendered, group_in_search, nav_parent, qualified_connection_matches,
-        search_result_target, snapshot_database, table_search_matches, tree_search_query,
-        tree_visible_row_range, typeahead_target,
+        search_result_target, snapshot_database, table_nav_row, table_search_matches,
+        tree_search_query, tree_visible_row_range, typeahead_target,
     };
 
     #[gpui_kit::test]
@@ -4808,6 +4850,7 @@ mod nav_tests {
             false,
             0,
             &BTreeMap::new(),
+            false,
         )
         .expect("a match");
         assert!(snapshot.searching);
@@ -4852,7 +4895,8 @@ mod nav_tests {
                 false,
                 false,
                 0,
-                &BTreeMap::new()
+                &BTreeMap::new(),
+                false,
             )
             .is_none()
         );
@@ -4870,7 +4914,8 @@ mod nav_tests {
                 false,
                 false,
                 0,
-                &BTreeMap::new()
+                &BTreeMap::new(),
+                false,
             )
             .is_none()
         );
@@ -4887,6 +4932,7 @@ mod nav_tests {
             false,
             0,
             &BTreeMap::new(),
+            false,
         )
         .expect("a match");
         let Loadable::Loaded(tables) = &snapshot.tables else {
@@ -4912,7 +4958,8 @@ mod nav_tests {
                 false,
                 false,
                 0,
-                &BTreeMap::new()
+                &BTreeMap::new(),
+                false,
             )
             .is_none()
         );
@@ -4928,6 +4975,7 @@ mod nav_tests {
             false,
             0,
             &BTreeMap::new(),
+            false,
         )
         .expect("a match");
         let Loadable::Loaded(tables) = &snapshot.tables else {
@@ -4952,6 +5000,7 @@ mod nav_tests {
             false,
             0,
             &BTreeMap::new(),
+            false,
         )
         .expect("a match");
         assert_eq!(snapshot.schemas, vec!["sales".to_string()]);
@@ -4987,6 +5036,7 @@ mod nav_tests {
             false,
             0,
             &BTreeMap::new(),
+            false,
         )
         .expect("a match");
         let Loadable::Loaded(tables) = &snapshot.tables else {
@@ -5013,6 +5063,7 @@ mod nav_tests {
             false,
             0,
             &BTreeMap::new(),
+            false,
         )
         .expect("a match");
         assert_eq!(snapshot.schemas, vec!["empty".to_string()]);
@@ -5039,6 +5090,7 @@ mod nav_tests {
             false,
             0,
             &BTreeMap::new(),
+            false,
         )
         .expect("a match");
         let Loadable::Loaded(tables) = &snapshot.tables else {
@@ -5069,7 +5121,8 @@ mod nav_tests {
                 false,
                 false,
                 0,
-                &BTreeMap::new()
+                &BTreeMap::new(),
+                false,
             )
             .is_none()
         );
@@ -5085,6 +5138,7 @@ mod nav_tests {
             false,
             0,
             &BTreeMap::new(),
+            false,
         )
         .expect("a match");
         assert!(matches!(snapshot.tables, Loadable::Idle));
@@ -5108,7 +5162,8 @@ mod nav_tests {
                 false,
                 false,
                 0,
-                &BTreeMap::new()
+                &BTreeMap::new(),
+                false,
             )
             .is_none()
         );
@@ -5121,6 +5176,7 @@ mod nav_tests {
             true,
             0,
             &BTreeMap::new(),
+            false,
         )
         .expect("a child of a matched connection");
         assert!(!snapshot.expanded);
@@ -5148,6 +5204,7 @@ mod nav_tests {
             false,
             0,
             &BTreeMap::new(),
+            false,
         )
         .expect("remark should match");
         assert_eq!(snapshot.remark.as_deref(), Some("国际版主库"));
@@ -5168,6 +5225,7 @@ mod nav_tests {
                 false,
                 0,
                 &BTreeMap::new(),
+                false,
             )
             .is_none()
         );
@@ -5195,6 +5253,7 @@ mod nav_tests {
             false,
             0,
             &expansions,
+            false,
         )
         .expect("a match");
         assert!(!snapshot.expanded);
@@ -5212,6 +5271,7 @@ mod nav_tests {
             false,
             0,
             &expansions,
+            false,
         )
         .expect("a match");
         assert!(snapshot.expanded);
@@ -5234,6 +5294,7 @@ mod nav_tests {
             false,
             0,
             &BTreeMap::new(),
+            false,
         )
         .expect("a match");
         assert!(snapshot.expanded);
@@ -5253,11 +5314,163 @@ mod nav_tests {
             false,
             0,
             &expansions,
+            false,
         )
         .expect("a match");
         assert_eq!(
             snapshot.expanded_schemas.into_iter().collect::<Vec<_>>(),
             vec!["public".to_string()]
         );
+    }
+
+    #[test]
+    fn schema_grouping_snapshot_switches_between_schema_nodes_and_flat_categories() {
+        let mut database = database(
+            "shop",
+            vec![
+                table("public.users", rustgrid_core::ObjectKind::Table),
+                table("sales.orders", rustgrid_core::ObjectKind::Table),
+            ],
+            &["public", "sales"],
+        );
+        database.expanded = true;
+        let grouped = snapshot_database(
+            &database,
+            0,
+            None,
+            None,
+            false,
+            false,
+            0,
+            &BTreeMap::new(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(grouped.schemas, ["public", "sales"]);
+        assert!(!grouped.flat);
+
+        let flat = snapshot_database(
+            &database,
+            0,
+            None,
+            None,
+            false,
+            false,
+            0,
+            &BTreeMap::new(),
+            true,
+        )
+        .unwrap();
+        assert!(flat.schemas.is_empty());
+        assert!(flat.flat);
+        let Loadable::Loaded(tables) = flat.tables else {
+            panic!("flat snapshot should retain all loaded tables");
+        };
+        assert_eq!(tables.len(), 2);
+    }
+
+    #[test]
+    fn flat_schema_search_reaches_tables_in_unopened_schemas_and_keeps_qualified_labels() {
+        let mut database = database(
+            "shop",
+            vec![
+                table("public.users", rustgrid_core::ObjectKind::Table),
+                table("sales.orders", rustgrid_core::ObjectKind::Table),
+            ],
+            &["public", "sales"],
+        );
+        database.opened_schemas.clear();
+        let query = tree_search_query("orders").unwrap();
+        let flat = snapshot_database(
+            &database,
+            0,
+            None,
+            Some(&query),
+            false,
+            false,
+            0,
+            &BTreeMap::new(),
+            true,
+        )
+        .expect("an unopened schema's table should match in flat mode");
+        let Loadable::Loaded(tables) = flat.tables else {
+            panic!("search results should be loaded");
+        };
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].name, "sales.orders");
+        assert_eq!(table_nav_row(0, 0, &tables[0], true).label, "sales.orders");
+        assert_eq!(table_nav_row(0, 0, &tables[0], false).label, "orders");
+    }
+
+    /// Turning the schema grouping off widens a schema-scoped object list to the whole database,
+    /// and turning it back on never leaves a list without a schema.
+    #[gpui_kit::test]
+    fn toggling_schema_grouping_rescopes_the_object_list(cx: &mut gpui::TestAppContext) {
+        use crate::app::*;
+        use rustgrid_core::{ConnectionProfile, DriverId, DriverRegistry};
+        use std::sync::Arc;
+
+        let path = std::env::temp_dir().join(format!(
+            "rustgrid-schema-grouping-{}-{}",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let config = Arc::new(ConfigStore::with_root(&path));
+        let mut registry = DriverRegistry::new();
+        registry.register(Arc::new(rustgrid_postgresql::PostgresDriver::new()));
+        let app = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.new(|cx| {
+                AppView::new(
+                    Arc::new(registry),
+                    config.clone(),
+                    Arc::new(Runtime::new()),
+                    cx,
+                )
+            })
+        });
+        app.update(cx, |app, cx| {
+            app.connections.push(ConnectionNode {
+                profile: ConnectionProfile {
+                    id: "grouping".into(),
+                    name: "grouping".into(),
+                    driver: DriverId::new("postgresql"),
+                    host: String::new(),
+                    port: 0,
+                    username: String::new(),
+                    database: None,
+                    options: Default::default(),
+                    settings: Default::default(),
+                },
+                password: None,
+                password_saved: false,
+                status: ConnectionStatus::Disconnected,
+                databases: Loadable::Loaded(vec![database(
+                    "shop",
+                    vec![table("sales.orders", rustgrid_core::ObjectKind::Table)],
+                    &["sales"],
+                )]),
+                expanded: true,
+            });
+            let scope = |app: &AppView, cx: &gpui::App| {
+                app.object_pane
+                    .as_ref()
+                    .map(|pane| pane.read(cx).schema.clone())
+            };
+            let sales = Some("sales".to_string());
+            app.show_object_category(0, 0, sales.clone(), Category::Tables, cx);
+            assert_eq!(scope(app, cx), Some(sales.clone()));
+
+            app.set_tree_group_schemas(false, cx);
+            assert_eq!(scope(app, cx), Some(None));
+            // A leaf still names its schema; the flat list keeps covering the database.
+            app.show_object_category(0, 0, sales.clone(), Category::Views, cx);
+            assert_eq!(scope(app, cx), Some(None));
+            assert!(!config.load_settings().unwrap().tree_group_schemas);
+
+            app.set_tree_group_schemas(true, cx);
+            assert_eq!(scope(app, cx), None);
+        });
+        let _ = std::fs::remove_dir_all(&path);
     }
 }
