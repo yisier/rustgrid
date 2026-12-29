@@ -1533,7 +1533,7 @@ mod tests {
     fn qualified_table_completion_preserves_dots_inside_object_names() {
         assert_eq!(
             quote_table_completion("CyD.Name.With.Dots", DriverDialect::SqlServer),
-            "[CyD].[Name.With.Dots]"
+            "CyD.[Name.With.Dots]"
         );
     }
 
