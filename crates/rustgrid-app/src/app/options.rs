@@ -2515,7 +2515,7 @@ impl AppView {
             OptionsSection::Grid => {
                 self.options_grid_font_family.clear();
                 self.options_grid_font_size = rustgrid_config::DEFAULT_GRID_FONT_SIZE;
-                self.options_grid_show_comments = false;
+                self.options_grid_show_comments = true;
                 self.options_grid_show_types = true;
                 self.options_grid_show_defaults = true;
                 self.options_grid_auto_save = true;

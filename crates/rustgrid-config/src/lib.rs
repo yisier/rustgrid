@@ -612,7 +612,7 @@ impl Default for AppSettings {
             grid_field_layouts: BTreeMap::new(),
             object_list_layouts: BTreeMap::new(),
             object_list_sorts: BTreeMap::new(),
-            grid_show_comments: false,
+            grid_show_comments: true,
             grid_show_types: true,
             designer_show_defaults: true,
             grid_auto_save: true,
