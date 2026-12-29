@@ -1329,7 +1329,7 @@ impl AppView {
                 .child(content)
                 .into_any_element();
         }
-        let body = match self.view_mode_or(VIEW_PAGE_QUERIES, ViewMode::Detail) {
+        let body = match self.view_mode(VIEW_PAGE_QUERIES) {
             ViewMode::Detail => self.render_query_detail(&visible, theme, cx),
             ViewMode::Grid => self.render_query_tiles(&visible, theme, cx),
         };

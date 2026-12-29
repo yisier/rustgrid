@@ -5122,7 +5122,11 @@ impl AppView {
         self.view_modes
             .get(page)
             .map(|value| ViewMode::from_id(value))
-            .unwrap_or_default()
+            .unwrap_or(match page {
+                // Where a query is filed matters as much as its name, so its columns show first.
+                VIEW_PAGE_QUERIES => ViewMode::Detail,
+                _ => ViewMode::default(),
+            })
     }
 
     /// A page's list layout, using `default` until the user picks one explicitly. Key-value
