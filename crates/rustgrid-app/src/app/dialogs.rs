@@ -83,6 +83,10 @@ impl AppView {
             Some(DialogKind::SaveQuery)
         } else if self.workspace_dialog.is_some() {
             Some(DialogKind::Workspace)
+        } else if self.workspace_manager_open {
+            Some(DialogKind::WorkspaceManager)
+        } else if self.workspace_delete_confirm.is_some() {
+            Some(DialogKind::WorkspaceDelete)
         } else if self.unsaved_confirm.is_some() {
             Some(DialogKind::Unsaved)
         } else if self.export_choice.is_some() {
@@ -122,6 +126,8 @@ impl AppView {
             Some(DialogKind::Password) => self.open_password_prompt(window, cx),
             Some(DialogKind::SaveQuery) => self.open_save_query_dialog(window, cx),
             Some(DialogKind::Workspace) => self.open_workspace_dialog(window, cx),
+            Some(DialogKind::WorkspaceManager) => self.open_workspace_manager_dialog(window, cx),
+            Some(DialogKind::WorkspaceDelete) => self.open_workspace_delete_dialog(window, cx),
             Some(DialogKind::Error) => self.open_error_dialog(window, cx),
             Some(DialogKind::Confirm) => self.open_confirm_dialog(window, cx),
             Some(DialogKind::Unsaved) => self.open_unsaved_dialog(window, cx),
@@ -1097,6 +1103,199 @@ impl AppView {
                 )
                 .on_close(move |_, _, cx| {
                     let _ = close_app.update(cx, |app, cx| app.cancel_workspace_dialog(cx));
+                })
+        });
+    }
+
+    fn open_workspace_manager_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let app = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let theme = app.read(cx).theme;
+            let body_app = app.clone();
+            let new_app = app.downgrade();
+            let cancel_app = app.downgrade();
+            dialog
+                .entrance(DIALOG_ENTRANCE)
+                .title(t!("workspace.manage_title").to_string())
+                .w(px(460.0))
+                .centered()
+                .content(move |content, _window, cx| {
+                    let rows = body_app.update(cx, |app, cx| {
+                        let mut list = div().flex().flex_col().gap_1().p_3();
+                        let items = app
+                            .workspaces
+                            .workspaces
+                            .iter()
+                            .map(|workspace| {
+                                (
+                                    workspace.id.clone(),
+                                    workspace.name.clone(),
+                                    workspace.connection_ids.len(),
+                                )
+                            })
+                            .collect::<Vec<_>>();
+                        for (id, name, count) in items {
+                            let edit_app = body_app.downgrade();
+                            let edit_id = id.clone();
+                            let delete_app = body_app.downgrade();
+                            list = list.child(
+                                div()
+                                    .id(SharedString::from(format!("workspace-manager-{id}")))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .w_full()
+                                    .px_2()
+                                    .py_2()
+                                    .rounded(px(4.0))
+                                    .hover(|style| style.bg(rgb(theme.tree_hover_bg)))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .flex()
+                                            .flex_col()
+                                            .child(div().text_size(px(12.0)).child(name))
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.0))
+                                                    .text_color(rgb(theme.text_muted))
+                                                    .child(
+                                                        t!(
+                                                            "workspace.connection_count",
+                                                            count = count
+                                                        )
+                                                        .to_string(),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("workspace-edit-{id}")))
+                                            .px_2()
+                                            .py_1()
+                                            .cursor_pointer()
+                                            .text_size(px(11.0))
+                                            .child(t!("workspace.edit").to_string())
+                                            .on_click(cx.listener(move |_this, _, _, cx| {
+                                                let _ = edit_app.update(cx, |app, cx| {
+                                                    app.begin_workspace_edit(&edit_id, cx)
+                                                });
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "workspace-delete-{id}"
+                                            )))
+                                            .px_2()
+                                            .py_1()
+                                            .cursor_pointer()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(theme.danger))
+                                            .child(t!("workspace.delete").to_string())
+                                            .on_click(cx.listener(move |_this, _, _, cx| {
+                                                let _ = delete_app.update(cx, |app, cx| {
+                                                    app.request_workspace_delete(&id, cx)
+                                                });
+                                            })),
+                                    ),
+                            );
+                        }
+                        list.into_any_element()
+                    });
+                    content.child(rows)
+                })
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(t!("workspace.new").to_string())
+                        .cancel_text(t!("form.cancel").to_string())
+                        .show_cancel(true)
+                        .on_ok(move |_, _, cx| {
+                            let _ = new_app.update(cx, |app, cx| app.begin_workspace_create(cx));
+                            false
+                        })
+                        .on_cancel(move |_, _, cx| {
+                            let _ =
+                                cancel_app.update(cx, |app, cx| app.close_workspace_manager(cx));
+                            true
+                        }),
+                )
+        });
+    }
+
+    fn open_workspace_delete_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let app = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let (name, theme) = app.update(cx, |app, _cx| {
+                (
+                    app.workspace_delete_confirm
+                        .as_ref()
+                        .map(|confirm| confirm.name.clone())
+                        .unwrap_or_default(),
+                    app.theme,
+                )
+            });
+            let confirm_app = app.downgrade();
+            let cancel_app = app.downgrade();
+            let close_app = app.downgrade();
+            let content_app = app.clone();
+            dialog
+                .entrance(DIALOG_ENTRANCE)
+                .title(t!("workspace.delete_title").to_string())
+                .w(px(440.0))
+                .centered()
+                .content(move |content, _window, cx| {
+                    let mut body = div().flex().flex_col().gap_3().p_4().child(
+                        div().text_size(px(12.0)).child(
+                            t!("workspace.delete_keep_connections", name = name.clone())
+                                .to_string(),
+                        ),
+                    );
+                    if let Some(confirm) = content_app.read(cx).workspace_delete_confirm.as_ref() {
+                        let enabled = confirm.delete_scripts;
+                        let click_app = content_app.downgrade();
+                        body = body.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .cursor_pointer()
+                                .child(ui::checkbox_box(enabled, theme))
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .child(t!("workspace.delete_scripts").to_string()),
+                                )
+                                .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
+                                    let _ = click_app.update(cx, |app, cx| {
+                                        app.toggle_workspace_delete_scripts(cx)
+                                    });
+                                }),
+                        );
+                    }
+                    content.child(body)
+                })
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(t!("workspace.delete").to_string())
+                        .ok_variant(ButtonVariant::Danger)
+                        .cancel_text(t!("form.cancel").to_string())
+                        .show_cancel(true)
+                        .on_ok(move |_, _, cx| {
+                            let _ =
+                                confirm_app.update(cx, |app, cx| app.confirm_workspace_delete(cx));
+                            true
+                        })
+                        .on_cancel(move |_, _, cx| {
+                            let _ =
+                                cancel_app.update(cx, |app, cx| app.cancel_workspace_delete(cx));
+                            true
+                        }),
+                )
+                .on_close(move |_, _, cx| {
+                    let _ = close_app.update(cx, |app, cx| app.cancel_workspace_delete(cx));
                 })
         });
     }

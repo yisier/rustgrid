@@ -12,6 +12,12 @@ pub(super) struct WorkspaceDialog {
     pub(super) search: String,
 }
 
+pub(super) struct WorkspaceDeleteConfirm {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) delete_scripts: bool,
+}
+
 impl AppView {
     pub(super) fn active_workspace(&self) -> Option<&Workspace> {
         let id = self.workspaces.active_workspace_id.as_deref()?;
@@ -170,21 +176,70 @@ impl AppView {
     }
 
     pub(super) fn open_workspace_manager(&mut self, cx: &mut Context<'_, Self>) {
-        let id = self
-            .active_workspace()
-            .map(|workspace| workspace.id.clone());
-        if let Some(id) = id {
-            self.begin_workspace_edit(&id, cx);
-        } else if let Some(id) = self
-            .workspaces
-            .workspaces
-            .first()
-            .map(|workspace| workspace.id.clone())
-        {
-            self.begin_workspace_edit(&id, cx);
-        } else {
-            self.begin_workspace_create(cx);
+        self.workspace_dialog = None;
+        self.workspace_manager_open = true;
+        cx.notify();
+    }
+
+    pub(super) fn close_workspace_manager(&mut self, cx: &mut Context<'_, Self>) {
+        self.workspace_manager_open = false;
+        cx.notify();
+    }
+
+    pub(super) fn request_workspace_delete(&mut self, id: &str, cx: &mut Context<'_, Self>) {
+        let Some(workspace) = self.workspaces.workspaces.iter().find(|ws| ws.id == id) else {
+            return;
+        };
+        self.workspace_manager_open = false;
+        self.workspace_delete_confirm = Some(WorkspaceDeleteConfirm {
+            id: workspace.id.clone(),
+            name: workspace.name.clone(),
+            delete_scripts: false,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn toggle_workspace_delete_scripts(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(confirm) = self.workspace_delete_confirm.as_mut() {
+            confirm.delete_scripts = !confirm.delete_scripts;
+            cx.notify();
         }
+    }
+
+    pub(super) fn cancel_workspace_delete(&mut self, cx: &mut Context<'_, Self>) {
+        self.workspace_delete_confirm = None;
+        cx.notify();
+    }
+
+    pub(super) fn confirm_workspace_delete(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(confirm) = self.workspace_delete_confirm.take() else {
+            return;
+        };
+        if confirm.delete_scripts {
+            let dir = self.config.workspace_queries_dir(&confirm.id);
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_file()
+                        && path.extension().and_then(|ext| ext.to_str()) == Some("sql")
+                        && let Err(error) = std::fs::remove_file(path)
+                    {
+                        self.error_dialog = Some(error.to_string());
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+        }
+        self.workspaces
+            .workspaces
+            .retain(|workspace| workspace.id != confirm.id);
+        if self.workspaces.active_workspace_id.as_deref() == Some(confirm.id.as_str()) {
+            self.workspaces.active_workspace_id = None;
+        }
+        self.persist_workspaces(cx);
+        self.notify_workspace_views(cx);
+        cx.notify();
     }
 }
 

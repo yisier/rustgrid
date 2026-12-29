@@ -368,6 +368,14 @@ fn snapshot_connections(app: &AppView, search: Option<&str>) -> Vec<TreeConnecti
     app.connections
         .iter()
         .enumerate()
+        .filter(|(_, node)| {
+            app.active_workspace().is_none_or(|workspace| {
+                workspace
+                    .connection_ids
+                    .iter()
+                    .any(|id| id == &node.profile.id)
+            })
+        })
         .filter_map(|(index, node)| {
             let status = match &node.status {
                 ConnectionStatus::Connected(_) => TreeStatus::Connected,
@@ -891,6 +899,7 @@ impl TreePane {
             typeahead: String::new(),
             typeahead_at: None,
             searching: false,
+            workspace_filtering: false,
             search_query: None,
             search_expansion: BTreeMap::new(),
             nav_generation: 0,
@@ -3621,15 +3630,17 @@ impl TreePane {
         // A group takes part in the filtered tree when its own name/path matches, when its parent
         // group matched (immediate children of a match stay visible), or when a connection/nested
         // group below it survived — the branch on the way to a match.
-        if self.searching
+        if (self.searching || self.workspace_filtering)
             && !parent_matched
             && !matched
-            && !group_in_search(
-                group,
-                &|id| connections.iter().any(|conn| conn.id == id),
-                query.unwrap_or_default(),
-                parent_path,
-            )
+            && !group_has_visible_connection(group, connections)
+            && !(self.searching
+                && group_in_search(
+                    group,
+                    &|id| connections.iter().any(|conn| conn.id == id),
+                    query.unwrap_or_default(),
+                    parent_path,
+                ))
         {
             return div().into_any_element();
         }
@@ -3816,6 +3827,13 @@ impl TreePane {
     }
 }
 
+fn group_has_visible_connection(group: &ConnectionGroup, connections: &[TreeConnection]) -> bool {
+    group.children.iter().any(|entry| match entry {
+        GroupEntry::Connection(id) => connections.iter().any(|connection| &connection.id == id),
+        GroupEntry::Group(child) => group_has_visible_connection(child, connections),
+    })
+}
+
 impl Render for TreePane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let (
@@ -3831,6 +3849,7 @@ impl Render for TreePane {
             tree_selection,
             search_query,
             search_expansion,
+            workspace_filtering,
         ) = {
             let Some(app) = self.app.upgrade() else {
                 return div().into_any_element();
@@ -3852,10 +3871,12 @@ impl Render for TreePane {
                 app.tree_selection.items(),
                 search_query,
                 app.tree_search_expansion.clone(),
+                app.active_workspace().is_some(),
             )
         };
         self.theme = theme;
         self.searching = search_query.is_some();
+        self.workspace_filtering = workspace_filtering;
         self.search_query = search_query;
         self.search_expansion = search_expansion;
         self.rename_row = rename;

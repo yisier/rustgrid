@@ -1959,6 +1959,9 @@ struct TreePane {
     /// Whether the tree is currently filtered by the search box, so groups open and empty
     /// categories are skipped instead of the saved expansion being replayed.
     searching: bool,
+    /// Whether a workspace filters the rendered connection snapshot. Persisted layout is never
+    /// pruned; this only affects rows currently built for the sidebar.
+    workspace_filtering: bool,
     /// The active search query (already folded by [`tree_search_query`]), so group rows can tell
     /// whether their own path matches instead of only surviving as the branch to a match.
     search_query: Option<String>,
@@ -2521,6 +2524,8 @@ enum DialogKind {
     Password,
     SaveQuery,
     Workspace,
+    WorkspaceManager,
+    WorkspaceDelete,
     Error,
     Confirm,
     /// "Discard unsaved changes?" confirmation guarding a close/navigate action.
@@ -2761,6 +2766,8 @@ pub struct AppView {
     workspaces: rustgrid_config::WorkspacesFile,
     workspace_config_writable: bool,
     workspace_dialog: Option<workspaces_view::WorkspaceDialog>,
+    workspace_manager_open: bool,
+    workspace_delete_confirm: Option<workspaces_view::WorkspaceDeleteConfirm>,
     workspace_name_input: Option<Entity<TextInput>>,
     workspace_search_input: Option<Entity<TextInput>>,
     /// The last session's tables not yet reopened (their connection is not connected yet), and
@@ -4284,6 +4291,8 @@ impl AppView {
             workspaces,
             workspace_config_writable,
             workspace_dialog: None,
+            workspace_manager_open: false,
+            workspace_delete_confirm: None,
             workspace_name_input: None,
             workspace_search_input: None,
             busy: None,
