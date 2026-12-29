@@ -53,6 +53,9 @@ impl AppView {
 pub(super) fn error_text(error: &Error) -> String {
     match error {
         Error::AuthenticationRequired => t!("error.authentication_required").to_string(),
+        Error::RemoteServerMissing { os, arch } => {
+            t!("error.remote_server_missing", os = os, arch = arch).to_string()
+        }
         _ => error.to_string(),
     }
 }

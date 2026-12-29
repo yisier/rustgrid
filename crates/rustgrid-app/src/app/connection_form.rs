@@ -57,6 +57,25 @@ pub(super) struct TunnelInputs {
     pub(super) key_path: Entity<TextInput>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RemoteField {
+    Host,
+    Port,
+    Username,
+    KeyPath,
+    Secret,
+    ServerPath,
+}
+
+pub(super) struct RemoteInputs {
+    pub host: Entity<TextInput>,
+    pub port: Entity<TextInput>,
+    pub username: Entity<TextInput>,
+    pub key_path: Entity<TextInput>,
+    pub secret: Entity<TextInput>,
+    pub server_path: Entity<TextInput>,
+}
+
 /// How many database rows the picker builds per frame. An instance with thousands of databases
 /// would otherwise lay out every row (and re-do it on each search keystroke, since the search box
 /// notifies per character); the capped list says so and the search box reaches the rest. A virtual
@@ -201,9 +220,13 @@ impl AppView {
         self.form_odbc_driver = None;
         self.form_errors.clear();
         self.form_tunnel_errors.clear();
+        self.form_remote_errors = false;
         self.form_extra_inputs.clear();
         self.form_engine_inputs.clear();
         self.form_tunnel_inputs.clear();
+        self.form_remote_inputs = None;
+        self.form_connection_string = None;
+        self.form_notice = None;
         self.form_select_open = false;
         self.form_tunnel_select_open = false;
         self.form_engine_select_open = None;
@@ -341,7 +364,20 @@ impl AppView {
                         .child(SelectableText::new("form-error", error.clone())),
                 )
                 .into_any_element(),
-            _ => div().into_any_element(),
+            _ => match self.form_notice.clone() {
+                Some(notice) => div()
+                    .flex_none()
+                    .w_full()
+                    .px_6()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(rgb(theme.border))
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme.text_muted))
+                    .child(notice)
+                    .into_any_element(),
+                None => div().into_any_element(),
+            },
         }
     }
 
@@ -482,6 +518,7 @@ impl AppView {
             ConnectionPage::Databases => self.render_databases_page(form, cx).into_any_element(),
             ConnectionPage::Tls => self.render_tls_page(form, cx).into_any_element(),
             ConnectionPage::Tunnel => self.render_tunnel_page(form, cx).into_any_element(),
+            ConnectionPage::Remote => self.render_remote_page(form, cx).into_any_element(),
             ConnectionPage::Advanced => self.render_advanced_page(form, cx).into_any_element(),
         }
     }
@@ -534,6 +571,19 @@ impl AppView {
 
         let mut page = div().flex().flex_col().gap_4();
 
+        // The ODBC layout has its own raw connection-string field.
+        if form.home != ConnectionHomePage::Odbc {
+            page = page.child(div().flex().flex_row().child(outline_icon_button(
+                "form-connection-string",
+                "icons/import.svg",
+                t!("form.connection_string.button").to_string(),
+                theme,
+                cx.listener(|this, _event, window, cx| {
+                    this.open_connection_string_dialog(window, cx);
+                }),
+            )));
+        }
+
         match form.home {
             // A file-based engine (SQLite) has no host/port/user/password: it edits one file.
             ConnectionHomePage::File => {
@@ -559,7 +609,12 @@ impl AppView {
                                 )
                             })
                         }),
-                        database_file_row(theme, input(FormField::Database), cx),
+                        database_file_row(
+                            theme,
+                            input(FormField::Database),
+                            !form.remote_enabled(),
+                            cx,
+                        ),
                         theme,
                     ));
             }
@@ -782,9 +837,10 @@ impl AppView {
         // TLS and the tunnel are optional transports: a plain local connection should not show
         // three empty pages. These checkboxes turn them on, which makes the corresponding tab
         // appear (the tab strip lists `visible_pages`).
-        if form.home == ConnectionHomePage::Network
+        if form.pages.contains(&ConnectionPage::Remote)
             && (form.pages.contains(&ConnectionPage::Tls)
-                || form.pages.contains(&ConnectionPage::Tunnel))
+                || form.pages.contains(&ConnectionPage::Tunnel)
+                || form.pages.contains(&ConnectionPage::Remote))
         {
             page = page.child(self.transport_toggles(form, theme, cx));
         }
@@ -793,6 +849,7 @@ impl AppView {
         // when its password field is shown (SQLCipher's key).
         if form.home != ConnectionHomePage::File
             || form.standard_field_visible(ConnectionStandardField::Password)
+            || form.remote_enabled()
         {
             page = page.child(self.save_password_row(form, theme, cx));
         }
@@ -812,6 +869,8 @@ impl AppView {
         let tunnel_on = form.tunnel_enabled();
         let has_tls = form.pages.contains(&ConnectionPage::Tls);
         let has_tunnel = form.pages.contains(&ConnectionPage::Tunnel);
+        let remote_on = form.remote_enabled();
+        let has_remote = form.pages.contains(&ConnectionPage::Remote);
         let mut row = div().flex().flex_row().items_center().gap_5();
         if has_tls {
             row = row.child(
@@ -881,7 +940,139 @@ impl AppView {
                     ),
             );
         }
+        if has_remote {
+            row = row.child(
+                div()
+                    .id("form-use-remote")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(form) = this.form.as_mut() {
+                            form.settings.remote.enabled = !remote_on;
+                            if remote_on && form.page == ConnectionPage::Remote {
+                                form.page = ConnectionPage::General;
+                            }
+                        }
+                        this.form_remote_errors = false;
+                        this.rebuild_remote_inputs(cx);
+                        cx.notify();
+                    }))
+                    .child(checkbox_box(remote_on, theme))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .child(t!("form.remote.enable").to_string()),
+                    ),
+            );
+        }
         row.into_any_element()
+    }
+
+    fn render_remote_page(&self, form: &ConnectionForm, cx: &mut Context<'_, Self>) -> AnyElement {
+        let theme = self.theme;
+        let Some(inputs) = self.form_remote_inputs.as_ref() else {
+            return div().into_any_element();
+        };
+        let error = self.form_remote_errors.then(|| {
+            div()
+                .text_size(px(12.0))
+                .text_color(rgb(theme.danger))
+                .child(t!("form.required").to_string())
+                .into_any_element()
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme.text_muted))
+                    .child(t!("form.remote.hint").to_string()),
+            )
+            .child(form_field(
+                t!("form.remote.host").to_string(),
+                true,
+                error,
+                inputs.host.clone(),
+                theme,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .child(div().w(px(150.0)).child(form_field(
+                        t!("form.remote.port").to_string(),
+                        false,
+                        None,
+                        inputs.port.clone(),
+                        theme,
+                    )))
+                    .child(div().flex_1().child(form_field(
+                        t!("form.remote.username").to_string(),
+                        false,
+                        None,
+                        inputs.username.clone(),
+                        theme,
+                    ))),
+            )
+            .child(form_field(
+                t!("form.remote.key_path").to_string(),
+                false,
+                None,
+                self.remote_path_row(inputs.key_path.clone(), theme, cx),
+                theme,
+            ))
+            .child(form_field(
+                t!("form.remote.secret").to_string(),
+                false,
+                None,
+                inputs.secret.clone(),
+                theme,
+            ))
+            .child(self.save_password_row(form, theme, cx))
+            .child(form_field(
+                t!("form.remote.server_path").to_string(),
+                false,
+                None,
+                inputs.server_path.clone(),
+                theme,
+            ))
+            .into_any_element()
+    }
+
+    fn remote_path_row(
+        &self,
+        input: Entity<TextInput>,
+        theme: Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        div()
+            .flex()
+            .gap_3()
+            .child(div().flex_1().min_w(px(0.0)).child(input))
+            .child(
+                div()
+                    .id("form-remote-key-browse")
+                    .flex()
+                    .items_center()
+                    .h(px(32.0))
+                    .px_4()
+                    .flex_none()
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(rgb(theme.border))
+                    .bg(rgb(theme.dialog_bg))
+                    .cursor_pointer()
+                    .text_size(px(12.5))
+                    .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
+                    .child(t!("form.browse").to_string())
+                    .on_click(cx.listener(|this, _, _, cx| this.browse_remote_key(cx))),
+            )
+            .into_any_element()
     }
 
     /// The 记住密码 / keyring row shared by the network and ODBC 常规 layouts.
@@ -962,10 +1153,14 @@ impl AppView {
                 ConnectionFieldKind::Select(choices) => {
                     self.engine_select_trigger(field.key, choices, form, theme, cx)
                 }
-                ConnectionFieldKind::Folder => {
-                    engine_folder_row(field.key, theme, self.engine_input(field.key), cx)
-                        .into_any_element()
-                }
+                ConnectionFieldKind::Folder => engine_folder_row(
+                    field.key,
+                    theme,
+                    self.engine_input(field.key),
+                    !form.remote_enabled(),
+                    cx,
+                )
+                .into_any_element(),
                 ConnectionFieldKind::Text | ConnectionFieldKind::Secret => div()
                     .w_full()
                     .child(self.engine_input(field.key))
@@ -1270,7 +1465,7 @@ impl AppView {
                 };
                 match runtime
                     .spawn(async move {
-                        let connection = driver.connect(&config).await?;
+                        let connection = rustgrid_remote::connect(driver.as_ref(), &config).await?;
                         let databases = connection.list_databases().await;
                         let _ = connection.close().await;
                         databases
@@ -1807,21 +2002,39 @@ impl AppView {
                 t!("form.tls.ca").to_string(),
                 false,
                 None,
-                file_row(FormExtra::TlsCa, theme, extra(FormExtra::TlsCa), cx),
+                file_row(
+                    FormExtra::TlsCa,
+                    theme,
+                    extra(FormExtra::TlsCa),
+                    !form.remote_enabled(),
+                    cx,
+                ),
                 theme,
             ))
             .child(form_field(
                 t!("form.tls.client_cert").to_string(),
                 false,
                 None,
-                file_row(FormExtra::TlsCert, theme, extra(FormExtra::TlsCert), cx),
+                file_row(
+                    FormExtra::TlsCert,
+                    theme,
+                    extra(FormExtra::TlsCert),
+                    !form.remote_enabled(),
+                    cx,
+                ),
                 theme,
             ))
             .child(form_field(
                 t!("form.tls.client_key").to_string(),
                 false,
                 None,
-                file_row(FormExtra::TlsKey, theme, extra(FormExtra::TlsKey), cx),
+                file_row(
+                    FormExtra::TlsKey,
+                    theme,
+                    extra(FormExtra::TlsKey),
+                    !form.remote_enabled(),
+                    cx,
+                ),
                 theme,
             ))
             .when(mysql, |page| {
@@ -2200,6 +2413,7 @@ impl AppView {
             }
         }
         self.rebuild_tunnel_inputs(cx);
+        self.rebuild_remote_inputs(cx);
         self.form_tunnel_select_open = false;
         cx.notify();
     }
@@ -2212,6 +2426,10 @@ impl AppView {
             .and_then(|form| form.settings.tunnel.get(index));
         let kind = layer.map(|layer| layer.kind).unwrap_or(TunnelKind::Ssh);
         let auth = layer.map(|layer| layer.auth).unwrap_or_default();
+        let remote_enabled = self
+            .form
+            .as_ref()
+            .is_some_and(ConnectionForm::remote_enabled);
         let inputs = self.form_tunnel_inputs.get(index);
         let error_hint = |field: TunnelField| -> Option<AnyElement> {
             self.form_tunnel_errors.contains(&field).then(|| {
@@ -2327,36 +2545,38 @@ impl AppView {
                             .items_center()
                             .gap_3()
                             .child(div().flex_1().min_w(px(0.0)).child(inputs.key_path.clone()))
-                            .child(
-                                div()
-                                    .id("form-tunnel-key-browse")
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap_2()
-                                    .h(px(32.0))
-                                    .px_4()
-                                    .flex_none()
-                                    .rounded(px(8.0))
-                                    .border_1()
-                                    .border_color(rgb(theme.border))
-                                    .bg(rgb(theme.dialog_bg))
-                                    .cursor_pointer()
-                                    .text_size(px(12.5))
-                                    .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
-                                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                                        this.browse_tunnel_file(key_index, cx);
-                                    }))
-                                    .child(
-                                        svg()
-                                            .path("icons/folder.svg")
-                                            .w(px(14.0))
-                                            .h(px(14.0))
-                                            .text_color(rgb(theme.text_muted)),
-                                    )
-                                    .child(t!("form.browse").to_string()),
-                            ),
+                            .when(!remote_enabled, |row| {
+                                row.child(
+                                    div()
+                                        .id("form-tunnel-key-browse")
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_center()
+                                        .gap_2()
+                                        .h(px(32.0))
+                                        .px_4()
+                                        .flex_none()
+                                        .rounded(px(8.0))
+                                        .border_1()
+                                        .border_color(rgb(theme.border))
+                                        .bg(rgb(theme.dialog_bg))
+                                        .cursor_pointer()
+                                        .text_size(px(12.5))
+                                        .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
+                                        .on_click(cx.listener(move |this, _event, _window, cx| {
+                                            this.browse_tunnel_file(key_index, cx);
+                                        }))
+                                        .child(
+                                            svg()
+                                                .path("icons/folder.svg")
+                                                .w(px(14.0))
+                                                .h(px(14.0))
+                                                .text_color(rgb(theme.text_muted)),
+                                        )
+                                        .child(t!("form.browse").to_string()),
+                                )
+                            }),
                         theme,
                     ));
                 } else {
@@ -2811,15 +3031,18 @@ impl AppView {
             return;
         };
         self.form = Some(initial);
+        self.form_notice = None;
         self.cancel_test_attempt();
         self.form_errors.clear();
         self.form_tunnel_errors.clear();
+        self.form_remote_errors = false;
         self.form_select_open = false;
         self.form_tunnel_select_open = false;
         self.form_engine_select_open = None;
         self.rebuild_form_extra_inputs(cx);
         self.rebuild_form_engine_inputs(cx);
         self.rebuild_tunnel_inputs(cx);
+        self.rebuild_remote_inputs(cx);
         self.rebuild_form_db_picker(cx);
 
         let values: Vec<(FormField, String)> = self
@@ -3016,6 +3239,139 @@ impl AppView {
         }
     }
 
+    pub(super) fn rebuild_remote_inputs(&mut self, cx: &mut Context<'_, Self>) {
+        self.form_remote_inputs = None;
+        let Some(form) = self.form.as_ref() else {
+            return;
+        };
+        let remote = form.settings.remote.clone();
+        let weak = cx.weak_entity();
+        let theme = self.theme;
+        let make = |value: String,
+                    placeholder: String,
+                    masked: bool,
+                    field: RemoteField,
+                    cx: &mut Context<'_, AppView>| {
+            let weak = weak.clone();
+            cx.new(move |cx| {
+                TextInput::new(
+                    theme,
+                    value,
+                    TextInputOptions {
+                        masked,
+                        placeholder: placeholder.into(),
+                        size: Some(gpui_kit::component::Size::Medium),
+                        text_size: Some(13.0),
+                        ..Default::default()
+                    },
+                    cx,
+                )
+                .on_change(Rc::new(move |text, _, cx| {
+                    let _ = weak.update(cx, |app, cx| app.set_remote_field(field, text, cx));
+                }))
+            })
+        };
+        self.form_remote_inputs = Some(RemoteInputs {
+            host: make(
+                remote.host,
+                t!("form.remote.host_placeholder").to_string(),
+                false,
+                RemoteField::Host,
+                cx,
+            ),
+            port: make(
+                remote.port.map(|p| p.to_string()).unwrap_or_default(),
+                "22".into(),
+                false,
+                RemoteField::Port,
+                cx,
+            ),
+            username: make(
+                remote.username,
+                t!("form.remote.username_placeholder").to_string(),
+                false,
+                RemoteField::Username,
+                cx,
+            ),
+            key_path: make(
+                remote.key_path,
+                t!("form.remote.key_placeholder").to_string(),
+                false,
+                RemoteField::KeyPath,
+                cx,
+            ),
+            secret: make(
+                remote.secret,
+                t!("form.remote.secret_placeholder").to_string(),
+                true,
+                RemoteField::Secret,
+                cx,
+            ),
+            server_path: make(
+                remote.server_path,
+                t!("form.remote.server_path_placeholder").to_string(),
+                false,
+                RemoteField::ServerPath,
+                cx,
+            ),
+        });
+    }
+
+    pub(super) fn set_remote_field(
+        &mut self,
+        field: RemoteField,
+        text: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(form) = self.form.as_mut() else {
+            return;
+        };
+        let remote = &mut form.settings.remote;
+        match field {
+            RemoteField::Host => remote.host = text.trim().to_string(),
+            // Out-of-range numbers become 0, which `ssh` refuses, instead of silently using 22.
+            RemoteField::Port => {
+                remote.port = (!text.trim().is_empty()).then(|| text.trim().parse().unwrap_or(0));
+            }
+            RemoteField::Username => remote.username = text.trim().to_string(),
+            RemoteField::KeyPath => remote.key_path = text.trim().to_string(),
+            RemoteField::Secret => remote.secret = text.to_string(),
+            RemoteField::ServerPath => remote.server_path = text.trim().to_string(),
+        }
+        if field == RemoteField::Host && !remote.host.trim().is_empty() {
+            self.form_remote_errors = false;
+        }
+        cx.notify();
+    }
+
+    fn browse_remote_key(&mut self, cx: &mut Context<'_, Self>) {
+        let weak = cx.weak_entity();
+        cx.spawn(async move |_, cx| {
+            let Some(handle) = AsyncFileDialog::new()
+                .set_title(t!("form.remote.key_path").to_string())
+                .pick_file()
+                .await
+            else {
+                return;
+            };
+            let path = handle.path().display().to_string();
+            let _ = weak.update(cx, |app, cx| {
+                if let Some(form) = app.form.as_mut() {
+                    form.settings.remote.key_path = path.clone();
+                }
+                if let Some(input) = app
+                    .form_remote_inputs
+                    .as_ref()
+                    .map(|inputs| inputs.key_path.clone())
+                {
+                    input.update(cx, |input, cx| input.set_text(path, cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn set_form_extra(
         &mut self,
         field: FormExtra,
@@ -3137,6 +3493,7 @@ fn file_row(
     field: FormExtra,
     theme: Theme,
     input: AnyElement,
+    show_browse: bool,
     cx: &mut Context<'_, AppView>,
 ) -> impl IntoElement {
     div()
@@ -3145,36 +3502,38 @@ fn file_row(
         .items_center()
         .gap_3()
         .child(div().flex_1().min_w(px(0.0)).child(input))
-        .child(
-            div()
-                .id(SharedString::from(format!("{}-browse", field.key())))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .h(px(32.0))
-                .px_4()
-                .flex_none()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(rgb(theme.border))
-                .bg(rgb(theme.dialog_bg))
-                .cursor_pointer()
-                .text_size(px(12.5))
-                .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
-                .on_click(cx.listener(move |this, _event, _window, cx| {
-                    this.browse_form_file(field, cx);
-                }))
-                .child(
-                    svg()
-                        .path("icons/folder.svg")
-                        .w(px(14.0))
-                        .h(px(14.0))
-                        .text_color(rgb(theme.text_muted)),
-                )
-                .child(t!("form.browse").to_string()),
-        )
+        .when(show_browse, |row| {
+            row.child(
+                div()
+                    .id(SharedString::from(format!("{}-browse", field.key())))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .h(px(32.0))
+                    .px_4()
+                    .flex_none()
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(rgb(theme.border))
+                    .bg(rgb(theme.dialog_bg))
+                    .cursor_pointer()
+                    .text_size(px(12.5))
+                    .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.browse_form_file(field, cx);
+                    }))
+                    .child(
+                        svg()
+                            .path("icons/folder.svg")
+                            .w(px(14.0))
+                            .h(px(14.0))
+                            .text_color(rgb(theme.text_muted)),
+                    )
+                    .child(t!("form.browse").to_string()),
+            )
+        })
 }
 
 /// A text input with a trailing 浏览 button for one engine-specific `Folder` field.
@@ -3182,6 +3541,7 @@ fn engine_folder_row(
     key: &'static str,
     theme: Theme,
     input: AnyElement,
+    show_browse: bool,
     cx: &mut Context<'_, AppView>,
 ) -> impl IntoElement {
     div()
@@ -3190,42 +3550,45 @@ fn engine_folder_row(
         .items_center()
         .gap_3()
         .child(div().flex_1().min_w(px(0.0)).child(input))
-        .child(
-            div()
-                .id(SharedString::from(format!("{key}-browse")))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .h(px(32.0))
-                .px_4()
-                .flex_none()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(rgb(theme.border))
-                .bg(rgb(theme.dialog_bg))
-                .cursor_pointer()
-                .text_size(px(12.5))
-                .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
-                .on_click(cx.listener(move |this, _event, _window, cx| {
-                    this.browse_engine_folder(key, cx);
-                }))
-                .child(
-                    svg()
-                        .path("icons/folder.svg")
-                        .w(px(14.0))
-                        .h(px(14.0))
-                        .text_color(rgb(theme.text_muted)),
-                )
-                .child(t!("form.browse").to_string()),
-        )
+        .when(show_browse, |row| {
+            row.child(
+                div()
+                    .id(SharedString::from(format!("{key}-browse")))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .h(px(32.0))
+                    .px_4()
+                    .flex_none()
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(rgb(theme.border))
+                    .bg(rgb(theme.dialog_bg))
+                    .cursor_pointer()
+                    .text_size(px(12.5))
+                    .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.browse_engine_folder(key, cx);
+                    }))
+                    .child(
+                        svg()
+                            .path("icons/folder.svg")
+                            .w(px(14.0))
+                            .h(px(14.0))
+                            .text_color(rgb(theme.text_muted)),
+                    )
+                    .child(t!("form.browse").to_string()),
+            )
+        })
 }
 
 /// A text input with a trailing 浏览 button for a file-based engine's database file.
 fn database_file_row(
     theme: Theme,
     input: AnyElement,
+    show_browse: bool,
     cx: &mut Context<'_, AppView>,
 ) -> impl IntoElement {
     div()
@@ -3234,36 +3597,38 @@ fn database_file_row(
         .items_center()
         .gap_3()
         .child(div().flex_1().min_w(px(0.0)).child(input))
-        .child(
-            div()
-                .id("form-database-browse")
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .h(px(32.0))
-                .px_4()
-                .flex_none()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(rgb(theme.border))
-                .bg(rgb(theme.dialog_bg))
-                .cursor_pointer()
-                .text_size(px(12.5))
-                .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
-                .on_click(cx.listener(move |this, _event, _window, cx| {
-                    this.browse_database_file(cx);
-                }))
-                .child(
-                    svg()
-                        .path("icons/folder.svg")
-                        .w(px(14.0))
-                        .h(px(14.0))
-                        .text_color(rgb(theme.text_muted)),
-                )
-                .child(t!("form.browse").to_string()),
-        )
+        .when(show_browse, |row| {
+            row.child(
+                div()
+                    .id("form-database-browse")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .h(px(32.0))
+                    .px_4()
+                    .flex_none()
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(rgb(theme.border))
+                    .bg(rgb(theme.dialog_bg))
+                    .cursor_pointer()
+                    .text_size(px(12.5))
+                    .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.browse_database_file(cx);
+                    }))
+                    .child(
+                        svg()
+                            .path("icons/folder.svg")
+                            .w(px(14.0))
+                            .h(px(14.0))
+                            .text_color(rgb(theme.text_muted)),
+                    )
+                    .child(t!("form.browse").to_string()),
+            )
+        })
 }
 
 /// The hop-chain visual on the tunnel page.

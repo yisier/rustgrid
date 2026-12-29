@@ -326,7 +326,7 @@ pub trait ScriptSession: Send {
 }
 
 /// What a live stream from the server should watch.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WatchSpec {
     /// Every command the server executes (`MONITOR`).
     Monitor,
@@ -338,7 +338,7 @@ pub enum WatchSpec {
 }
 
 /// One item of a live server stream.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WatchEvent {
     /// The pub/sub channel (or the matched pattern) the message arrived on; `"monitor"` for a
     /// `MONITOR` line.

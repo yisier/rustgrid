@@ -31,6 +31,9 @@ use crate::assets::Assets;
 use crate::runtime::Runtime;
 
 fn main() {
+    if rustgrid_remote::run_askpass() {
+        return;
+    }
     // Dropping a file (a SQLite database or a `.sql` script) onto RustGrid.exe launches the
     // executable with the file as its argument; the running copy opens it when one exists, so a
     // second process never starts.
@@ -62,6 +65,13 @@ fn main() {
     let config = Arc::new(
         rustgrid_config::ConfigStore::new().expect("failed to resolve the configuration directory"),
     );
+    rustgrid_remote::set_binary_dirs(vec![
+        std::env::current_exe()
+            .ok()
+            .and_then(|path| path.parent().map(std::path::Path::to_path_buf))
+            .unwrap_or_default(),
+        config.root().join("servers"),
+    ]);
     install_crash_log(config.root());
     let runtime = Arc::new(Runtime::new());
 

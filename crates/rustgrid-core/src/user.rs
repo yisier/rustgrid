@@ -46,7 +46,7 @@ impl std::fmt::Display for PrivilegeId {
 }
 
 /// Where a privilege can be granted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PrivilegeScope {
     /// Server-wide (`*.*` in MySQL, `SERVER` in SQL Server, system privileges in Oracle).
     Server,
@@ -63,7 +63,7 @@ pub enum PrivilegeScope {
 /// The object kind a default-privileges rule applies to (PostgreSQL's `ALTER DEFAULT PRIVILEGES
 /// ... ON TABLES|SEQUENCES|FUNCTIONS|TYPES|SCHEMAS`). The engine keyword is the variant's
 /// [`DefaultObjectType::keyword`], so the model needs no per-engine knowledge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum DefaultObjectType {
     Tables,
     Sequences,
@@ -96,7 +96,7 @@ impl DefaultObjectType {
 
 /// One privilege a default-privileges rule can grant, for one object kind. A privilege may apply to
 /// several kinds (`SELECT` is valid on tables and sequences), each as its own entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DefaultPrivilegeInfo {
     pub object_type: DefaultObjectType,
     pub id: PrivilegeId,
@@ -123,7 +123,7 @@ impl DefaultPrivilegeInfo {
 }
 
 /// One privilege in a driver's catalog.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrivilegeInfo {
     pub id: PrivilegeId,
     /// The scopes it can be granted at (a privilege may be both server- and object-level).
@@ -284,7 +284,7 @@ impl PrivilegeInfo {
 }
 
 /// A named group of privileges, shown together in the editor.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrivilegeGroup {
     pub id: String,
     pub label_key: Option<String>,
@@ -292,7 +292,7 @@ pub struct PrivilegeGroup {
 }
 
 /// A one-click preset: a named set of privileges.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrivilegePreset {
     pub id: String,
     pub label_key: Option<String>,
@@ -302,7 +302,7 @@ pub struct PrivilegePreset {
 
 /// An engine's privilege catalog: the groups, privileges and presets the account editor and the
 /// object-privilege manager render. Drivers return their own; the UI never matches on engine id.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrivilegeCatalog {
     pub groups: Vec<PrivilegeGroup>,
     pub privileges: Vec<PrivilegeInfo>,
@@ -525,7 +525,7 @@ impl UserAccount {
 
 /// One row of `mysql.role_edges`: a role granted to (or, for the Members tab, a member of) an
 /// account.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoleMembership {
     pub role_user: String,
     pub role_host: String,
@@ -551,7 +551,7 @@ impl RoleMembership {
 ///
 /// Engines whose accounts are not database-scoped (MySQL, MariaDB, SQLite, PostgreSQL, Oracle)
 /// have no mappings; the editor's 用户映射 section is hidden for them.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct UserMapping {
     pub database: String,
     /// Whether the login has a user in this database.
@@ -568,7 +568,7 @@ pub struct UserMapping {
 
 /// One server-level securable's permissions for one account (SQL Server's endpoints and logins).
 /// The editor's 终端节点权限 / 登录权限 sections render one row per available securable.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ServerSecurableGrant {
     /// The securable class keyword (`ENDPOINT`, `LOGIN`), as used in `ON <class>::<name>`.
     pub class: String,
@@ -581,7 +581,7 @@ pub struct ServerSecurableGrant {
 /// One class of server-level securables the account editor offers (SQL Server's endpoints, logins),
 /// with the permissions grantable on it. The editor renders one section per class; `id` is the
 /// stable key it matches its section against.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecurableClass {
     /// A stable id the editor uses to pick its section (`endpoint`, `login`).
     pub id: String,
@@ -595,7 +595,7 @@ pub struct SecurableClass {
 
 /// One object-level grant shown by the 权限 tab: a database plus (optionally) a table or routine
 /// and the privileges granted on it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObjectGrant {
     pub database: String,
     /// The schema/owner the object lives in; empty for engines without schemas.
@@ -641,7 +641,7 @@ impl ObjectGrant {
 /// creates, in one schema (or every schema) and for one object kind (PostgreSQL's
 /// `ALTER DEFAULT PRIVILEGES`). The `FOR ROLE` is the account the editor is editing, so it is not
 /// stored per rule.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DefaultPrivilege {
     /// The schema the rule applies in; empty means every schema (no `IN SCHEMA`).
     pub schema: String,
@@ -673,7 +673,7 @@ impl DefaultPrivilege {
 }
 
 /// One account's privileges on a single object, for the privilege manager's matrix.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObjectPrivilegeRow {
     pub user: String,
     pub host: String,
@@ -708,7 +708,7 @@ fn label(user: &str, host: &str) -> String {
 }
 
 /// The loaded, editable state of one account.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UserDetails {
     pub account: UserAccount,
     /// The server-wide privileges currently granted.
@@ -729,7 +729,7 @@ pub struct UserDetails {
 }
 
 /// The edits the user editor applies on Save.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserEdit {
     /// The account as loaded, used to diff privileges and role memberships; `None` when creating a
     /// new account.
@@ -765,7 +765,7 @@ pub struct UserEdit {
 
 /// The kinds of change one account save makes. The editor groups the generated statements by this
 /// so its confirmation dialog can annotate each group.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UserEditSection {
     /// Identity and attributes: rename, authentication, password, resource limits, lock/expiry.
     Account,

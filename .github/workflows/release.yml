@@ -1,6 +1,6 @@
 # Build and publish the portable RustGrid release archives when a `v*` tag is pushed.
 #
-# Produces six assets, one per platform/arch (the names MUST contain the `platform` tag the app
+# Produces six archives, one per platform/arch (the names MUST contain the `platform` tag the app
 # looks for in `crates/rustgrid-app/src/app/update.rs`):
 #
 #   RustGrid-<version>-windows-x64.zip
@@ -9,6 +9,11 @@
 #   RustGrid-<version>-macos-x64.tar.gz
 #   RustGrid-<version>-linux-x64.tar.gz
 #   RustGrid-<version>-linux-arm64.tar.gz
+#
+# It also publishes two standalone headless servers (`rustgrid-server-linux-x86_64` and
+# `rustgrid-server-linux-aarch64`, built by the `server` job) for remote connections, see
+# `docs/remote-ssh.md`. They do not match the archive name pattern, so `tools/release/make-manifest.mjs`
+# leaves them out of the updater manifest.
 #
 # Both macOS archives are built on the arm64 runner (macOS 15); `macos-x64` cross-compiles
 # `x86_64-apple-darwin` there because GitHub retired its Intel `macos-13` image, and the successor
@@ -22,6 +27,14 @@
 # would only ever draw the generic executable icon. The in-app updater mirrors this split: on macOS
 # it swaps the whole bundle when it runs from one, and extracts the inner executable otherwise (see
 # `crates/rustgrid-app/src/app/update.rs`).
+#
+# Every archive also carries both `rustgrid-server-linux-*` binaries beside the app (at the root on
+# Windows and Linux, in `RustGrid.app/Contents/MacOS/` on macOS, before signing), because the app
+# looks for them next to its own executable. The server binaries are static musl ELF files and are
+# deliberately not UPX-packed: some hardened hosts refuse packed executables. The updater only
+# extracts the app executable (or swaps the bundle on macOS), so on Windows and Linux the server
+# copies beside an installed app stay at the version they were installed with until the archive is
+# extracted again.
 #
 # The macOS bundle is ad-hoc signed only (no Developer ID, no notarization), so Gatekeeper still
 # shows "unidentified developer" on first launch of a quarantined download; users dismiss it with
@@ -94,9 +107,69 @@ jobs:
           name: upx-tools
           path: upx-tool
 
+  # The headless `rustgrid-server` that runs a connection's driver on a remote Linux host (see
+  # `docs/remote-ssh.md`). It is built as a static musl binary so it runs on any distribution, with
+  # no matching glibc needed. Each runner matches its target's architecture, so `--version` runs the
+  # binary natively. Unlike the app, it is not UPX-packed (see the header note).
+  server:
+    name: Build server ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-musl
+            arch: x86_64
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-musl
+            arch: aarch64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      # musl-gcc compiles the C parts of the dependency graph (for example the bundled SQLite) against
+      # musl headers. Point cc-rs at it for this target.
+      - name: Install musl tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          echo "CC_$(echo '${{ matrix.target }}' | tr '-' '_')=musl-gcc" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: cargo build --release --target ${{ matrix.target }} -p rustgrid-server
+
+      # Fail the job unless the binary is static, so a dynamically linked build cannot ship by
+      # accident, and check that it starts.
+      - name: Check the binary is static and runs
+        run: |
+          set -eu
+          bin="target/${{ matrix.target }}/release/rustgrid-server"
+          file "$bin"
+          file "$bin" | grep -Eq 'statically linked|static-pie linked'
+          "$bin" --version
+
+      - name: Stage the asset
+        run: cp "target/${{ matrix.target }}/release/rustgrid-server" "rustgrid-server-linux-${{ matrix.arch }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-${{ matrix.arch }}
+          path: rustgrid-server-linux-${{ matrix.arch }}
+          if-no-files-found: error
+
   build:
     name: Build ${{ matrix.target }}
-    needs: fetch-upx
+    needs: [fetch-upx, server]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -199,8 +272,21 @@ jobs:
       - name: Build
         run: cargo build --release --target ${{ matrix.target }} -p rustgrid-app
 
+      # The standalone servers come from the `server` job and are packed into every archive. Artifact
+      # uploads drop the executable bit, so it is restored here, before packaging.
+      - name: Download server binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: server-*
+          path: server-bin
+          merge-multiple: true
+
+      - name: Mark server binaries executable
+        shell: bash
+        run: chmod 755 server-bin/rustgrid-server-linux-*
+
       # UPX 5.3 compresses every Linux and Windows executable. The binaries come from the
-      # `fetch-upx` job (see above).
+      # `fetch-upx` job (see above). The servers are left unpacked on purpose.
       - name: Download UPX
         if: runner.os != 'macOS'
         uses: actions/download-artifact@v4
@@ -242,7 +328,9 @@ jobs:
         run: |
           $ver = $env:GITHUB_REF_NAME -replace '^v', ''
           $name = "RustGrid-$ver-${{ matrix.platform }}.zip"
-          Compress-Archive -Path "target/${{ matrix.target }}/release/RustGrid.exe" -DestinationPath $name
+          Compress-Archive -Path "target/${{ matrix.target }}/release/RustGrid.exe", `
+            "server-bin/rustgrid-server-linux-x86_64", "server-bin/rustgrid-server-linux-aarch64" `
+            -DestinationPath $name
 
       - name: Package (macOS)
         if: runner.os == 'macOS'
@@ -254,6 +342,9 @@ jobs:
           rm -rf dist
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
           cp "target/${{ matrix.target }}/release/RustGrid" "$app/Contents/MacOS/RustGrid"
+          # The servers sit beside the app executable, where the app looks for them. They go in
+          # before the signature below, so the seal covers them.
+          cp server-bin/rustgrid-server-linux-* "$app/Contents/MacOS/"
           sed "s/@VERSION@/${ver}/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
           sh packaging/macos/make-icns.sh crates/rustgrid-app/assets/logo_dock.png \
             "$app/Contents/Resources/AppIcon.icns"
@@ -275,7 +366,8 @@ jobs:
         run: |
           ver="${GITHUB_REF_NAME#v}"
           name="RustGrid-${ver}-${{ matrix.platform }}.tar.gz"
-          tar -czf "$name" -C "target/${{ matrix.target }}/release" RustGrid
+          tar -czf "$name" -C "target/${{ matrix.target }}/release" RustGrid \
+            -C "$PWD/server-bin" rustgrid-server-linux-x86_64 rustgrid-server-linux-aarch64
           ls -lh "$name"
 
       - name: Upload archive
@@ -287,7 +379,7 @@ jobs:
 
   release:
     name: Publish release
-    needs: build
+    needs: [build, server]
     # Only publish for version tags; a manual run just produces the downloadable artifacts.
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -310,6 +402,15 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           pattern: RustGrid-*
+          path: dist
+          merge-multiple: true
+
+      # The standalone servers are published as assets beside the archives. They do not match the
+      # archive pattern in `tools/release/make-manifest.mjs`, so the updater manifest ignores them.
+      - name: Download server binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: server-*
           path: dist
           merge-multiple: true
 

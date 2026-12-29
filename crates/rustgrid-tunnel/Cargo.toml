@@ -9,6 +9,6 @@ authors.workspace = true
 
 [dependencies]
 rustgrid-core.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util", "process"] }
 russh.workspace = true
 base64.workspace = true

@@ -1,11 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rustgrid_config::connection_string::ParsedConnection;
 use rustgrid_core::{
     AdvancedFields, ConnectionFieldKind, ConnectionFieldLabel, ConnectionFieldSpec,
     ConnectionFormSpec, ConnectionHomePage, ConnectionOptions, ConnectionPage, ConnectionProfile,
     ConnectionStandardField, DriverId, TlsMode,
 };
+
+pub(super) fn remote_secret_key(profile_id: &str) -> String {
+    format!("{profile_id}#ssh")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FormField {
@@ -120,6 +125,7 @@ impl Default for ConnectionForm {
                 ConnectionPage::Databases,
                 ConnectionPage::Tls,
                 ConnectionPage::Tunnel,
+                ConnectionPage::Remote,
                 ConnectionPage::Advanced,
             ],
             page: ConnectionPage::General,
@@ -204,6 +210,7 @@ impl ConnectionForm {
                 ConnectionPage::Databases,
                 ConnectionPage::Tls,
                 ConnectionPage::Tunnel,
+                ConnectionPage::Remote,
                 ConnectionPage::Advanced,
             ],
             page: ConnectionPage::General,
@@ -225,7 +232,19 @@ impl ConnectionForm {
         self.option_fields = spec.options.clone();
         self.advanced = spec.advanced;
         self.pages = std::iter::once(ConnectionPage::General)
-            .chain(spec.tabs.iter().copied())
+            .chain(
+                spec.tabs
+                    .iter()
+                    .copied()
+                    .filter(|page| *page != ConnectionPage::Advanced),
+            )
+            .chain((spec.home != ConnectionHomePage::Odbc).then_some(ConnectionPage::Remote))
+            .chain(
+                spec.tabs
+                    .iter()
+                    .copied()
+                    .filter(|page| *page == ConnectionPage::Advanced),
+            )
             .collect();
         if !self.pages.contains(&self.page) {
             self.page = ConnectionPage::General;
@@ -248,6 +267,14 @@ impl ConnectionForm {
         !self.settings.tunnel.is_empty()
     }
 
+    pub fn remote_enabled(&self) -> bool {
+        self.settings.remote.enabled
+    }
+
+    pub fn remote_host_missing(&self) -> bool {
+        self.remote_enabled() && self.settings.remote.host.trim().is_empty()
+    }
+
     /// The pages to show: the driver's page set minus the optional pages whose settings are off.
     /// 常规 is always first; 高级 is always kept (it holds the timeout/read-only knobs).
     pub fn visible_pages(&self) -> Vec<ConnectionPage> {
@@ -257,6 +284,7 @@ impl ConnectionForm {
             .filter(|page| match page {
                 ConnectionPage::Tls => self.tls_enabled(),
                 ConnectionPage::Tunnel => self.tunnel_enabled(),
+                ConnectionPage::Remote => self.remote_enabled(),
                 _ => true,
             })
             .collect()
@@ -352,6 +380,70 @@ impl ConnectionForm {
     /// Store one engine-specific option field.
     pub fn set_option(&mut self, key: &str, value: String) {
         self.extra.insert(key.to_string(), value);
+    }
+
+    /// Fill in what a connection string says; everything it does not mention keeps its value. The
+    /// driver's spec must be applied already. Returns the parameters that did not make it into the
+    /// form.
+    pub fn apply_connection_string(
+        &mut self,
+        parsed: ParsedConnection,
+        default_port: u16,
+    ) -> Vec<String> {
+        let mut ignored = parsed.ignored;
+        if let Some(host) = parsed.host {
+            self.host = host;
+            // A string without a port means the engine's own, not one typed earlier.
+            self.port = parsed.port.unwrap_or(default_port).to_string();
+        }
+        if let Some(username) = parsed.username {
+            self.username = username;
+        }
+        if let Some(password) = parsed.password {
+            self.password = password;
+        }
+        if let Some(database) = parsed.database {
+            self.database = database;
+        }
+        if let Some(mode) = parsed.tls {
+            if self.pages.contains(&ConnectionPage::Tls) {
+                self.settings.tls.mode = mode;
+            } else {
+                ignored.push("tls".to_string());
+            }
+        }
+        if let Some(ca) = parsed.tls_ca {
+            self.settings.tls.ca = ca;
+        }
+        if let Some(cert) = parsed.tls_cert {
+            self.settings.tls.cert = cert;
+        }
+        if let Some(key) = parsed.tls_key {
+            self.settings.tls.key = key;
+        }
+        if let Some(read_only) = parsed.read_only {
+            self.settings.read_only = read_only;
+        }
+        for (key, value) in parsed.options {
+            // Only what this build's driver offers: Windows authentication, for example, is not a
+            // choice on other systems.
+            let offered = self.option_fields.iter().any(|field| {
+                field.key == key
+                    && match &field.kind {
+                        ConnectionFieldKind::Select(choices) => {
+                            choices.iter().any(|choice| choice.value == value)
+                        }
+                        _ => true,
+                    }
+            });
+            if offered {
+                self.set_option(&key, value);
+            } else {
+                ignored.push(key);
+            }
+        }
+        self.page = ConnectionPage::General;
+        ignored
     }
 
     /// Whether a standard field is required by this engine. Fields the driver lists in
@@ -773,6 +865,75 @@ mod tests {
         assert!(form.missing_required().is_empty());
     }
 
+    fn filled(form: &mut ConnectionForm, text: &str, default_port: u16) -> Vec<String> {
+        let parsed =
+            rustgrid_config::connection_string::parse_connection_string(text, form.driver.as_str())
+                .unwrap();
+        form.apply_connection_string(parsed, default_port)
+    }
+
+    #[test]
+    fn a_connection_string_fills_the_form() {
+        use rustgrid_core::Driver as _;
+
+        let mut form = ConnectionForm::for_driver(DriverId::new("postgresql"), 5432, "postgres");
+        form.apply_spec(
+            &rustgrid_postgresql::PostgresDriver::new()
+                .descriptor()
+                .connection_form,
+        );
+        form.name = "ventas".to_string();
+        form.settings.remote.enabled = true;
+        form.settings.remote.host = "bastion".to_string();
+        let ignored = filled(
+            &mut form,
+            "postgresql://ana:p%40ss@db.local:6543/sales?sslmode=require&pool_size=5",
+            5432,
+        );
+
+        assert_eq!(ignored, vec!["pool_size"]);
+        assert_eq!(form.name, "ventas");
+        assert_eq!(
+            (form.host.as_str(), form.port.as_str()),
+            ("db.local", "6543")
+        );
+        assert_eq!(
+            (form.username.as_str(), form.password.as_str()),
+            ("ana", "p@ss")
+        );
+        assert_eq!(form.database, "sales");
+        assert_eq!(form.settings.tls.mode, TlsMode::Required);
+        // The SSH server is not part of a database's connection string.
+        assert_eq!(form.settings.remote.host, "bastion");
+
+        // Values the text does not mention stay, except the port, which belongs to the host.
+        filled(&mut form, "postgresql://other/", 5432);
+        assert_eq!((form.host.as_str(), form.port.as_str()), ("other", "5432"));
+        assert_eq!(form.username, "ana");
+        assert_eq!(form.settings.tls.mode, TlsMode::Required);
+    }
+
+    /// An option value the driver does not offer is reported instead of being stored unseen.
+    #[test]
+    fn a_connection_string_reports_options_the_engine_lacks() {
+        use rustgrid_core::Driver as _;
+
+        let mut form = ConnectionForm::for_driver(DriverId::new("mongodb"), 27017, "");
+        form.apply_spec(
+            &rustgrid_mongodb::MongoDriver::new()
+                .descriptor()
+                .connection_form,
+        );
+        let ignored = filled(
+            &mut form,
+            "mongodb://h/app?authSource=admin&readPreference=bogus",
+            27017,
+        );
+        assert_eq!(form.option_value("mongodb.auth_source"), "admin");
+        assert_eq!(form.option_value("mongodb.read_preference"), "");
+        assert_eq!(ignored, vec!["mongodb.read_preference"]);
+    }
+
     /// TLS / tunnel tabs only appear once their switch on 常规 is on.
     #[test]
     fn optional_transport_pages_are_hidden_until_enabled() {
@@ -810,6 +971,9 @@ mod tests {
                 ConnectionPage::Advanced
             ]
         );
+        form.settings.remote.enabled = true;
+        assert_eq!(form.visible_pages().last(), Some(&ConnectionPage::Advanced));
+        assert!(form.visible_pages().contains(&ConnectionPage::Remote));
     }
 
     /// A SQLite form only shows its password field while a SQLCipher encryption mode is chosen,
@@ -983,6 +1147,53 @@ mod tests {
             form.to_profile().settings.visible_databases,
             vec!["app".to_string(), "analytics".to_string()]
         );
+    }
+
+    #[test]
+    fn remote_profile_round_trip_keeps_options_but_not_serialized_secret() {
+        let spec = ConnectionFormSpec {
+            home: ConnectionHomePage::File,
+            tabs: vec![ConnectionPage::Advanced],
+            labels: Vec::new(),
+            optional_fields: Vec::new(),
+            options: Vec::new(),
+            advanced: AdvancedFields::NONE,
+        };
+        let mut form = ConnectionForm::default();
+        form.apply_spec(&spec);
+        assert_eq!(
+            form.pages,
+            vec![
+                ConnectionPage::General,
+                ConnectionPage::Remote,
+                ConnectionPage::Advanced
+            ]
+        );
+        form.settings.remote.enabled = true;
+        form.settings.remote.host = "db.example".into();
+        form.settings.remote.secret = "private-secret".into();
+        let profile = form.to_profile();
+        let json = serde_json::to_string(&profile).unwrap();
+        assert!(!json.contains("private-secret"));
+        let decoded: ConnectionProfile = serde_json::from_str(&json).unwrap();
+        assert!(decoded.settings.remote.enabled);
+        assert_eq!(decoded.settings.remote.host, "db.example");
+        assert_eq!(
+            remote_secret_key(&decoded.id),
+            format!("{}#ssh", decoded.id)
+        );
+        let restored = ConnectionForm::from_profile(&profile, None, true);
+        assert_eq!(restored.settings.remote.secret, "private-secret");
+    }
+
+    #[test]
+    fn remote_host_is_required_only_when_remote_mode_is_enabled() {
+        let mut form = ConnectionForm::default();
+        assert!(!form.remote_host_missing());
+        form.settings.remote.enabled = true;
+        assert!(form.remote_host_missing());
+        form.settings.remote.host = " ssh.example ".into();
+        assert!(!form.remote_host_missing());
     }
 
     #[test]

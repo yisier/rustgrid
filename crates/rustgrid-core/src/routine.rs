@@ -85,7 +85,7 @@ impl RoutineInfo {
 }
 
 /// The full definition and session settings of one stored routine.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct RoutineDetails {
     pub info: RoutineInfo,
     /// The full `CREATE ...` statement as the engine reports it (from `SHOW CREATE`).
@@ -99,7 +99,7 @@ pub struct RoutineDetails {
 
 /// The edit the routine editor applies on Save: the full `CREATE` statement plus the identity the
 /// engine needs to drop/replace the routine.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoutineEdit {
     pub kind: RoutineKind,
     pub name: String,

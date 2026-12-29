@@ -3,8 +3,10 @@
 //! An extension belongs to one database, not a schema: its objects are installed into a schema,
 //! but the extension itself is recorded in the database catalog and may be non-relocatable.
 
+use serde::{Deserialize, Serialize};
+
 /// One extension that is installed in a database or available for installation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtensionInfo {
     pub name: String,
     /// The installed version, or `None` when the extension is available but not installed.
@@ -49,7 +51,7 @@ impl ExtensionInfo {
 }
 
 /// One version of an installable extension.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtensionVersionInfo {
     pub version: String,
     pub relocatable: bool,
@@ -61,7 +63,7 @@ pub struct ExtensionVersionInfo {
 }
 
 /// One extension-management statement group, for preview and execution.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExtensionChange {
     Install {
         name: String,

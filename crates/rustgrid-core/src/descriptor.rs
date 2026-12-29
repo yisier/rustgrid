@@ -39,6 +39,8 @@ pub enum ConnectionPage {
     Tls,
     /// SSH / SOCKS5 / HTTP tunnel.
     Tunnel,
+    /// The SSH host the driver runs on (see [`crate::RemoteOptions`]).
+    Remote,
     /// Timeouts, read-only, session init SQL, plus engine fields placed here.
     Advanced,
 }
@@ -51,6 +53,7 @@ impl ConnectionPage {
             ConnectionPage::Databases => "form.tab.database",
             ConnectionPage::Tls => "form.tab.tls",
             ConnectionPage::Tunnel => "form.tab.tunnel",
+            ConnectionPage::Remote => "form.tab.remote",
             ConnectionPage::Advanced => "form.tab.advanced",
         }
     }
@@ -62,6 +65,7 @@ impl ConnectionPage {
             ConnectionPage::Databases => "databases",
             ConnectionPage::Tls => "tls",
             ConnectionPage::Tunnel => "tunnel",
+            ConnectionPage::Remote => "remote",
             ConnectionPage::Advanced => "advanced",
         }
     }

@@ -3017,6 +3017,7 @@ pub struct AppView {
     form_errors: BTreeSet<FormField>,
     /// The tunnel-layer fields flagged as required by the same validation pass.
     form_tunnel_errors: BTreeSet<connection_form::TunnelField>,
+    form_remote_errors: bool,
     /// The TLS / advanced text inputs of the connection window, keyed by field.
     form_extra_inputs: BTreeMap<connection_form::FormExtra, Entity<TextInput>>,
     /// The engine-specific connection inputs, keyed by their `ConnectionProfile::options` key.
@@ -3027,6 +3028,12 @@ pub struct AppView {
     form_engine_select_anchor: Rc<RefCell<Point<Pixels>>>,
     /// The per-layer text inputs of the tunnel/proxy chain, parallel to `form.settings.tunnel`.
     form_tunnel_inputs: Vec<connection_form::TunnelInputs>,
+    /// SSH options entered on the remote-driver page.
+    form_remote_inputs: Option<connection_form::RemoteInputs>,
+    /// The dialog that fills the form from a pasted connection string, while it is open.
+    form_connection_string: Option<connection_string::ConnectionStringDialog>,
+    /// What the last connection string filled in, shown under the form's tab bar.
+    form_notice: Option<String>,
     /// The connection window's custom select (TLS mode): whether its menu is open and where its
     /// trigger sits.
     form_select_open: bool,
@@ -3059,6 +3066,9 @@ pub struct AppView {
     /// Whether the table designer's field list shows each column's default value. Set from the 表格
     /// page of the Options window; on by default.
     designer_show_defaults: bool,
+    /// Whether the connection tree groups objects by schema (on, the default) or lists every
+    /// schema's objects together under qualified names (Options → General; the sidebar button).
+    tree_group_schemas: bool,
     /// Whether a single changed cell saves itself when its edit is left. Set from the 数据 page
     /// of the Options window; on by default.
     grid_auto_save: bool,
@@ -3236,6 +3246,8 @@ pub struct AppView {
     options_restore_session: bool,
     /// The staged 常规 page toggle (single-click opens objects), applied on OK.
     options_single_click_open: bool,
+    /// The staged 常规 page toggle (group objects by schema), applied on OK.
+    options_tree_group_schemas: bool,
     /// The staged 数据 page data directory, applied on OK. Empty means no valid value.
     options_data_dir: String,
     /// The 数据 page's editable data-directory field.
@@ -3544,6 +3556,7 @@ mod backup;
 mod changelog;
 mod collection;
 mod connection_form;
+mod connection_string;
 mod database;
 mod db_dialog;
 mod design;
@@ -3772,9 +3785,13 @@ impl AppView {
             .load_profiles()
             .unwrap_or_default()
             .into_iter()
-            .map(|profile| {
+            .map(|mut profile| {
                 let password = secrets.get(&profile.id).cloned();
-                let password_saved = password.is_some();
+                let remote_secret = secrets
+                    .get(&crate::form::remote_secret_key(&profile.id))
+                    .cloned();
+                profile.settings.remote.secret = remote_secret.clone().unwrap_or_default();
+                let password_saved = password.is_some() || remote_secret.is_some();
                 let expanded =
                     restore_session && settings.expanded_connections.contains(&profile.id);
                 ConnectionNode {
@@ -4126,11 +4143,15 @@ impl AppView {
             form_odbc_driver: None,
             form_errors: BTreeSet::new(),
             form_tunnel_errors: BTreeSet::new(),
+            form_remote_errors: false,
             form_extra_inputs: BTreeMap::new(),
             form_engine_inputs: BTreeMap::new(),
             form_engine_select_open: None,
             form_engine_select_anchor: Rc::new(RefCell::new(Point::default())),
             form_tunnel_inputs: Vec::new(),
+            form_remote_inputs: None,
+            form_connection_string: None,
+            form_notice: None,
             form_select_open: false,
             form_select_anchor: Rc::new(RefCell::new(Point::default())),
             form_tunnel_select_open: false,
@@ -4150,6 +4171,7 @@ impl AppView {
             grid_show_comments: settings.grid_show_comments,
             grid_show_types: settings.grid_show_types,
             designer_show_defaults: settings.designer_show_defaults,
+            tree_group_schemas: settings.tree_group_schemas,
             grid_auto_save: settings.grid_auto_save,
             grid_field_layouts: settings.grid_field_layouts.clone(),
             object_list_layouts: settings.object_list_layouts.clone(),
@@ -4318,6 +4340,7 @@ impl AppView {
             options_preserve_object_search: settings.preserve_object_search,
             options_restore_session: settings.restore_session,
             options_single_click_open: settings.single_click_open,
+            options_tree_group_schemas: settings.tree_group_schemas,
             options_data_dir: data_dir,
             options_data_dir_input: None,
             options_data_dir_error: None,
@@ -4807,6 +4830,7 @@ impl AppView {
             grid_show_comments: self.grid_show_comments,
             grid_show_types: self.grid_show_types,
             designer_show_defaults: self.designer_show_defaults,
+            tree_group_schemas: self.tree_group_schemas,
             grid_auto_save: self.grid_auto_save,
             sync_hide_same: self.sync.hide_same,
             shortcuts: self.shortcuts.clone(),

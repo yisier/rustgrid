@@ -157,7 +157,7 @@ impl AppView {
     fn sqlite_connection_index(&self, path: &Path) -> Option<usize> {
         let canonical = std::fs::canonicalize(path).ok();
         self.connections.iter().position(|node| {
-            if node.profile.driver.as_str() != "sqlite" {
+            if node.profile.driver.as_str() != "sqlite" || node.profile.settings.remote.enabled {
                 return false;
             }
             let Some(database) = node.profile.database.as_deref() else {
@@ -397,7 +397,7 @@ impl AppView {
         let profile_id = profile.id.clone();
         cx.spawn(async move |this, cx| {
             let result = match runtime
-                .spawn(async move { driver.connect(&config).await })
+                .spawn(async move { rustgrid_remote::connect(driver.as_ref(), &config).await })
                 .await
             {
                 Ok(inner) => inner,

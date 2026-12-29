@@ -164,6 +164,59 @@ pub struct ConnectionOptions {
     /// A free-form environment label (本地 / 开发 / 生产), shown in the header and list.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub environment: String,
+    /// Run the driver on another machine, reached over SSH, instead of in this process.
+    #[serde(default, skip_serializing_if = "RemoteOptions::is_default")]
+    pub remote: RemoteOptions,
+}
+
+/// Where a connection's driver runs. When enabled, the app starts `rustgrid-server` on the SSH
+/// host and every operation executes there: the database address, SQLite files and certificate
+/// paths of the connection are all resolved on that machine.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteOptions {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Host name, address, or an alias from the user's `~/.ssh/config`.
+    #[serde(default)]
+    pub host: String,
+    /// `None` leaves the port to the SSH configuration (22 by default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// Empty leaves the user to the SSH configuration.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub username: String,
+    /// Local private key path; empty uses the SSH agent and default keys.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key_path: String,
+    /// Path of a `rustgrid-server` already installed on the host. Empty uploads and manages one
+    /// under the remote home directory.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub server_path: String,
+    /// The SSH password or key passphrase. Never serialized: the app keeps it in the encrypted
+    /// secret store.
+    #[serde(skip)]
+    pub secret: String,
+}
+
+/// Leaves the SSH password out, so a logged profile cannot leak it.
+impl std::fmt::Debug for RemoteOptions {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RemoteOptions")
+            .field("enabled", &self.enabled)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("key_path", &self.key_path)
+            .field("server_path", &self.server_path)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RemoteOptions {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// The TLS/SSL part of [`ConnectionOptions`].

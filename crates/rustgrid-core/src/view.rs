@@ -36,7 +36,7 @@ impl ViewInfo {
 }
 
 /// The full definition and creation settings of one view.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ViewDetails {
     pub info: ViewInfo,
     /// The full `CREATE ... VIEW` statement as the engine reports it (from `SHOW CREATE VIEW`).
@@ -47,7 +47,7 @@ pub struct ViewDetails {
 
 /// The edit the view designer applies on Save: the full `CREATE` statement plus the identity the
 /// engine needs to drop/replace the view.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ViewEdit {
     pub name: String,
     /// The full `CREATE ... VIEW` statement to run.

@@ -1,0 +1,28 @@
+[package]
+name = "rustgrid-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+rustgrid-core.workspace = true
+rustgrid-remote.workspace = true
+rustgrid-mysql.workspace = true
+rustgrid-sqlite.workspace = true
+rustgrid-sqlserver.workspace = true
+rustgrid-postgresql.workspace = true
+rustgrid-oracle.workspace = true
+rustgrid-clickhouse.workspace = true
+rustgrid-redis.workspace = true
+rustgrid-mongodb.workspace = true
+rustgrid-odbc = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["io-std"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[features]
+# Off by default: the portable server is a static musl binary, which cannot load the ODBC manager.
+driver-odbc = ["dep:rustgrid-odbc"]
