@@ -1860,12 +1860,17 @@ impl AppView {
         let database_name = self
             .database_name(connection_index, database_index)
             .unwrap_or_default();
-        let count = self.object_count(
-            connection_index,
-            database_index,
-            schema.as_deref(),
-            category,
-        );
+        let count = if category == Category::Queries {
+            self.sorted_visible_query_files(cx, &self.object_search_text(VIEW_PAGE_QUERIES))
+                .len()
+        } else {
+            self.object_count(
+                connection_index,
+                database_index,
+                schema.as_deref(),
+                category,
+            )
+        };
         let noun = if category == Category::Tables
             && self.driver_supports(connection_index, DriverCapability::KeyValue)
         {
