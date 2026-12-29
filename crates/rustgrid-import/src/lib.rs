@@ -329,11 +329,20 @@ fn excel_datetime_to_string(value: &calamine::ExcelDateTime) -> String {
 /// every value on the mapping page.
 const INFER_SAMPLE_ROWS: usize = 200;
 
+/// Defaults for an inferred decimal column (`decimal(20,6)`, the usual money column), widened
+/// when the sampled values need more integer digits or fractional places.
+const INFER_DECIMAL_PRECISION: u32 = 20;
+const INFER_DECIMAL_SCALE: u32 = 6;
+/// The narrowest decimal ceiling among the supported engines (SQL Server, Oracle and ODBC engines
+/// cap DECIMAL at 38 digits). Values needing more precision stay text instead of being truncated
+/// on the destination engine.
+const INFER_DECIMAL_MAX_PRECISION: u32 = 38;
+
 /// The coarse type inferred for one source column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ColumnKind {
     Integer,
-    Decimal,
+    Decimal { precision: u32, scale: u32 },
     Date,
     DateTime,
     Time,
@@ -370,10 +379,10 @@ pub fn infer_columns(
             };
             match kind {
                 ColumnKind::Integer => column.data_type = "bigint".to_string(),
-                ColumnKind::Decimal => {
+                ColumnKind::Decimal { precision, scale } => {
                     column.data_type = "decimal".to_string();
-                    column.length = "20".to_string();
-                    column.decimals = "6".to_string();
+                    column.length = precision.to_string();
+                    column.decimals = scale.to_string();
                 }
                 ColumnKind::Date => column.data_type = "date".to_string(),
                 ColumnKind::DateTime => column.data_type = "datetime".to_string(),
@@ -418,6 +427,8 @@ fn infer_kind<'a>(values: impl Iterator<Item = &'a str>) -> (ColumnKind, usize) 
     let mut any_time = false;
     let mut time_only = true;
     let mut max_length = 0usize;
+    let mut decimal_integer_digits = 0usize;
+    let mut decimal_scale = 0usize;
 
     for value in values {
         let value = value.trim();
@@ -429,8 +440,14 @@ fn infer_kind<'a>(values: impl Iterator<Item = &'a str>) -> (ColumnKind, usize) 
         if integer && !is_integer(value) {
             integer = false;
         }
-        if decimal && !is_decimal(value) {
-            decimal = false;
+        if decimal {
+            match decimal_shape(value) {
+                Some(shape) => {
+                    decimal_integer_digits = decimal_integer_digits.max(shape.integer_digits);
+                    decimal_scale = decimal_scale.max(shape.scale);
+                }
+                None => decimal = false,
+            }
         }
         if boolean && !is_bool(value) {
             boolean = false;
@@ -448,10 +465,18 @@ fn infer_kind<'a>(values: impl Iterator<Item = &'a str>) -> (ColumnKind, usize) 
     if !any {
         return (ColumnKind::Text, max_length);
     }
+    // Keep `decimal(20,6)` for ordinary values, widening the precision and scale when the sample
+    // needs more digits so inserting the values never overflows the declared column.
+    let scale = decimal_scale.max(INFER_DECIMAL_SCALE as usize);
+    let precision =
+        (INFER_DECIMAL_PRECISION as usize).max(decimal_integer_digits.saturating_add(scale));
     let kind = if integer {
         ColumnKind::Integer
-    } else if decimal {
-        ColumnKind::Decimal
+    } else if decimal && precision <= INFER_DECIMAL_MAX_PRECISION as usize {
+        ColumnKind::Decimal {
+            precision: precision as u32,
+            scale: scale as u32,
+        }
     } else if date_like {
         if any_time {
             ColumnKind::DateTime
@@ -484,18 +509,65 @@ fn is_integer(value: &str) -> bool {
     value.parse::<i64>().is_ok()
 }
 
-/// Whether `value` parses as a decimal number. A leading `+` or a leading-zero integer is
-/// treated as text (phone numbers, codes) rather than a number.
-fn is_decimal(value: &str) -> bool {
+/// How many digits a decimal literal needs to be stored exactly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DecimalShape {
+    /// Significant digits before the decimal point (leading zeros excluded).
+    integer_digits: usize,
+    /// Digits after the decimal point needed to write the value exactly.
+    scale: usize,
+}
+
+/// The digit shape of a decimal literal; `None` when `value` is not a plain decimal number.
+///
+/// A leading `+`, a leading-zero integer code (`007`) and whole numbers outside the `bigint`
+/// range (`30002025010433576707`) return `None` so those columns stay text and keep every digit:
+/// a wider-than-`i64` ID is not a quantity, and a fixed-precision decimal cannot hold it without
+/// overflowing.
+fn decimal_shape(value: &str) -> Option<DecimalShape> {
     if value.starts_with('+') {
-        return false;
+        return None;
     }
-    let digits = value.strip_prefix('-').unwrap_or(value);
-    let digit_only = digits.bytes().all(|byte| byte.is_ascii_digit());
-    if digit_only && digits.len() > 1 && digits.starts_with('0') {
-        return false;
+    let unsigned = value.strip_prefix('-').unwrap_or(value);
+    let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
+        Some(index) => {
+            let exponent = unsigned[index + 1..].parse::<i64>().ok()?;
+            (
+                &unsigned[..index],
+                Some(exponent.clamp(-1_000_000, 1_000_000)),
+            )
+        }
+        None => (unsigned, None),
+    };
+    let (integer_part, fraction_part) = match mantissa.split_once('.') {
+        Some((integer_part, fraction_part)) => (integer_part, Some(fraction_part)),
+        None => (mantissa, None),
+    };
+    let digits_only = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
+    if !digits_only(integer_part) || fraction_part.is_some_and(|fraction| !digits_only(fraction)) {
+        return None;
     }
-    value.parse::<f64>().is_ok_and(f64::is_finite)
+    let fraction_len = fraction_part.map_or(0, str::len);
+    if integer_part.len() + fraction_len == 0 {
+        return None;
+    }
+    // A plain whole number that does not fit `i64` (including leading-zero codes) stays text.
+    if fraction_part.is_none() && exponent.is_none() && !is_integer(value) {
+        return None;
+    }
+
+    let mut integer_digits = integer_part.trim_start_matches('0').len();
+    let mut scale = fraction_len as i64 - exponent.unwrap_or(0);
+    if scale < 0 {
+        integer_digits = integer_digits.saturating_add((-scale) as usize);
+        scale = 0;
+    }
+    // Cap the counts just past the decimal ceiling: anything larger falls back to text anyway.
+    let cap = INFER_DECIMAL_MAX_PRECISION as usize + 1;
+    Some(DecimalShape {
+        integer_digits: integer_digits.min(cap),
+        scale: (scale as usize).min(cap),
+    })
 }
 
 /// Whether `value` is a boolean literal.
@@ -775,6 +847,90 @@ mod tests {
         assert_eq!(postgres[0].data_type, "time");
         let mysql = infer_columns(&headers, &rows, DriverDialect::Mysql);
         assert_eq!(mysql[0].data_type, "time");
+    }
+
+    #[test]
+    fn big_integer_ids_stay_text_instead_of_overflowing_decimal() {
+        let headers: Vec<String> = ["settle_id", "person_id", "fits", "boundary", "mixed"]
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        let rows = vec![
+            vec![
+                Some("30002025010433576707".to_string()),
+                Some("30000000000000000000004165".to_string()),
+                Some("9223372036854775807".to_string()),
+                Some("9223372036854775808".to_string()),
+                Some("30002025010433576707".to_string()),
+            ],
+            vec![
+                Some("30002025010633693087".to_string()),
+                Some("30000000000000000000004165".to_string()),
+                Some("-9223372036854775808".to_string()),
+                Some("9999999999999999999".to_string()),
+                Some("1.5".to_string()),
+            ],
+        ];
+
+        let postgres = infer_columns(&headers, &rows, DriverDialect::Postgres);
+        for index in [0, 1, 3, 4] {
+            assert_eq!(
+                (
+                    postgres[index].data_type.as_str(),
+                    postgres[index].length.as_str()
+                ),
+                ("varchar", "255"),
+                "column {index}"
+            );
+        }
+        assert_eq!(postgres[2].data_type, "bigint");
+
+        let mysql = infer_columns(&headers, &rows, DriverDialect::Mysql);
+        for index in [0, 1, 3, 4] {
+            assert_eq!(mysql[index].data_type, "varchar", "column {index}");
+        }
+        assert_eq!(mysql[2].data_type, "bigint");
+    }
+
+    #[test]
+    fn decimal_columns_widen_precision_and_fall_back_to_text_when_too_wide() {
+        let headers: Vec<String> = ["amount", "tiny", "too_precise", "too_wide", "exponent"]
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        let rows = vec![
+            vec![
+                Some("123456789012345678.5".to_string()),
+                Some("0.0000001".to_string()),
+                Some("1.234567890123456789012345678901234567890".to_string()),
+                Some("1234567890123456789012345678901234567890.5".to_string()),
+                Some("1.5e2".to_string()),
+            ],
+            vec![
+                Some("2.25".to_string()),
+                Some("0.0000002".to_string()),
+                Some("2".to_string()),
+                Some("2".to_string()),
+                Some("3".to_string()),
+            ],
+        ];
+
+        let postgres = infer_columns(&headers, &rows, DriverDialect::Postgres);
+        // 18 integer digits + 6 scale.
+        assert_eq!(postgres[0].data_type, "numeric");
+        assert_eq!(postgres[0].length, "24");
+        assert_eq!(postgres[0].decimals, "6");
+        // The default scale 6 grows to keep 7 fractional digits.
+        assert_eq!(postgres[1].data_type, "numeric");
+        assert_eq!(postgres[1].length, "20");
+        assert_eq!(postgres[1].decimals, "7");
+        // Beyond 38 digits the values stay text rather than being rounded or rejected on insert.
+        assert_eq!(postgres[2].data_type, "varchar");
+        assert_eq!(postgres[3].data_type, "varchar");
+        // Exponent literals still parse as decimals.
+        assert_eq!(postgres[4].data_type, "numeric");
+        assert_eq!(postgres[4].length, "20");
+        assert_eq!(postgres[4].decimals, "6");
     }
 
     #[test]
