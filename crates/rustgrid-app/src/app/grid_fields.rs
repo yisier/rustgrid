@@ -776,26 +776,12 @@ impl GridView {
                     .child(format!("{visible_total}/{total}")),
             );
 
-        // The hint line lives in the footer for both modes: the row tooltip that used to explain
-        // the jump was painted under this deferred panel, so it was invisible.
-        let hint = div()
-            .px_2()
-            .pt_1()
-            .flex_none()
-            .text_size(px(11.0))
-            .text_color(rgb(theme.text_muted))
-            .child(t!("grid.field_filter_jump_hint").to_string());
-        let mut footer = div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .border_t_1()
-            .border_color(rgb(theme.border))
-            .child(hint);
-        if !jump_only {
-            // The layout-editing actions belong to table grids only; a query result's picker is
-            // jump-only (Esc, click-away or clicking a field closes it).
-            footer = footer.child(
+        // The layout-editing footer belongs to table grids only; a query result's picker is
+        // jump-only (Esc, click-away or clicking a field closes it).
+        let footer = if jump_only {
+            None
+        } else {
+            Some(
                 div()
                     .flex()
                     .flex_row()
@@ -805,6 +791,8 @@ impl GridView {
                     .px_2()
                     .py_1()
                     .flex_none()
+                    .border_t_1()
+                    .border_color(rgb(theme.border))
                     .child(
                         div()
                             .flex()
@@ -862,10 +850,10 @@ impl GridView {
                                 }),
                             )),
                     ),
-            );
-        }
+            )
+        };
 
-        let panel = ui::popup_panel(theme)
+        let mut panel = ui::popup_panel(theme)
             .id("field-filter-popup")
             .left(px(left))
             .top(px(top))
@@ -895,8 +883,10 @@ impl GridView {
                     .flex_none()
                     .child(self.field_filter_search_input.clone()),
             )
-            .child(list)
-            .child(footer);
+            .child(list);
+        if let Some(footer) = footer {
+            panel = panel.child(footer);
+        }
 
         deferred(panel)
             .with_priority(FIELD_FILTER_POPUP_PRIORITY)

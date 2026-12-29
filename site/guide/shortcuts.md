@@ -38,6 +38,7 @@ These are the built-in defaults. Every command can be searched and rebound in **
 | New record | `Down` on the last row, or the toolbar `+` |
 | Find / replace on the page | `Ctrl+F`, or the toolbar **Find**; the selected cell's value or text selected in a cell editor is carried into the field (a page's automatic first selection is not); `Aa` matches case, whole-word matches whole words only |
 | Next / previous match | `F3` / `Shift+F3` |
+| Field filter popup (search, hide, reorder, jump to a column); press again to close | `Ctrl+Shift+F`, or the toolbar **Fields** |
 | Switch form fields | `Tab` / `Shift+Tab` |
 
 ## Table designer

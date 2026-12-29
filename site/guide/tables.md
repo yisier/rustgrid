@@ -73,12 +73,15 @@ The panel's header has **Save** (`Ctrl+S`, `Cmd+S` on macOS) and **Close** (`Esc
 
 ## Field layout
 
-**Fields** opens the field filter popup: search, toggle visibility and drag fields into a new order.
+**Fields** (or **Ctrl+Shift+F**, **Cmd+Shift+F** on macOS; rebindable in Options → Shortcuts) opens the field filter popup: search, toggle visibility, drag fields into a new order and jump to a column.
 
 ![Field visibility and ordering](./assets/en/table-fields.png)
 
-- The edit is a draft until **OK**; **Cancel** or a click outside discards it.
-- Hovering a field row reveals **Jump to column**: it closes the popup without applying the draft, selects and scrolls to that column, and returns focus to the grid. Fields hidden by the applied layout have no jump button.
+- The layout edit is a draft until **OK**; **Cancel** or a click outside discards it.
+- **Clicking a field name** jumps to its column: it selects the whole column, scrolls it into view, closes the popup without applying the draft, and returns focus to the grid. Fields hidden by the applied layout have nothing to jump to.
+- The search box filters by field name or comment. **Up** / **Down** move the keyboard highlight between the fields that can be jumped to, and **Enter** jumps to the highlighted field (or the first match when nothing is highlighted).
+- Pressing **Ctrl+Shift+F** again while the popup is open closes it.
+- On a query result grid, **Fields** (in the compact result toolbar) or **Ctrl+Shift+F** opens the same popup as a jump-only picker over the result columns: search, click a field name, or use **Up** / **Down** and **Enter** to jump; there is no layout to edit there.
 - The layout is remembered per connection, database and table. A field added to the table later is appended rather than lost.
 - Right-click a column header for **Copy Column Name**, **Freeze column**, **Unfreeze**, **Unfreeze all**, **Hide column** and **Refresh**. Frozen fields stay at the left while the rest scrolls.
 

@@ -1445,9 +1445,7 @@ impl Render for GridView {
                 }))
                 // Keyboard commands (keymap): F5 refresh and the spreadsheet jumps.
                 .on_action(cx.listener(|this, _: &GridRefresh, _window, cx| this.refresh(cx)))
-                .on_action(
-                    cx.listener(|this, _: &GridFind, window, cx| this.toggle_grid_find(window, cx)),
-                )
+                .on_action(cx.listener(|this, _: &GridFind, _window, cx| this.open_grid_find(cx)))
                 .on_action(cx.listener(|this, _: &GridFields, window, cx| {
                     if this.field_filter_open {
                         this.dismiss_field_filter(window, cx);
