@@ -6,6 +6,37 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.32] - 2026-12-29
+
+### 新增
+
+- 表：复制表后可粘贴到任意数据库或连接，跨引擎复制自动映射列类型，目标表已存在时可选择
+  自动重命名、跳过或覆盖（[#140](https://github.com/yisier/rustgrid/issues/140)）。
+- 只读安全模式：Oracle 和 SQL Server 连接拒绝写入和非只读 SQL，表格与查询结果以只读打开，
+  并隐藏设计器和导入入口（[#141](https://github.com/yisier/rustgrid/issues/141)）。
+- 表格：Ctrl+Shift+F 打开字段弹窗，单击字段名或按 Enter 跳转到该列；查询结果也有同样的可搜索
+  列表（[#141](https://github.com/yisier/rustgrid/issues/141)）。
+- 安装：Windows 上提供 Scoop，macOS 和 Linux 上提供 Homebrew
+  （[#133](https://github.com/yisier/rustgrid/issues/133)）。
+
+### 变更
+
+- 表格：表头默认显示字段类型和注释。
+- 查询：保存、美化SQL 和导出结果移到运行栏右端，去掉多余的一行工具栏。
+
+### 修复
+
+- 导入：超大整数保留为文本，decimal 精度和小数位数按数据自动加宽，修复导入失败
+  （[#154](https://github.com/yisier/rustgrid/issues/154)）。
+- SQL Server：2012 之前的版本（SQL Server 2008 R2 及更早）分页和数据同步改用 `ROW_NUMBER()`
+  （[#149](https://github.com/yisier/rustgrid/issues/149)）。
+- SQL 编辑器：双击中文时选中整个短语
+  （[#152](https://github.com/yisier/rustgrid/issues/152)）。
+- SQL 编辑器：美化 SQL 在各引擎中都保留 `[方括号标识符]` 不变。
+- SSH 隧道：连接错误立即显示，并支持旧版服务器的传统 SSH 算法。
+- 连接表单：测试连接错误提示文字可选中复制。
+- 对象页签：打开查询和设计器页签时保留当前对象列表分类。
+
 ## [0.1.31] - 2026-12-27
 
 ### 新增

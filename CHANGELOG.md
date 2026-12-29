@@ -10,6 +10,42 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [0.1.32] - 2026-12-29
+
+### Added
+
+- Tables: copy tables and paste them into any database or connection; cross-engine paste maps
+  column types and can rename, skip or overwrite existing tables
+  ([#140](https://github.com/yisier/rustgrid/issues/140)).
+- Read-Only mode: Oracle and SQL Server connections refuse writes and SQL that is not read-only,
+  open grids read-only and hide designer and import actions
+  ([#141](https://github.com/yisier/rustgrid/issues/141)).
+- Grid: Ctrl+Shift+F opens the Fields popup, where clicking a field name or pressing Enter jumps
+  to that column; query-result grids get the same searchable picker
+  ([#141](https://github.com/yisier/rustgrid/issues/141)).
+- Install: Scoop on Windows and Homebrew on macOS and Linux
+  ([#133](https://github.com/yisier/rustgrid/issues/133)).
+
+### Changed
+
+- Grid: field types and comments show in column headers by default.
+- Query: Save, Format SQL and Export Results move to the right end of the run bar, removing the
+  extra toolbar row.
+
+### Fixed
+
+- Import: oversized integers stay text and decimal precision and scale widen to fit the values,
+  fixing failed imports ([#154](https://github.com/yisier/rustgrid/issues/154)).
+- SQL Server: paging and data sync fall back to `ROW_NUMBER()` on servers before SQL Server 2012
+  ([#149](https://github.com/yisier/rustgrid/issues/149)).
+- SQL editor: double-clicking selects the whole CJK phrase
+  ([#152](https://github.com/yisier/rustgrid/issues/152)).
+- SQL editor: Format SQL keeps `[bracketed identifiers]` intact on every engine.
+- SSH tunnel: connection errors surface immediately, and legacy SSH algorithms are accepted for
+  older servers.
+- Connection form: the test-connection error banner text can be selected and copied.
+- Objects tab: opening query and designer tabs keeps the current Objects section.
+
 ## [0.1.31] - 2026-12-27
 
 ### Added
