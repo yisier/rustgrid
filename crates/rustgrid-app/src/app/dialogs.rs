@@ -1039,7 +1039,7 @@ impl AppView {
         });
     }
 
-    fn save_query_dialog_body(&self, _cx: &mut Context<'_, Self>) -> AnyElement {
+    fn save_query_dialog_body(&self, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
         let Some(dialog) = self.save_query_dialog.as_ref() else {
             return div().into_any_element();
@@ -1103,7 +1103,65 @@ impl AppView {
                 schema = schema.child(div().w_full().child(combo.clone()));
             }
             body = body.child(connection).child(schema);
+            if dialog
+                .connection_index
+                .is_some_and(|index| self.driver_supports(index, DriverCapability::Schemas))
+                && let Some(combo) = self.save_schema_combo.as_ref()
+            {
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .child(t!("query.column.schema").to_string()),
+                        )
+                        .child(div().w_full().child(combo.clone())),
+                );
+            }
         }
+        let destination = if let Some(group_id) = dialog.group_id {
+            self.config.group_query_file_path(group_id, &dialog.name)
+        } else if let Some(connection_index) = dialog.connection_index
+            && let Some(connection) = self.connections.get(connection_index)
+        {
+            self.config.query_file_path(
+                &connection.profile.id,
+                &dialog.database,
+                dialog.schema.as_deref(),
+                &dialog.name,
+            )
+        } else {
+            self.config.queries_dir()
+        };
+        body = body.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(11.0))
+                        .text_color(rgb(theme.text_muted))
+                        .child(destination.display().to_string()),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(theme.brand))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| this.choose_queries_dir(cx)),
+                        )
+                        .child(t!("query.folder.change").to_string()),
+                ),
+        );
         if let Some(error) = dialog.error.as_ref() {
             body = body.child(
                 div()

@@ -261,6 +261,21 @@ impl AppView {
                     this.begin_save_query(window, cx);
                 }
             }))
+            .on_action(cx.listener(move |this, _: &SaveQueryAs, window, cx| {
+                this.activate_query(index, cx);
+                let (is_routine, is_view) = this
+                    .queries
+                    .get(index)
+                    .map(|tab| (tab.routine.is_some(), tab.view.is_some()))
+                    .unwrap_or((false, false));
+                if is_routine {
+                    this.save_routine(cx);
+                } else if is_view {
+                    this.save_view(cx);
+                } else {
+                    this.begin_save_query_as(window, cx);
+                }
+            }))
             .on_action(cx.listener(move |this, _: &RunQuery, _window, cx| {
                 // 运行 (Navicat's Ctrl+R): the selection when there is one, else the whole editor.
                 this.activate_query(index, cx);

@@ -271,6 +271,38 @@ impl AppView {
             bar = bar.child(self.render_main_tab(tab, icon, label, cx));
         }
 
+        if self.main_tab == MainTab::Queries {
+            bar = bar
+                .child(main_separator(theme))
+                .child(self.main_button(
+                    "queries-open-folder",
+                    "icons/folder.svg",
+                    t!("query.folder.open").to_string(),
+                    MainButtonState {
+                        active: false,
+                        enabled: true,
+                        caret: false,
+                    },
+                    cx.listener(|this, _, _, cx| {
+                        let path = this.config.queries_dir();
+                        let _ = std::fs::create_dir_all(&path);
+                        super::backup::reveal_in_file_manager(&path);
+                        cx.notify();
+                    }),
+                ))
+                .child(self.main_button(
+                    "queries-change-folder",
+                    "icons/folder.svg",
+                    t!("query.folder.change").to_string(),
+                    MainButtonState {
+                        active: false,
+                        enabled: true,
+                        caret: false,
+                    },
+                    cx.listener(|this, _, _, cx| this.choose_queries_dir(cx)),
+                ));
+        }
+
         bar
     }
 

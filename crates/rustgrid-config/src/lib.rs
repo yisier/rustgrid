@@ -15,7 +15,7 @@ const CURRENT_VERSION: u32 = 3;
 /// loading one drops that old default (a value the user chose differently is kept).
 const DROP_OLD_QUERY_TIMEOUT_BEFORE: u32 = 3;
 const PROFILES_FILE: &str = "connections.json";
-const SETTINGS_VERSION: u32 = 23;
+const SETTINGS_VERSION: u32 = 24;
 const SETTINGS_FILE: &str = "settings.json";
 /// The settings version that introduced 保留对象搜索 as a deliberate choice. Files written before
 /// it kept the old `false` default, so loading turns the switch on once; a file that version or
@@ -146,6 +146,9 @@ pub enum ConfigError {
 
     #[error("choose a directory outside the RustGrid configuration directory")]
     DataDirOutsideHome,
+
+    #[error("the new query folder must not be inside the current query folder")]
+    QueryDirNested,
 }
 
 pub type ConfigResult<T> = std::result::Result<T, ConfigError>;
@@ -316,6 +319,9 @@ struct SettingsFile {
     /// The remembered list layout per page, keyed by a stable page id (e.g. `"queries"`).
     #[serde(default)]
     view_modes: BTreeMap<String, String>,
+    /// Optional location for saved SQL documents. None uses `<data directory>/queries`.
+    #[serde(default)]
+    queries_dir: Option<PathBuf>,
     /// The SQL editor font family; empty means the built-in default.
     #[serde(default)]
     editor_font_family: String,
@@ -509,6 +515,8 @@ pub struct AppSettings {
     pub language: LanguageSetting,
     pub show_info_pane: bool,
     pub view_modes: BTreeMap<String, String>,
+    /// Optional location for saved SQL documents. None uses `<data directory>/queries`.
+    pub queries_dir: Option<PathBuf>,
     /// The SQL editor font family; empty means the built-in default.
     pub editor_font_family: String,
     /// The SQL editor font size in px.
@@ -592,6 +600,7 @@ impl Default for AppSettings {
             language: LanguageSetting::default(),
             show_info_pane: false,
             view_modes: BTreeMap::new(),
+            queries_dir: None,
             editor_font_family: String::new(),
             editor_font_size: DEFAULT_EDITOR_FONT_SIZE,
             nav_font_family: String::new(),
@@ -909,7 +918,57 @@ impl ConfigStore {
     /// `<schema>/` segment when the query was saved while a schema was selected. A group query is
     /// filed under `<root>/queries/_groups/<group_id>/<name>.sql`.
     pub fn queries_dir(&self) -> PathBuf {
-        self.root.join(QUERIES_DIR)
+        self.load_settings()
+            .ok()
+            .and_then(|settings| settings.queries_dir)
+            .unwrap_or_else(|| self.root.join(QUERIES_DIR))
+    }
+
+    /// Copy the saved-query tree to another folder without replacing any existing file. Returns
+    /// `(copied, skipped)`; an error aborts the operation and leaves the configured location alone.
+    pub fn copy_queries_to(&self, destination: &Path) -> ConfigResult<(usize, usize)> {
+        fn copy_tree(
+            source: &Path,
+            destination: &Path,
+            copied: &mut usize,
+            skipped: &mut usize,
+        ) -> std::io::Result<()> {
+            for entry in fs::read_dir(source)? {
+                let entry = entry?;
+                let target = destination.join(entry.file_name());
+                if entry.file_type()?.is_dir() {
+                    fs::create_dir_all(&target)?;
+                    copy_tree(&entry.path(), &target, copied, skipped)?;
+                } else if entry.file_type()?.is_file()
+                    && entry
+                        .path()
+                        .extension()
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("sql"))
+                {
+                    if target.exists() {
+                        *skipped += 1;
+                    } else {
+                        fs::copy(entry.path(), target)?;
+                        *copied += 1;
+                    }
+                }
+            }
+            Ok(())
+        }
+        let source = self.queries_dir();
+        if !source.exists() {
+            return Ok((0, 0));
+        }
+        if destination == source {
+            return Ok((0, 0));
+        }
+        if destination.starts_with(&source) {
+            return Err(ConfigError::QueryDirNested);
+        }
+        fs::create_dir_all(destination)?;
+        let (mut copied, mut skipped) = (0, 0);
+        copy_tree(&source, destination, &mut copied, &mut skipped)?;
+        Ok((copied, skipped))
     }
 
     /// The file a saved query is written to. A `schema` files the query one level deeper. A group
@@ -1043,6 +1102,7 @@ impl ConfigStore {
             language: file.language,
             show_info_pane: file.show_info_pane,
             view_modes: file.view_modes,
+            queries_dir: file.queries_dir,
             editor_font_family: file.editor_font_family,
             editor_font_size: file.editor_font_size,
             nav_font_family: file.nav_font_family,
@@ -1092,6 +1152,7 @@ impl ConfigStore {
             language: settings.language,
             show_info_pane: settings.show_info_pane,
             view_modes: settings.view_modes.clone(),
+            queries_dir: settings.queries_dir.clone(),
             editor_font_family: settings.editor_font_family.clone(),
             editor_font_size: settings.editor_font_size,
             nav_font_family: settings.nav_font_family.clone(),
@@ -1451,6 +1512,58 @@ fn migrate(mut file: ProfilesFile) -> ProfilesFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn query_folder_setting_round_trips_and_defaults_to_data_queries() {
+        let root =
+            std::env::temp_dir().join(format!("rustgrid-query-folder-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let store = ConfigStore::with_root(&root);
+        assert_eq!(store.queries_dir(), root.join("queries"));
+        let settings = AppSettings {
+            queries_dir: Some(root.join("outside")),
+            ..Default::default()
+        };
+        store.save_settings(&settings).expect("save settings");
+        assert_eq!(
+            store.load_settings().expect("load settings").queries_dir,
+            settings.queries_dir
+        );
+        assert_eq!(store.queries_dir(), root.join("outside"));
+        assert_eq!(
+            store.query_file_path("c", "db", Some("schema"), "q"),
+            root.join("outside/c/db/schema/q.sql")
+        );
+        assert_eq!(
+            store.group_query_file_path(7, "q"),
+            root.join("outside/_groups/7/q.sql")
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn copying_query_tree_skips_existing_files_without_overwriting() {
+        let root = std::env::temp_dir().join(format!("rustgrid-query-copy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let store = ConfigStore::with_root(&root);
+        let source = store.queries_dir();
+        fs::create_dir_all(source.join("c/db/schema")).expect("source dir");
+        fs::write(source.join("c/db/schema/a.sql"), "SELECT 1").expect("source query");
+        let destination = root.join("destination");
+        fs::create_dir_all(destination.join("c/db/schema")).expect("destination dir");
+        fs::write(destination.join("c/db/schema/a.sql"), "KEEP").expect("existing query");
+        fs::write(source.join("c/db/b.sql"), "SELECT 2").expect("source query 2");
+        assert_eq!(store.copy_queries_to(&destination).expect("copy"), (1, 1));
+        assert_eq!(
+            fs::read_to_string(destination.join("c/db/schema/a.sql")).unwrap(),
+            "KEEP"
+        );
+        assert_eq!(
+            fs::read_to_string(destination.join("c/db/b.sql")).unwrap(),
+            "SELECT 2"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
 
     fn keys(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()

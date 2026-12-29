@@ -333,6 +333,13 @@ never in UI code) and **small install size is a hard requirement**.
   per repaint -> IME lag); repaint only first/last staged change + blur. Clicking a grid cell
   focuses its field (grid bumps `cell_click_serial` only on selection move; pane consumes one
   serial + `scroll_to_item`). Temporal fields reuse the picker.
+- **Saved query library**: `Queries` always lists the indexed `.sql` files. No tree selection shows
+  every query; connection selection includes that connection and its group's files; database
+  selection includes every schema; schema selection includes its files and database-level files.
+  The query root is `AppSettings::queries_dir` (`None` means `<data dir>/queries`); all query,
+  workspace and group file paths use `ConfigStore::queries_dir`. Folder changes never move files;
+  optional copy skips existing files. `_workspaces/` shares the root but is not indexed as library
+  queries. Unavailable configured folders stay configured and block saves.
 - **Query tabs**: query grids are normal `GridState`s in `AppView::grids` with `sql = Some` and
   `show_toolbar = false`; `QueryTab::grid_id` links back; paging is client-side
   (`page_size = rows.len()`); reload re-runs stored SQL. `Connection::execute_query` returns
