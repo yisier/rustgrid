@@ -756,6 +756,9 @@ impl AppView {
         {
             self.connect(connection_index, cx);
         }
+        if let Some(sql) = self.queries.get(index).map(|tab| tab.sql.clone()) {
+            self.on_query_editor_changed(index, &sql, cx);
+        }
         cx.notify();
     }
 
@@ -767,6 +770,11 @@ impl AppView {
             // The old schema may not exist in the new database.
             tab.schema = None;
         }
+        if let Some(index) = self.active_query
+            && let Some(sql) = self.queries.get(index).map(|tab| tab.sql.clone())
+        {
+            self.on_query_editor_changed(index, &sql, cx);
+        }
         cx.notify();
     }
 
@@ -775,6 +783,11 @@ impl AppView {
             && let Some(tab) = self.queries.get_mut(index)
         {
             tab.schema = Some(value.to_string());
+        }
+        if let Some(index) = self.active_query
+            && let Some(sql) = self.queries.get(index).map(|tab| tab.sql.clone())
+        {
+            self.on_query_editor_changed(index, &sql, cx);
         }
         cx.notify();
     }
@@ -2298,6 +2311,7 @@ impl AppView {
                 Err(error) => Err(Error::other(error)),
             };
             let _ = this.update(cx, |view, cx| {
+                let loaded = result.is_ok();
                 view.query_column_cache.borrow_mut().insert(
                     key,
                     match result {
@@ -2305,7 +2319,9 @@ impl AppView {
                         Err(_) => ColumnCacheEntry::Failed,
                     },
                 );
-                view.refresh_completion_catalog();
+                if loaded {
+                    view.refresh_completion_catalog(cx);
+                }
                 cx.notify();
             });
         })

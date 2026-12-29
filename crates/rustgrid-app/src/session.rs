@@ -769,6 +769,8 @@ pub struct QueryTab {
     /// Bumped on every run and on stop. A late result whose generation no longer matches the
     /// tab's is discarded, so "Stop" is not silently overwritten by the query finishing.
     pub run_generation: u64,
+    /// Invalidates debounced local diagnostics when text or the editor scope changes.
+    pub diagnostic_generation: u64,
     /// One entry per statement the last run executed, in order. A lightweight summary (not the
     /// rows), so the 信息 tab can report each statement without duplicating the grid's data.
     pub results: Vec<QueryResultSummary>,
@@ -823,6 +825,7 @@ impl QueryTab {
             selecting: false,
             running: false,
             run_generation: 0,
+            diagnostic_generation: 0,
             results: Vec::new(),
             result_grids: Vec::new(),
             active_result: 0,

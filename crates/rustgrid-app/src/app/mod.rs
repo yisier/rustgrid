@@ -2901,6 +2901,7 @@ pub struct AppView {
     /// `ui::SqlEditor` owns the text, undo/redo, multi-cursor and search; `QueryTab::sql` mirrors
     /// it for the run/save/format paths.
     query_editors: Vec<Option<Entity<ui::SqlEditor>>>,
+    query_diagnostic_tasks: Vec<Option<gpui::Task<()>>>,
     /// Read-only SQL preview editors (routine/view ?? tabs), keyed by tab fingerprint.
     preview_editors: std::collections::HashMap<String, Entity<ui::SqlEditor>>,
     /// The diff highlights last applied to each read-only preview (the transfer window's DDL
@@ -4063,6 +4064,7 @@ impl AppView {
             query_focus_attempts: 0,
             grid_focus_pending: false,
             query_editors: Vec::new(),
+            query_diagnostic_tasks: Vec::new(),
             preview_editors: std::collections::HashMap::new(),
             preview_decorations: std::collections::HashMap::new(),
             completion_catalog: Arc::new(std::sync::RwLock::new(

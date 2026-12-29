@@ -2081,7 +2081,7 @@ impl AppView {
                     }
                 }
                 view.completion_generation = view.completion_generation.wrapping_add(1);
-                view.refresh_completion_catalog();
+                view.refresh_completion_catalog(cx);
                 view.notify_object_pane(cx);
                 view.finish_object_refresh(connection_index, database_index, !failed, cx);
                 view.invalidate_info(cx);
@@ -2138,7 +2138,7 @@ impl AppView {
                 }
                 // The completion's table details show these comments; they arrive after the names
                 // did, so the catalog has to be rebuilt now.
-                view.refresh_completion_catalog();
+                view.refresh_completion_catalog(cx);
                 view.notify_object_pane(cx);
                 cx.notify();
             });
