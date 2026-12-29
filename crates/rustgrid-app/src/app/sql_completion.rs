@@ -588,7 +588,6 @@ fn build_items(
     // leaves the trailing dot in the editor and the next request is scoped to that schema.
     if scope.supports_schemas
         && table_position
-        && context.prefix.is_empty()
         && qualifier.is_none()
         && let (Some(connection), Some(database)) = (connection, scope.database.as_deref())
         && let Some(schemas) = catalog.schemas.get(&(connection, database.to_string()))
@@ -601,6 +600,9 @@ fn build_items(
                 .is_some_and(|selected| selected.eq_ignore_ascii_case(schema))
         });
         for schema in schemas {
+            if match_quality(&schema, &context.prefix).is_none() {
+                continue;
+            }
             let label = quote_identifier_if_needed(&schema, scope.dialect);
             items.push((
                 GROUP_TABLES,
@@ -1281,10 +1283,14 @@ fn display_name(name: &str, schema: Option<&str>) -> String {
 }
 
 fn quote_table_completion(name: &str, dialect: DriverDialect) -> String {
-    name.split('.')
-        .map(|part| quote_identifier_if_needed(part, dialect))
-        .collect::<Vec<_>>()
-        .join(".")
+    match name.split_once('.') {
+        Some((schema, object)) => format!(
+            "{}.{}",
+            quote_identifier_if_needed(schema, dialect),
+            quote_identifier_if_needed(object, dialect)
+        ),
+        None => quote_identifier_if_needed(name, dialect),
+    }
 }
 
 fn quote_identifier_if_needed(name: &str, dialect: DriverDialect) -> String {
@@ -1293,7 +1299,13 @@ fn quote_identifier_if_needed(name: &str, dialect: DriverDialect) -> String {
         .next()
         .is_some_and(|ch| ch == '_' || ch.is_alphabetic())
         && chars.all(|ch| ch == '_' || ch == '$' || ch.is_alphanumeric());
+    let folds_when_unquoted = match dialect {
+        DriverDialect::Postgres => name.chars().any(char::is_uppercase),
+        DriverDialect::Oracle => name.chars().any(char::is_lowercase),
+        _ => false,
+    };
     if simple
+        && !folds_when_unquoted
         && !sql::keywords()
             .iter()
             .any(|keyword| keyword.eq_ignore_ascii_case(name))
@@ -1488,6 +1500,61 @@ mod tests {
         let labels =
             labels_for_dialect_text(&source, "SELECT * FROM CyD.", 19, DriverDialect::SqlServer);
         assert_eq!(labels, vec!["Matriz"]);
+    }
+
+    #[test]
+    fn typed_schema_prefixes_are_offered_before_table_names_in_table_positions() {
+        let mut catalog = CompletionCatalog::default();
+        catalog.schemas.insert(
+            (0, "appdb".into()),
+            vec!["CyD".into(), "sales".into(), "empty".into()],
+        );
+        let source = CompletionSource::new(Arc::new(std::sync::RwLock::new(catalog))).with_scope(
+            Some(0),
+            Some("appdb".into()),
+            Some("sales".into()),
+            true,
+            DriverDialect::SqlServer,
+            false,
+        );
+        for sql in [
+            "SELECT * FROM C",
+            "SELECT * FROM users JOIN C",
+            "UPDATE C",
+            "INSERT INTO C",
+            "DELETE FROM C",
+        ] {
+            let labels = labels_for_dialect_text(&source, sql, sql.len(), DriverDialect::SqlServer);
+            assert_eq!(labels, vec!["CyD."], "{sql}");
+        }
+    }
+
+    #[test]
+    fn qualified_table_completion_preserves_dots_inside_object_names() {
+        assert_eq!(
+            quote_table_completion("CyD.Name.With.Dots", DriverDialect::SqlServer),
+            "[CyD].[Name.With.Dots]"
+        );
+    }
+
+    #[test]
+    fn identifier_quoting_preserves_names_that_engine_folding_would_change() {
+        assert_eq!(
+            quote_identifier_if_needed("CyD", DriverDialect::Postgres),
+            "\"CyD\""
+        );
+        assert_eq!(
+            quote_identifier_if_needed("sales", DriverDialect::Oracle),
+            "\"sales\""
+        );
+        assert_eq!(
+            quote_identifier_if_needed("Sales", DriverDialect::Oracle),
+            "Sales"
+        );
+        assert_eq!(
+            quote_identifier_if_needed("cyd", DriverDialect::Postgres),
+            "cyd"
+        );
     }
 
     fn table(database: Option<&str>, name: &str) -> sql::SqlTableRef {
