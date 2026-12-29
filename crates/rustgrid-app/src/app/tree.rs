@@ -402,10 +402,17 @@ impl AppView {
         if let Err(error) = self.config.save_profiles(&profiles) {
             self.warn_persist("connections", error, cx);
         }
-        if let Some(id) = removed_id
-            && let Err(error) = self.config.remove_connection_from_workspaces(&id)
-        {
-            self.warn_persist("workspaces", error, cx);
+        if let Some(id) = removed_id {
+            match self.config.remove_connection_from_workspaces(&id) {
+                Ok(()) => {
+                    for workspace in &mut self.workspaces.workspaces {
+                        workspace
+                            .connection_ids
+                            .retain(|connection_id| connection_id != &id);
+                    }
+                }
+                Err(error) => self.warn_persist("workspaces", error, cx),
+            }
         }
         self.persist_secrets(cx);
         self.persist_settings();

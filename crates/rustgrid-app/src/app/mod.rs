@@ -475,6 +475,8 @@ struct SaveQueryDialog {
     /// The connection-tree group a group query is saved under. When set, the dialog shows the
     /// group instead of the connection/database pickers.
     group_id: Option<u64>,
+    /// The active workspace folder, or `None` for the regular connection/database location.
+    workspace_id: Option<String>,
     database: String,
     /// The schema to file the query under, when the query's run target has one selected.
     schema: Option<String>,

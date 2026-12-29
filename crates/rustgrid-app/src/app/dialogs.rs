@@ -1436,7 +1436,7 @@ impl AppView {
             .into_any_element()
     }
 
-    fn save_query_dialog_body(&self, _cx: &mut Context<'_, Self>) -> AnyElement {
+    fn save_query_dialog_body(&self, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
         let Some(dialog) = self.save_query_dialog.as_ref() else {
             return div().into_any_element();
@@ -1483,12 +1483,76 @@ impl AppView {
                     ),
             );
         } else {
+            if let Some(workspace_id) = dialog.workspace_id.as_deref() {
+                let workspace_name = self
+                    .workspaces
+                    .workspaces
+                    .iter()
+                    .find(|workspace| workspace.id == workspace_id)
+                    .map(|workspace| workspace.name.clone())
+                    .unwrap_or_default();
+                let regular = cx.listener(|this, _event, _window, cx| {
+                    this.set_save_query_workspace(None, cx);
+                });
+                body = body.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .child(t!("workspace.save_location").to_string()),
+                        )
+                        .child(
+                            div()
+                                .id("query-save-regular-location")
+                                .cursor_pointer()
+                                .text_size(px(12.0))
+                                .text_color(rgb(theme.brand))
+                                .child(t!("workspace.save_regular").to_string())
+                                .on_click(regular),
+                        )
+                        .child(div().text_size(px(12.0)).child(workspace_name)),
+                );
+            } else if let Some(workspace) = self.active_workspace() {
+                let workspace_id = workspace.id.clone();
+                let workspace_name = workspace.name.clone();
+                let choose = cx.listener(move |this, _event, _window, cx| {
+                    this.set_save_query_workspace(Some(workspace_id.clone()), cx);
+                });
+                body = body.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .child(t!("workspace.save_location").to_string()),
+                        )
+                        .child(
+                            div()
+                                .id("query-save-workspace-location")
+                                .cursor_pointer()
+                                .text_size(px(12.0))
+                                .text_color(rgb(theme.brand))
+                                .child(
+                                    t!("workspace.save_workspace", name = workspace_name)
+                                        .to_string(),
+                                )
+                                .on_click(choose),
+                        ),
+                );
+            }
             let mut connection = div().flex().flex_col().gap_1().child(
                 div()
                     .text_size(px(12.0))
                     .child(t!("info.connection").to_string()),
             );
-            if let Some(combo) = self.save_connection_combo.as_ref() {
+            if dialog.workspace_id.is_none()
+                && let Some(combo) = self.save_connection_combo.as_ref()
+            {
                 connection = connection.child(div().w_full().child(combo.clone()));
             }
             let mut schema = div().flex().flex_col().gap_1().child(
@@ -1496,10 +1560,14 @@ impl AppView {
                     .text_size(px(12.0))
                     .child(t!("query.schema").to_string()),
             );
-            if let Some(combo) = self.save_database_combo.as_ref() {
+            if dialog.workspace_id.is_none()
+                && let Some(combo) = self.save_database_combo.as_ref()
+            {
                 schema = schema.child(div().w_full().child(combo.clone()));
             }
-            body = body.child(connection).child(schema);
+            if dialog.workspace_id.is_none() {
+                body = body.child(connection).child(schema);
+            }
         }
         if let Some(error) = dialog.error.as_ref() {
             body = body.child(

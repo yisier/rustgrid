@@ -1121,6 +1121,22 @@ impl ConfigStore {
             fs::create_dir_all(dir)?;
         }
         fs::write(&path, &query.sql)?;
+        if let Some(workspace_id) = query.workspace_id.as_deref() {
+            let file_name = path
+                .file_stem()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| query.name.clone());
+            self.set_workspace_script(
+                workspace_id,
+                WorkspaceScript {
+                    name: file_name,
+                    connection_id: (!query.connection_id.is_empty())
+                        .then(|| query.connection_id.clone()),
+                    database: (!query.database.is_empty()).then(|| query.database.clone()),
+                    schema: query.schema.clone(),
+                },
+            )?;
+        }
         Ok(path)
     }
 
@@ -1141,6 +1157,9 @@ impl ConfigStore {
         };
         if path.exists() {
             fs::remove_file(path)?;
+        }
+        if let Some(workspace_id) = query.workspace_id.as_deref() {
+            self.remove_workspace_script(workspace_id, &query.name)?;
         }
         Ok(())
     }
@@ -2115,5 +2134,30 @@ mod tests {
         let path = store.workspace_query_file_path("../../outside", "../escape");
         assert!(path.starts_with(store.queries_dir().join("_workspaces")));
         assert!(!path.to_string_lossy().contains("/../"));
+    }
+
+    #[test]
+    fn deleting_workspace_metadata_does_not_delete_script_files() {
+        let root = temp_dir("workspace-delete-keeps-scripts");
+        let store = ConfigStore::with_root(&root);
+        let workspace = Workspace {
+            id: "keep-me".into(),
+            name: "Keep me".into(),
+            connection_ids: Vec::new(),
+            scripts: Vec::new(),
+        };
+        store
+            .save_workspaces(&WorkspacesFile {
+                workspaces: vec![workspace],
+                ..WorkspacesFile::default()
+            })
+            .expect("save workspace");
+        let script = store.workspace_query_file_path("keep-me", "script");
+        fs::create_dir_all(script.parent().expect("script parent")).expect("script folder");
+        fs::write(&script, "select 1").expect("script file");
+        store.remove_workspace("keep-me").expect("remove workspace");
+        assert!(script.is_file());
+        assert!(store.load_workspaces().expect("load").workspaces.is_empty());
+        let _ = fs::remove_dir_all(root);
     }
 }

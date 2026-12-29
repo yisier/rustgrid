@@ -19,6 +19,70 @@ pub(super) struct WorkspaceDeleteConfirm {
 }
 
 impl AppView {
+    pub(super) fn add_connection_to_workspace(
+        &mut self,
+        workspace_id: &str,
+        connection_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(workspace) = self
+            .workspaces
+            .workspaces
+            .iter_mut()
+            .find(|workspace| workspace.id == workspace_id)
+        else {
+            return;
+        };
+        if !workspace
+            .connection_ids
+            .iter()
+            .any(|id| id == connection_id)
+        {
+            workspace.connection_ids.push(connection_id.to_string());
+            self.persist_workspaces(cx);
+            self.notify_workspace_views(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn add_connection_to_active_workspace(
+        &mut self,
+        connection_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(workspace_id) = self
+            .active_workspace()
+            .map(|workspace| workspace.id.clone())
+        else {
+            return;
+        };
+        self.add_connection_to_workspace(&workspace_id, connection_id, cx);
+    }
+
+    pub(super) fn remove_connection_from_active_workspace(
+        &mut self,
+        connection_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(workspace_id) = self
+            .active_workspace()
+            .map(|workspace| workspace.id.clone())
+        else {
+            return;
+        };
+        if let Some(workspace) = self
+            .workspaces
+            .workspaces
+            .iter_mut()
+            .find(|workspace| workspace.id == workspace_id)
+        {
+            workspace.connection_ids.retain(|id| id != connection_id);
+            self.persist_workspaces(cx);
+            self.notify_workspace_views(cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn active_workspace(&self) -> Option<&Workspace> {
         let id = self.workspaces.active_workspace_id.as_deref()?;
         self.workspaces

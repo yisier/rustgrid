@@ -120,6 +120,10 @@ impl AppView {
         match target {
             ContextTarget::Connection(index) => {
                 let index = *index;
+                let connection_id = self
+                    .connections
+                    .get(index)
+                    .map(|node| node.profile.id.clone());
                 let status = self.connections.get(index).map(|node| &node.status);
                 let connected = matches!(status, Some(ConnectionStatus::Connected(_)));
                 let connecting = matches!(status, Some(ConnectionStatus::Connecting));
@@ -153,6 +157,46 @@ impl AppView {
                             this.request_disconnect(index, cx);
                         }),
                     ));
+                }
+
+                if let Some(connection_id) = connection_id {
+                    for workspace in &self.workspaces.workspaces {
+                        if workspace
+                            .connection_ids
+                            .iter()
+                            .any(|id| id == &connection_id)
+                        {
+                            continue;
+                        }
+                        let workspace_id = workspace.id.clone();
+                        let connection_id = connection_id.clone();
+                        let label =
+                            t!("workspace.add_connection_to", name = workspace.name.clone())
+                                .to_string();
+                        items = items.child(self.context_item(
+                            format!("connection-workspace-{}", workspace.id),
+                            label,
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.context_menu = None;
+                                this.add_connection_to_workspace(&workspace_id, &connection_id, cx);
+                            }),
+                        ));
+                    }
+                    if self.active_workspace().is_some_and(|workspace| {
+                        workspace
+                            .connection_ids
+                            .iter()
+                            .any(|id| id == &connection_id)
+                    }) {
+                        items = items.child(self.context_item(
+                            "connection-workspace-remove",
+                            t!("workspace.remove_connection").to_string(),
+                            cx.listener(move |this, _event, _window, cx| {
+                                this.context_menu = None;
+                                this.remove_connection_from_active_workspace(&connection_id, cx);
+                            }),
+                        ));
+                    }
                 }
 
                 items = items
@@ -1550,6 +1594,27 @@ impl AppView {
             }
             ContextTarget::QueryFile { index } => {
                 let index = *index;
+                for workspace in &self.workspaces.workspaces {
+                    if self.query_files.get(index).is_some_and(|file| {
+                        file.workspace_id.as_deref() == Some(workspace.id.as_str())
+                    }) {
+                        continue;
+                    }
+                    let workspace_id = workspace.id.clone();
+                    let label =
+                        t!("workspace.copy_query_to", name = workspace.name.clone()).to_string();
+                    items = items.child(self.context_item(
+                        format!("queryfile-workspace-{}", workspace.id),
+                        label,
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.context_menu = None;
+                            this.add_query_file_to_workspace(index, &workspace_id, cx);
+                        }),
+                    ));
+                }
+                if !self.workspaces.workspaces.is_empty() {
+                    items = items.child(PopupMenuItem::separator());
+                }
                 items = items
                     .child(self.context_item(
                         "queryfile-ctx-open",

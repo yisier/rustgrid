@@ -3431,6 +3431,112 @@ impl TreePane {
             .child(name)
     }
 
+    fn render_workspace_script(
+        &self,
+        index: usize,
+        name: &str,
+        key: &str,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let row_id = format!("workspace-query-{index}");
+        let selected = self.selected.as_deref() == Some(row_id.as_str())
+            || self
+                .app
+                .upgrade()
+                .is_some_and(|app| app.read(cx).query_selection.contains(key));
+        let click_row_id = row_id.clone();
+        let click_key = key.to_string();
+        let app = self.app.clone();
+        let click_app = self.app.clone();
+        let index_for_open = index;
+        let menu_app = self.app.clone();
+        let key_for_menu = key.to_string();
+        let menu_row_id = row_id.clone();
+        self.nav_row(
+            div()
+                .id(SharedString::from(row_id))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .w_full()
+                .h(px(22.0))
+                .pl(px(18.0))
+                .pr_2()
+                .rounded_sm()
+                .cursor_pointer()
+                .when(selected, |style| {
+                    style
+                        .bg(rgb(theme.tree_active_bg))
+                        .text_color(rgb(theme.tree_active_text))
+                })
+                .when(!selected, |style| {
+                    style.hover(|style| style.bg(rgb(theme.tree_hover_bg)))
+                })
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.commit_pending_rename(cx);
+                    this.selected_table = None;
+                    this.selected = Some(click_row_id.clone());
+                    window.focus(&this.focus, cx);
+                    let click_count = event.click_count();
+                    let modifiers = event.modifiers();
+                    let key = click_key.clone();
+                    let app = click_app.clone();
+                    cx.defer(move |cx| {
+                        let _ = app.update(cx, |app, cx| {
+                            app.main_tab = MainTab::Queries;
+                            app.hit_query(&key, click_count, modifiers, cx);
+                            if app.click_opens(click_count, modifiers) {
+                                app.open_saved_query(index_for_open, cx);
+                            }
+                            cx.notify();
+                        });
+                    });
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.selected_table = None;
+                        this.selected = Some(menu_row_id.clone());
+                        window.focus(&this.focus, cx);
+                        let key = key_for_menu.clone();
+                        let position = event.position;
+                        let app = menu_app.clone();
+                        cx.defer(move |cx| {
+                            let _ = app.update(cx, |app, cx| {
+                                app.main_tab = MainTab::Queries;
+                                app.hit_query(&key, 1, Modifiers::default(), cx);
+                                app.context_menu = Some(ContextMenu {
+                                    target: ContextTarget::QueryFile { index },
+                                    position,
+                                });
+                                cx.notify();
+                            });
+                        });
+                    }),
+                )
+                .child(chevron_spacer())
+                .child(tree_icon("icons/queries.svg", theme.icon_queries))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(name.to_string()),
+                ),
+            NavRow::new(format!("workspace-query-{index}"), name).opens(Rc::new(
+                move |_, _, cx| {
+                    if let Some(app) = app.upgrade() {
+                        let _ = app.update(cx, |app, cx| app.open_saved_query(index, cx));
+                    }
+                },
+            )),
+        )
+    }
+
     /// One backup file or saved configuration leaf under the connection tree's Backups category.
     /// It shares its selection and context menu with the Backup main tab's list, so Ctrl/Shift
     /// clicks and the right-click actions operate on the same rows.
@@ -3850,6 +3956,8 @@ impl Render for TreePane {
             search_query,
             search_expansion,
             workspace_filtering,
+            workspace_scripts,
+            workspace_name,
         ) = {
             let Some(app) = self.app.upgrade() else {
                 return div().into_any_element();
@@ -3872,6 +3980,22 @@ impl Render for TreePane {
                 search_query,
                 app.tree_search_expansion.clone(),
                 app.active_workspace().is_some(),
+                app.active_workspace()
+                    .map(|workspace| {
+                        app.query_files
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, file)| {
+                                file.workspace_id.as_deref() == Some(workspace.id.as_str())
+                            })
+                            .map(|(index, file)| {
+                                (index, file.name.clone(), query::query_file_key(file))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default(),
+                app.active_workspace()
+                    .map(|workspace| workspace.name.clone()),
             )
         };
         self.theme = theme;
@@ -3902,6 +4026,28 @@ impl Render for TreePane {
         self.nav_depth.set(0);
 
         let mut list = div().flex().flex_col().w_full();
+        if let Some(name) = workspace_name {
+            list = list.child(
+                div()
+                    .w_full()
+                    .px_2()
+                    .pt_2()
+                    .pb_1()
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme.text_muted))
+                    .child(t!("workspace.scripts_section", name = name).to_string()),
+            );
+            for (index, name, key) in workspace_scripts {
+                if self
+                    .search_query
+                    .as_deref()
+                    .is_some_and(|query| !tree_search_matches(query, &name))
+                {
+                    continue;
+                }
+                list = list.child(self.render_workspace_script(index, &name, &key, cx));
+            }
+        }
         if layout.is_empty() && !self.searching {
             list = list.child(
                 div()
@@ -3909,6 +4055,15 @@ impl Render for TreePane {
                     .p_2()
                     .text_color(rgb(theme.text_muted))
                     .child(t!("sidebar.no_connections").to_string()),
+            );
+        }
+        if self.workspace_filtering && connections.is_empty() {
+            list = list.child(
+                div()
+                    .w_full()
+                    .p_2()
+                    .text_color(rgb(theme.text_muted))
+                    .child(t!("workspace.no_connections").to_string()),
             );
         }
         for entry in &layout {
