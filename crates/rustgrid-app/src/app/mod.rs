@@ -634,6 +634,8 @@ struct QueryFileInfo {
     connection_id: String,
     /// The connection-tree group a group query was saved under.
     group_id: Option<u64>,
+    /// The workspace directory a query was saved under.
+    workspace_id: Option<String>,
     /// The database folder holding the file. Empty for a group query.
     database: String,
     /// The schema folder holding the file, when the query was filed under one.

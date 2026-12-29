@@ -21,6 +21,7 @@ never in UI code) and **small install size is a hard requirement**.
   scripts). **No sqlx / GPUI / OS deps.**
 - `crates/rustgrid-config` — OS config dir + migrations: `connections.json`, `settings.json`,
   `queries.json`, `backups.json`, `transfers.json`, `databases.json`, `session.json`,
+  `workspaces.json` (versioned workspace registry),
   `data-dir.json`, encrypted `secrets.json` + `secret.key` (XChaCha20-Poly1305 keyed by profile
   id; passwords never in profile). `transfer.rs` imports/exports connections (`.rgc` with groups,
   Navicat `.ncx`, DBX `.json`, DataGrip clipboard/`dataSources.xml`). `RUSTGRID_CONFIG_DIR`

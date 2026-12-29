@@ -361,9 +361,9 @@ impl AppView {
             .get(index)
             .map(|node| node.profile.id.clone());
         self.connections.remove(index);
-        if let Some(id) = removed_id {
-            groups::remove_connection_entry(&mut self.tree_layout, &id);
-            self.database_remarks.remove(&id);
+        if let Some(id) = removed_id.as_deref() {
+            groups::remove_connection_entry(&mut self.tree_layout, id);
+            self.database_remarks.remove(id);
         }
 
         let active_query_id = self
@@ -401,6 +401,11 @@ impl AppView {
             .collect();
         if let Err(error) = self.config.save_profiles(&profiles) {
             self.warn_persist("connections", error, cx);
+        }
+        if let Some(id) = removed_id
+            && let Err(error) = self.config.remove_connection_from_workspaces(&id)
+        {
+            self.warn_persist("workspaces", error, cx);
         }
         self.persist_secrets(cx);
         self.persist_settings();

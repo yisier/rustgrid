@@ -2649,6 +2649,7 @@ impl AppView {
                 sql,
                 connection_id: String::new(),
                 group_id: Some(group_id),
+                workspace_id: None,
                 database: String::new(),
                 schema: None,
             };
@@ -2701,6 +2702,7 @@ impl AppView {
             sql,
             connection_id,
             group_id: None,
+            workspace_id: None,
             database: database.clone(),
             schema: schema.clone(),
         };
@@ -3166,6 +3168,7 @@ impl AppView {
                 sql: String::new(),
                 connection_id: file.connection_id.clone(),
                 group_id: file.group_id,
+                workspace_id: file.workspace_id.clone(),
                 database: file.database.clone(),
                 schema: file.schema.clone(),
             };
@@ -3187,6 +3190,7 @@ impl AppView {
             sql: String::new(),
             connection_id: file.connection_id.clone(),
             group_id: file.group_id,
+            workspace_id: file.workspace_id.clone(),
             database: file.database.clone(),
             schema: file.schema.clone(),
         };
@@ -3352,9 +3356,13 @@ impl AppView {
         let old_path = file.path.clone();
         let connection_id = file.connection_id.clone();
         let group_id = file.group_id;
+        let workspace_id = file.workspace_id.clone();
         let database = file.database.clone();
         let schema = file.schema.clone();
-        let new_path = if let Some(group_id) = group_id {
+        let new_path = if let Some(workspace_id) = workspace_id.as_deref() {
+            self.config
+                .workspace_query_file_path(workspace_id, &new_name)
+        } else if let Some(group_id) = group_id {
             self.config.group_query_file_path(group_id, &new_name)
         } else {
             self.config
@@ -3486,6 +3494,19 @@ pub(super) fn scan_query_files(config: &ConfigStore) -> Vec<QueryFileInfo> {
             }
             continue;
         }
+        // `_workspaces` is a reserved query directory, not a connection id. Hand-added files
+        // have no connection metadata but remain visible as workspace scripts.
+        if connection_id == "_workspaces" {
+            let Ok(workspaces) = std::fs::read_dir(connection.path()) else {
+                continue;
+            };
+            for workspace in workspaces.flatten() {
+                if is_dir(&workspace) {
+                    scan_workspace_query_dir(&workspace.path(), &mut files);
+                }
+            }
+            continue;
+        }
         let Ok(databases) = std::fs::read_dir(connection.path()) else {
             continue;
         };
@@ -3558,8 +3579,37 @@ fn scan_query_dir(
                 .unwrap_or_default(),
             connection_id: connection_id.to_string(),
             group_id,
+            workspace_id: None,
             database: database.to_string(),
             schema: schema.map(str::to_string),
+            size: metadata.as_ref().map(|meta| meta.len()).unwrap_or(0),
+            created: metadata.as_ref().and_then(|meta| meta.created().ok()),
+            modified: metadata.and_then(|meta| meta.modified().ok()),
+            path,
+        });
+    }
+}
+
+fn scan_workspace_query_dir(dir: &std::path::Path, files: &mut Vec<QueryFileInfo>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("sql") {
+            continue;
+        }
+        let metadata = entry.metadata().ok();
+        files.push(QueryFileInfo {
+            name: path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            connection_id: String::new(),
+            group_id: None,
+            workspace_id: dir.file_name().map(|id| id.to_string_lossy().into_owned()),
+            database: String::new(),
+            schema: None,
             size: metadata.as_ref().map(|meta| meta.len()).unwrap_or(0),
             created: metadata.as_ref().and_then(|meta| meta.created().ok()),
             modified: metadata.and_then(|meta| meta.modified().ok()),
@@ -3808,6 +3858,22 @@ mod tests {
     use rustgrid_core::{ConnectionProfile, DriverId, DriverRegistry};
     use rustgrid_postgresql::PostgresDriver;
     use std::sync::Arc;
+
+    #[test]
+    fn scan_query_files_keeps_workspaces_out_of_connection_ids() {
+        let root =
+            std::env::temp_dir().join(format!("rustgrid-query-workspaces-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let config = ConfigStore::with_root(&root);
+        let dir = config.workspace_queries_dir("team/green");
+        std::fs::create_dir_all(&dir).expect("workspace query dir");
+        std::fs::write(dir.join("hand-added.sql"), "select 1").expect("query file");
+        let files = scan_query_files(&config);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].connection_id, "");
+        assert!(files[0].workspace_id.is_some());
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     fn postgres_node() -> ConnectionNode {
         let database = DatabaseNode {
