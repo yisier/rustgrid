@@ -773,8 +773,9 @@ impl AppView {
 
     // ----- the 导入连接 submenu ----------------------------------------------------------------
 
-    /// The 导入连接 row (a submenu trigger): a right-hand flyout with the three formats. Shared by
-    /// the New Connection dropdown and the connection tree's blank-area menu.
+    /// The 导入连接 row (a submenu trigger): a right-hand flyout with the file formats and the
+    /// DataGrip clipboard paste action. Shared by the New Connection dropdown and the connection
+    /// tree's blank-area menu.
     pub(super) fn import_connections_submenu_item(
         &self,
         cx: &mut Context<'_, Self>,
@@ -853,6 +854,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> PopupMenuItem {
+        let can_paste = self.clipboard_has_datagrip(cx);
         let entries = [
             ConnectionImportKind::RustGrid,
             ConnectionImportKind::Navicat,
@@ -867,6 +869,14 @@ impl AppView {
                 )),
             );
         }
+        items.push(
+            PopupMenuItem::new(t!("connection.paste_datagrip").to_string())
+                .disabled(!can_paste)
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.context_menu = None;
+                    this.paste_datagrip_connections(cx);
+                })),
+        );
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
             let mut menu = menu.min_w(px(200.0));
             for item in items {
@@ -926,7 +936,31 @@ impl AppView {
                     .child(t!(kind.label_key()).to_string()),
             );
         }
-        flyout.into_any_element()
+        let label = t!("connection.paste_datagrip").to_string();
+        let row = div()
+            .id("import-connections-paste-datagrip")
+            .flex()
+            .items_center()
+            .w_full()
+            .h(px(26.0))
+            .px_3()
+            .text_size(px(12.5));
+        let row = if self.clipboard_has_datagrip(cx) {
+            row.cursor_pointer()
+                .hover(move |style| {
+                    style
+                        .bg(rgb(theme.tree_hover_bg))
+                        .text_color(rgb(theme.tree_selected_text))
+                })
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.connect_menu_open = false;
+                    this.import_submenu = false;
+                    this.paste_datagrip_connections(cx);
+                }))
+        } else {
+            row.text_color(rgb(theme.text_muted))
+        };
+        flyout.child(row.child(label)).into_any_element()
     }
 }
 
