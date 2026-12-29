@@ -72,6 +72,7 @@ impl GridView {
                 .border_b_1()
                 .border_color(rgb(theme.border))
                 .child(div().flex_1())
+                .child(self.field_filter_tool_item(cx))
                 .child(self.grid_tool_button(
                     "grid-cell-editor",
                     "icons/text.svg",
@@ -157,38 +158,7 @@ impl GridView {
                 Some(&GridEditValue),
                 cx.listener(|this, _event, window, cx| this.open_value_editor(window, cx)),
             ))
-            .child({
-                // The 字段筛选 item toggles the popup; while the popup is open its click-away
-                // backdrop covers this button too, so a second press dismisses rather than
-                // re-opening. The wrapper only reports the button's position, which anchors the
-                // popup directly under it. One icon serves both states: it is colourless while the
-                // grid shows the table's natural field set and gains the brand colour once a field
-                // is hidden or re-ordered (i.e. once 确定 applied a layout).
-                let anchor = self.field_filter_anchor.clone();
-                let configured = self.state.field_layout_configured();
-                div()
-                    .flex()
-                    .flex_none()
-                    .on_children_prepainted(move |bounds, _window, _cx| {
-                        if let Some(first) = bounds.first() {
-                            *anchor.borrow_mut() = Point::new(first.left(), first.top());
-                        }
-                    })
-                    .child(self.grid_tool_button(
-                        "grid-field-filter",
-                        "icons/field_filter.svg",
-                        t!("grid.fields").to_string(),
-                        self.field_filter_color(),
-                        !key_value
-                            && !document_view
-                            && self.state.sql.is_none()
-                            && !self.state.all_columns.is_empty(),
-                        configured && self.field_filter_open,
-                        false,
-                        None,
-                        cx.listener(|this, _event, _window, cx| this.toggle_field_filter(cx)),
-                    ))
-            })
+            .child(self.field_filter_tool_item(cx))
             .child(self.grid_tool_button(
                 "grid-import",
                 "icons/import.svg",
@@ -215,6 +185,41 @@ impl GridView {
                 bar.child(div().flex_1().min_w(px(0.0)))
                     .child(self.render_document_view_switch(cx))
             })
+            .into_any_element()
+    }
+
+    /// The 字段 toolbar item (icon + label), shared by the table toolbar and the compact
+    /// query-result toolbar. It toggles the 字段筛选 popup; while the popup is open its click-away
+    /// backdrop covers this button too, so a second press dismisses rather than re-opening. The
+    /// wrapper only reports the button's position, which anchors the popup directly under it. One
+    /// icon serves both states: it is colourless while the grid shows the table's natural field
+    /// set and gains the brand colour once a field is hidden or re-ordered (i.e. once 确定 applied
+    /// a layout) — or whenever the popup is open on a query result (which has no field layout).
+    fn field_filter_tool_item(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+        let anchor = self.field_filter_anchor.clone();
+        let configured = self.state.field_layout_configured();
+        let active = (configured || self.state.sql.is_some()) && self.field_filter_open;
+        div()
+            .flex()
+            .flex_none()
+            .on_children_prepainted(move |bounds, _window, _cx| {
+                if let Some(first) = bounds.first() {
+                    *anchor.borrow_mut() = Point::new(first.left(), first.top());
+                }
+            })
+            .child(self.grid_tool_button(
+                "grid-field-filter",
+                "icons/field_filter.svg",
+                t!("grid.fields").to_string(),
+                self.field_filter_color(),
+                self.state.key_status.is_none()
+                    && !self.document_view_active()
+                    && !self.state.all_columns.is_empty(),
+                active,
+                false,
+                None,
+                cx.listener(|this, _event, _window, cx| this.toggle_field_filter(cx)),
+            ))
             .into_any_element()
     }
 

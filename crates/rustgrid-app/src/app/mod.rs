@@ -218,7 +218,7 @@ gpui::actions!(
         GridFind,
         GridFindNext,
         GridFindPrev,
-        GridColumns
+        GridFields
     ]
 );
 
@@ -2244,19 +2244,12 @@ struct GridView {
     field_filter_anchor: Rc<RefCell<Point<Pixels>>>,
     /// The grid pane's own window-space bounds, so the popup can be clamped inside it.
     grid_pane_bounds: Rc<RefCell<Bounds<Pixels>>>,
-
-    /// Whether the 列列表 quick picker (the `grid.columns` shortcut) is open.
-    columns_open: bool,
-    /// Focus the picker's search field on the next frame, once it is on screen.
-    columns_focus_pending: bool,
-    /// The picker's search text and its shared field.
-    columns_search: String,
-    columns_search_input: Entity<TextInput>,
-    /// The highlighted row of the filtered column list (keyboard Up/Down and Enter).
-    columns_active: usize,
-    /// Scroll position of the picker's column list, so keyboard navigation keeps the active row in
-    /// view.
-    columns_scroll: ScrollHandle,
+    /// The highlighted jump target of the 字段筛选 popup (an index into the fields that can be
+    /// jumped to), moved by Up/Down and jumped to on Enter.
+    field_filter_active: usize,
+    /// Scroll position of the 字段筛选 popup's field list, so keyboard navigation keeps the
+    /// highlighted field in view.
+    field_filter_scroll: ScrollHandle,
 
     /// The status bar's SQL line is hand-selectable (drag, double-click to select all, Ctrl+C),
     /// mirroring the database dialog's SQL preview: the laid-out text is kept so a pointer
@@ -3564,7 +3557,6 @@ mod form;
 mod geometry_preview;
 mod grid;
 mod grid_cell;
-mod grid_columns;
 mod grid_commit;
 mod grid_document;
 mod grid_document_view;

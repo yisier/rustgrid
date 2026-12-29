@@ -22,7 +22,7 @@ use super::{
     CopyBackupFile, CopyQueryFile, CopyStatusSql, DESIGNER_CONTEXT, DeleteTransferConfig,
     DesignerCopy, DesignerDeleteRows, DesignerDetails, DesignerFind, DesignerInsertRow,
     DesignerMoveDown, DesignerMoveUp, DesignerPaste, DesignerSelectAll, DuplicateLines,
-    GRID_CONTEXT, GRID_STATUS_CONTEXT, GridColumns, GridDesign, GridDuplicateRow, GridEditValue,
+    GRID_CONTEXT, GRID_STATUS_CONTEXT, GridDesign, GridDuplicateRow, GridEditValue, GridFields,
     GridFind, GridFindNext, GridFindPrev, GridFirstCell, GridInsertRow, GridLastCell, GridNextCell,
     GridPageDown, GridPageUp, GridPrevCell, GridRefresh, GridRowEnd, GridRowStart,
     GridSelectPageDown, GridSelectPageUp, MoveLinesDown, MoveLinesUp, NewQueryTab, NextTab,
@@ -401,10 +401,10 @@ pub(super) const COMMANDS: &[Command] = &[
     },
     grid_command!("grid.find", "keymap.grid.find", &["secondary-f"], GridFind),
     grid_command!(
-        "grid.columns",
-        "keymap.grid.columns",
+        "grid.fields",
+        "keymap.grid.fields",
         &["secondary-shift-f"],
-        GridColumns
+        GridFields
     ),
     grid_command!(
         "grid.find_next",

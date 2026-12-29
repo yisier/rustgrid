@@ -1,8 +1,13 @@
 //! The grid's 字段筛选 popup: an anchored, non-modal panel under the toolbar item that shows, hides
-//! and re-orders the table's fields.
+//! and re-orders the table's fields, and jumps to a field's column.
 //!
 //! Edits land on a draft layout held by [`GridView::field_filter_draft`]; 确定 installs it on the
-//! grid, 取消/an Escape/any click outside discards it. Applying projects `GridState::columns` (and
+//! grid, 取消/an Escape/any click outside discards it. Clicking a field name (or moving with
+//! Up/Down in the search box and pressing Enter) jumps to that column instead: it closes the popup
+//! — discarding the draft like 取消 — selects the whole column and scrolls it into view. The
+//! `grid.fields` shortcut opens the popup on both table grids and query results; a query result
+//! has no saved field layout, so there the same panel is a jump-only picker over its columns.
+//! Applying projects `GridState::columns` (and
 //! their widths) out of the table's natural column order — the rows keep the engine's order and are
 //! read through `GridState::source_col` — so it re-projects metadata only: no refetch, no row copy.
 //! The result is remembered per connection/database/table, so a table reopens with the field set
@@ -26,14 +31,22 @@ pub(super) fn make_field_filter_search_input(
         ..Default::default()
     };
     let change = weak.clone();
-    let cancel = weak;
+    let submit = weak.clone();
+    let cancel = weak.clone();
+    let arrow = weak;
     cx.new(move |cx| {
         TextInput::new(theme, "", options, cx)
             .on_change(Rc::new(move |text, _window, cx| {
                 let _ = change.update(cx, |grid, cx| {
                     grid.field_filter_search = text.to_string();
+                    // A narrowed list starts its keyboard highlight over from the first match.
+                    grid.field_filter_active = 0;
+                    grid.field_filter_scroll.set_offset(Point::default());
                     cx.notify();
                 });
+            }))
+            .on_submit(Rc::new(move |window, cx| {
+                let _ = submit.update(cx, |grid, cx| grid.field_filter_jump_active(window, cx));
             }))
             .on_cancel(Rc::new(move |window, cx| {
                 // Escape leaves the search field and closes the popup, handing the keyboard back to
@@ -43,12 +56,31 @@ pub(super) fn make_field_filter_search_input(
                     window.focus(&grid.focus, cx);
                 });
             }))
+            .on_arrow(Rc::new(move |down, _window, cx| {
+                let _ = arrow.update(cx, |grid, cx| grid.field_filter_move_active(down, cx));
+            }))
     })
 }
 
 /// Whether a field's name or comment matches the popup's search text.
 pub(super) fn field_matches(name: &str, comment: &str, needle: &str) -> bool {
     name.to_lowercase().contains(needle) || comment.to_lowercase().contains(needle)
+}
+
+/// One rendered row of the 字段筛选 popup.
+struct FieldFilterRow {
+    /// Unique element-id suffix: the field name on a table grid, or index-based on a query result
+    /// (where two result columns may share a name).
+    id: String,
+    name: String,
+    comment: String,
+    hidden: bool,
+    frozen: bool,
+    /// The row's position in the draft's field order (the drag/reorder index).
+    order_index: usize,
+    /// The display column a click/Enter jumps to — the column's place in the grid's current
+    /// display order — or `None` when the applied layout hides it (nothing to jump to).
+    col: Option<usize>,
 }
 
 impl GridView {
@@ -69,20 +101,21 @@ impl GridView {
             self.close_field_filter(cx);
             return;
         }
-        if self.state.sql.is_some() || self.state.all_columns.is_empty() {
+        if self.state.all_columns.is_empty() {
             return;
         }
-        // Only one floating grid popup at a time: opening 字段筛选 dismisses the 列列表 picker.
-        self.close_grid_columns(cx);
         // The popup works on a draft copy: nothing reaches the grid until 确定. The draft shows the
         // effective display order (frozen fields pinned to the front), which is what the grid and
-        // the header currently show.
+        // the header currently show. On a query result (no saved field layout) the same list is a
+        // jump-only picker: search, click a field name or press Enter to jump to its column.
         self.field_filter_draft = self.state.field_layout.clone();
         self.field_filter_draft.order = self.state.effective_field_order();
         self.field_filter_search.clear();
         let input = self.field_filter_search_input.clone();
         input.update(cx, |input, cx| input.set_text(String::new(), cx));
         self.field_filter_drag = None;
+        self.field_filter_active = 0;
+        self.field_filter_scroll.set_offset(Point::default());
         self.field_filter_open = true;
         self.field_filter_focus_pending = true;
         cx.notify();
@@ -96,10 +129,6 @@ impl GridView {
         let input = self.field_filter_search_input.clone();
         input.update(cx, |input, cx| {
             input.set_placeholder(t!("grid.field_filter_search").to_string(), cx);
-        });
-        let input = self.columns_search_input.clone();
-        input.update(cx, |input, cx| {
-            input.set_placeholder(t!("grid.columns_search").to_string(), cx);
         });
     }
 
@@ -201,6 +230,111 @@ impl GridView {
             .collect()
     }
 
+    /// The rows the popup currently lists, in display order. On a table grid they are the draft's
+    /// fields (the applied layout decides whether each has a jump target); on a query result the
+    /// popup is a jump-only picker over the result's visible columns.
+    fn field_filter_rows(&self) -> Vec<FieldFilterRow> {
+        let needle = self.field_filter_search.trim().to_lowercase();
+        if self.state.sql.is_some() {
+            return self
+                .state
+                .columns
+                .iter()
+                .take(self.state.visible_columns)
+                .enumerate()
+                .filter_map(|(col, column)| {
+                    let comment = single_line(&column.comment);
+                    field_matches(&column.name, &comment, &needle).then(|| FieldFilterRow {
+                        id: format!("col-{col}"),
+                        name: column.name.clone(),
+                        comment,
+                        hidden: false,
+                        frozen: false,
+                        order_index: col,
+                        col: Some(col),
+                    })
+                })
+                .collect();
+        }
+        self.field_filter_draft
+            .order
+            .iter()
+            .enumerate()
+            .filter_map(|(order_index, name)| {
+                let comment = self
+                    .state
+                    .all_columns
+                    .iter()
+                    .find(|column| &column.name == name)
+                    .map(|column| single_line(&column.comment))
+                    .unwrap_or_default();
+                if !needle.is_empty() && !field_matches(name, &comment, &needle) {
+                    return None;
+                }
+                Some(FieldFilterRow {
+                    id: name.clone(),
+                    name: name.clone(),
+                    comment,
+                    hidden: self.field_filter_draft.hidden.contains(name),
+                    frozen: self.state.frozen_columns.contains(name),
+                    order_index,
+                    col: self.visible_column_index(name),
+                })
+            })
+            .collect()
+    }
+
+    /// Indices into `rows` of the rows that have a jump target, in display order.
+    fn field_filter_jump_targets(rows: &[FieldFilterRow]) -> Vec<usize> {
+        rows.iter()
+            .enumerate()
+            .filter(|(_, row)| row.col.is_some())
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// Move the highlighted jump target with Up (`down == false`) or Down, keeping it in view.
+    pub(super) fn field_filter_move_active(&mut self, down: bool, cx: &mut Context<'_, Self>) {
+        let rows = self.field_filter_rows();
+        let targets = Self::field_filter_jump_targets(&rows);
+        if targets.is_empty() {
+            self.field_filter_active = 0;
+            return;
+        }
+        let last = targets.len() - 1;
+        let active = self.field_filter_active.min(last);
+        self.field_filter_active = if down {
+            (active + 1).min(last)
+        } else {
+            active.saturating_sub(1)
+        };
+        // Jump targets skip rows hidden by the applied layout, so scroll by rendered row index.
+        self.field_filter_scroll
+            .scroll_to_item(targets[self.field_filter_active]);
+        cx.notify();
+    }
+
+    /// Jump to the highlighted field (Enter in the search field).
+    pub(super) fn field_filter_jump_active(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let rows = self.field_filter_rows();
+        let targets = Self::field_filter_jump_targets(&rows);
+        let active = self
+            .field_filter_active
+            .min(targets.len().saturating_sub(1));
+        let Some(col) = targets
+            .get(active)
+            .and_then(|index| rows.get(*index))
+            .and_then(|row| row.col)
+        else {
+            return;
+        };
+        self.field_filter_jump_to_col(col, window, cx);
+    }
+
     /// 全选: show the fields the search currently lists (every field when the search is empty),
     /// keeping the current order. Non-matching fields keep their own visibility.
     pub(super) fn field_filter_show_all(&mut self, cx: &mut Context<'_, Self>) {
@@ -238,18 +372,18 @@ impl GridView {
             .position(|column| column.name == name)
     }
 
-    /// Jump the grid to a field it currently shows: close the popup (discarding the draft like
-    /// 取消/click-away), select the whole column and scroll it into view, then hand the keyboard
-    /// back to the grid. Fields hidden by the applied layout have nothing to jump to.
-    pub(super) fn field_filter_jump_to(
+    /// Jump the grid to display column `col` (a field it currently shows): close the popup
+    /// (discarding the draft like 取消/click-away), select the whole column and scroll it into
+    /// view, then hand the keyboard back to the grid.
+    pub(super) fn field_filter_jump_to_col(
         &mut self,
-        name: String,
+        col: usize,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(col) = self.visible_column_index(&name) else {
+        if col >= self.state.visible_columns {
             return;
-        };
+        }
         self.close_field_filter(cx);
         let rows = self.display_row_count();
         if rows > 0 {
@@ -405,9 +539,12 @@ impl GridView {
         .into_any_element()
     }
 
-    /// The 字段筛选 panel, anchored under its toolbar item.
+    /// The 字段筛选 panel, anchored under its toolbar item. On a table grid it edits a draft layout
+    /// (hide / reorder) while clicking a field name jumps to its column; on a query result it is a
+    /// jump-only picker over the result columns (search, click a name or press Enter).
     pub(super) fn render_field_filter_popup(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
+        let jump_only = self.state.sql.is_some();
         let pane = *self.grid_pane_bounds.borrow();
         let anchor = *self.field_filter_anchor.borrow();
         let max_left = (f32::from(pane.size.width) - FIELD_FILTER_POPUP_WIDTH - 8.0).max(0.0);
@@ -418,15 +555,26 @@ impl GridView {
         let list_max_height = (f32::from(pane.size.height) - top - FIELD_FILTER_CHROME_HEIGHT)
             .clamp(140.0, FIELD_FILTER_LIST_MAX_HEIGHT);
 
-        let columns = self.state.all_columns.clone();
-        let order = self.field_filter_draft.order.clone();
-        let hidden = self.field_filter_draft.hidden.clone();
-        let frozen_columns = self.state.frozen_columns.clone();
-        let needle = self.field_filter_search.trim().to_lowercase();
         let dragged = self.field_filter_drag.map(|drag| drag.current);
         let weak = self.self_weak.clone();
-        let total = order.len();
-        let visible_total = self.field_filter_visible_count();
+        let rows = self.field_filter_rows();
+        let targets = Self::field_filter_jump_targets(&rows);
+        let active_row = targets
+            .get(
+                self.field_filter_active
+                    .min(targets.len().saturating_sub(1)),
+            )
+            .copied();
+        let total = if jump_only {
+            self.state.visible_columns
+        } else {
+            self.field_filter_draft.order.len()
+        };
+        let visible_total = if jump_only {
+            total
+        } else {
+            self.field_filter_visible_count()
+        };
 
         let mut list = div()
             .id("field-filter-list")
@@ -436,28 +584,19 @@ impl GridView {
             // Keep the whole panel inside the pane: the list shrinks when the pane is short, and
             // scrolls instead.
             .max_h(px(list_max_height))
-            .overflow_y_scroll();
-        let mut rows = 0usize;
-        for (index, name) in order.iter().enumerate() {
-            let comment = columns
-                .iter()
-                .find(|column| &column.name == name)
-                .map(|column| single_line(&column.comment))
-                .unwrap_or_default();
-            if !needle.is_empty() && !field_matches(name, &comment, &needle) {
-                continue;
-            }
-            rows += 1;
-            let checked = !hidden.contains(name);
-            let row_name = name.clone();
-            let toggle_name = name.clone();
+            .overflow_y_scroll()
+            .track_scroll(&self.field_filter_scroll);
+        let mut shown = 0usize;
+        for (row_index, field) in rows.iter().enumerate() {
+            shown += 1;
+            let active = active_row == Some(row_index) && field.col.is_some();
+            let dragged_here = dragged == Some(field.order_index);
+            let row_name = field.name.clone();
+            let toggle_name = field.name.clone();
             let toggle_weak = weak.clone();
-            let jump_name = name.clone();
-            let hover_group = SharedString::from(format!("field-filter-hover-{name}"));
-            let can_jump = self.visible_column_index(name).is_some();
+            let jump_col = field.col;
             let mut row = div()
-                .id(SharedString::from(format!("field-filter-row-{name}")))
-                .group(hover_group.clone())
+                .id(SharedString::from(format!("field-filter-row-{}", field.id)))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -465,113 +604,126 @@ impl GridView {
                 .h(px(FIELD_FILTER_ROW_HEIGHT))
                 .px_2()
                 .flex_none()
-                .when(dragged == Some(index), move |style| {
+                .when(dragged_here, move |style| {
                     style.bg(rgb(theme.tree_selected_bg))
                 })
-                .child(
-                    // The drag handle is the only place a press starts a reorder, so clicking the
-                    // row (or its check box) still toggles the field's visibility.
-                    div()
-                        .id(SharedString::from(format!("field-filter-handle-{name}")))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .w(px(14.0))
-                        .h_full()
-                        .flex_none()
-                        .cursor_grab()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
-                                this.field_filter_press(index, f32::from(event.position.y), cx);
-                            }),
-                        )
-                        .child(
-                            svg()
-                                .path("icons/drag_handle.svg")
-                                .w(px(14.0))
-                                .h(px(14.0))
-                                .flex_none()
-                                .text_color(rgb(theme.text_muted)),
-                        ),
-                )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("field-filter-toggle-{name}")))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .h_full()
-                        .rounded_sm()
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
-                        .on_click(move |_event, _window, cx| {
-                            let _ = toggle_weak.update(cx, |grid, cx| {
-                                grid.field_filter_toggle(toggle_name.clone(), cx);
-                            });
-                        })
-                        .child(checkbox_box(checked, theme))
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(px(12.0))
-                                .text_color(rgb(theme.text))
-                                .child(row_name.clone()),
-                        )
-                        .when(frozen_columns.contains(name), |row| {
-                            row.child(
-                                svg()
-                                    .path("icons/lock.svg")
-                                    .w(px(11.0))
-                                    .h(px(11.0))
-                                    .flex_none()
-                                    .text_color(rgb(theme.primary)),
-                            )
-                        })
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .truncate()
-                                .text_size(px(11.0))
-                                .text_color(rgb(theme.text_muted))
-                                .child(comment.clone()),
-                        ),
-                );
-            if can_jump {
-                // The jump button sits at the row's right edge and is revealed only while the row
-                // is hovered, so it never competes with the field names for width at rest.
-                row = row.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_none()
-                        .opacity(0.0)
-                        .group_hover(hover_group, |style| style.opacity(1.0))
-                        .child(
-                            ui::icon_button(
-                                SharedString::from(format!("field-filter-jump-{name}")),
-                                "icons/locate.svg",
-                                theme.text_muted,
-                                20.0,
-                                20.0,
-                                false,
-                                theme,
-                                cx.listener(move |this, _event, window, cx| {
-                                    this.field_filter_jump_to(jump_name.clone(), window, cx);
+                .when(active && !dragged_here, move |style| {
+                    style.bg(rgb(theme.tree_selected_bg))
+                });
+            if !jump_only {
+                let order_index = field.order_index;
+                row = row
+                    .child(
+                        // The drag handle is the only place a press starts a reorder.
+                        div()
+                            .id(SharedString::from(format!(
+                                "field-filter-handle-{}",
+                                field.id
+                            )))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(14.0))
+                            .h_full()
+                            .flex_none()
+                            .cursor_grab()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                                    this.field_filter_press(
+                                        order_index,
+                                        f32::from(event.position.y),
+                                        cx,
+                                    );
                                 }),
                             )
-                            .tooltip(ui::text_tooltip(t!("grid.field_filter_jump").to_string())),
-                        ),
-                );
+                            .child(
+                                svg()
+                                    .path("icons/drag_handle.svg")
+                                    .w(px(14.0))
+                                    .h(px(14.0))
+                                    .flex_none()
+                                    .text_color(rgb(theme.text_muted)),
+                            ),
+                    )
+                    .child(
+                        // The check box is the only place a click toggles the field's visibility, so
+                        // clicking the field name itself stays free to jump to the column.
+                        div()
+                            .id(SharedString::from(format!(
+                                "field-filter-check-{}",
+                                field.id
+                            )))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_none()
+                            .w(px(20.0))
+                            .h_full()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                            .on_click(move |_event, _window, cx| {
+                                let _ = toggle_weak.update(cx, |grid, cx| {
+                                    grid.field_filter_toggle(toggle_name.clone(), cx);
+                                });
+                            })
+                            .child(checkbox_box(!field.hidden, theme)),
+                    );
             }
-            list = list.child(row);
+            let mut label = div()
+                .id(SharedString::from(format!(
+                    "field-filter-jump-{}",
+                    field.id
+                )))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .flex_1()
+                .min_w(px(0.0))
+                .h_full()
+                .rounded_sm()
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(12.0))
+                        .text_color(rgb(theme.text))
+                        .child(row_name.clone()),
+                )
+                .when(field.frozen, |row| {
+                    row.child(
+                        svg()
+                            .path("icons/lock.svg")
+                            .w(px(11.0))
+                            .h(px(11.0))
+                            .flex_none()
+                            .text_color(rgb(theme.primary)),
+                    )
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(px(11.0))
+                        .text_color(rgb(theme.text_muted))
+                        .child(field.comment.clone()),
+                );
+            if let Some(col) = jump_col {
+                // A single click on the field name jumps to its column (table grids and query
+                // results alike); it closes the popup, discarding draft edits like 取消 does.
+                label = label
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
+                    .tooltip(ui::text_tooltip(t!("grid.field_filter_jump").to_string()))
+                    .on_click(cx.listener(move |this, _event, window, cx| {
+                        this.field_filter_jump_to_col(col, window, cx);
+                    }));
+            }
+            list = list.child(row.child(label));
         }
-        if rows == 0 {
+        if shown == 0 {
             list = list.child(
                 div()
                     .h(px(FIELD_FILTER_ROW_HEIGHT))
@@ -598,7 +750,14 @@ impl GridView {
                     .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(theme.text))
-                    .child(t!("grid.field_filter").to_string()),
+                    .child(
+                        if jump_only {
+                            t!("grid.fields")
+                        } else {
+                            t!("grid.field_filter")
+                        }
+                        .to_string(),
+                    ),
             )
             .child(
                 div()
@@ -607,66 +766,84 @@ impl GridView {
                     .child(format!("{visible_total}/{total}")),
             );
 
-        let footer = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .py_1()
-            .flex_none()
-            .border_t_1()
-            .border_color(rgb(theme.border))
-            .child(
+        // The layout-editing footer belongs to table grids only; a query result's picker is
+        // jump-only (Esc, click-away or clicking a field closes it).
+        let footer = if jump_only {
+            None
+        } else {
+            Some(
                 div()
                     .flex()
                     .flex_row()
                     .flex_wrap()
                     .items_center()
                     .gap_1()
-                    .child(self.field_filter_action(
-                        "field-filter-reset",
-                        t!("grid.field_filter_reset").to_string(),
-                        cx.listener(|this, _event, _window, cx| this.field_filter_reset(cx)),
-                    ))
-                    .child(self.field_filter_action(
-                        "field-filter-select-all",
-                        t!("grid.field_filter_select_all").to_string(),
-                        cx.listener(|this, _event, _window, cx| this.field_filter_show_all(cx)),
-                    ))
-                    .child(self.field_filter_action(
-                        "field-filter-invert",
-                        t!("grid.field_filter_invert").to_string(),
-                        cx.listener(|this, _event, _window, cx| this.field_filter_invert(cx)),
-                    )),
+                    .px_2()
+                    .py_1()
+                    .flex_none()
+                    .border_t_1()
+                    .border_color(rgb(theme.border))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1()
+                            .child(self.field_filter_action(
+                                "field-filter-reset",
+                                t!("grid.field_filter_reset").to_string(),
+                                cx.listener(|this, _event, _window, cx| {
+                                    this.field_filter_reset(cx)
+                                }),
+                            ))
+                            .child(self.field_filter_action(
+                                "field-filter-select-all",
+                                t!("grid.field_filter_select_all").to_string(),
+                                cx.listener(|this, _event, _window, cx| {
+                                    this.field_filter_show_all(cx)
+                                }),
+                            ))
+                            .child(self.field_filter_action(
+                                "field-filter-invert",
+                                t!("grid.field_filter_invert").to_string(),
+                                cx.listener(|this, _event, _window, cx| {
+                                    this.field_filter_invert(cx)
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .flex_1()
+                            .items_center()
+                            .justify_end()
+                            .gap_1()
+                            .child(ui::popup_button(
+                                "field-filter-cancel",
+                                t!("form.cancel").to_string(),
+                                false,
+                                theme,
+                                cx.listener(|this, _event, _window, cx| {
+                                    this.close_field_filter(cx)
+                                }),
+                            ))
+                            .child(ui::popup_button(
+                                "field-filter-ok",
+                                t!("form.ok").to_string(),
+                                true,
+                                theme,
+                                cx.listener(|this, _event, _window, cx| {
+                                    this.field_filter_apply(cx)
+                                }),
+                            )),
+                    ),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .flex_1()
-                    .items_center()
-                    .justify_end()
-                    .gap_1()
-                    .child(ui::popup_button(
-                        "field-filter-cancel",
-                        t!("form.cancel").to_string(),
-                        false,
-                        theme,
-                        cx.listener(|this, _event, _window, cx| this.close_field_filter(cx)),
-                    ))
-                    .child(ui::popup_button(
-                        "field-filter-ok",
-                        t!("form.ok").to_string(),
-                        true,
-                        theme,
-                        cx.listener(|this, _event, _window, cx| this.field_filter_apply(cx)),
-                    )),
-            );
+        };
 
-        let panel = ui::popup_panel(theme)
+        let mut panel = ui::popup_panel(theme)
             .id("field-filter-popup")
             .left(px(left))
             .top(px(top))
@@ -690,8 +867,10 @@ impl GridView {
                     .flex_none()
                     .child(self.field_filter_search_input.clone()),
             )
-            .child(list)
-            .child(footer);
+            .child(list);
+        if let Some(footer) = footer {
+            panel = panel.child(footer);
+        }
 
         deferred(panel)
             .with_priority(FIELD_FILTER_POPUP_PRIORITY)

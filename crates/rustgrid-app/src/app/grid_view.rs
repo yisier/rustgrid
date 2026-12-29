@@ -106,7 +106,6 @@ impl GridView {
         };
         let weak = cx.weak_entity();
         let field_filter_search_input = make_field_filter_search_input(theme, weak.clone(), cx);
-        let columns_search_input = grid_columns::make_columns_search_input(theme, weak.clone(), cx);
         let find_search_input = grid_find::make_find_search_input(theme, weak.clone(), cx);
         let find_replace_input = grid_find::make_find_replace_input(theme, weak.clone(), cx);
         let page_input_view = make_page_input(theme, page_input.clone(), weak, cx);
@@ -211,12 +210,8 @@ impl GridView {
             field_filter_drag: None,
             field_filter_anchor: Rc::new(RefCell::new(Point::default())),
             grid_pane_bounds: Rc::new(RefCell::new(Bounds::default())),
-            columns_open: false,
-            columns_focus_pending: false,
-            columns_search: String::new(),
-            columns_search_input,
-            columns_active: 0,
-            columns_scroll: ScrollHandle::new(),
+            field_filter_active: 0,
+            field_filter_scroll: ScrollHandle::new(),
             status_sql_focus: cx.focus_handle(),
             status_sql_layout: TextLayout::default(),
             status_sql_text: String::new(),
@@ -261,8 +256,6 @@ impl GridView {
                     .update(cx, |input, cx| input.set_theme(theme, cx));
                 self.find_replace_input
                     .update(cx, |input, cx| input.set_theme(theme, cx));
-                self.columns_search_input
-                    .update(cx, |input, cx| input.set_theme(theme, cx));
             }
         }
         if self.cell_editor_focus_pending {
@@ -276,11 +269,6 @@ impl GridView {
             self.field_filter_search_input
                 .update(cx, |input, cx| input.focus_state(window, cx));
             self.field_filter_focus_pending = false;
-        }
-        if self.columns_focus_pending {
-            self.columns_search_input
-                .update(cx, |input, cx| input.focus_state(window, cx));
-            self.columns_focus_pending = false;
         }
         if self.find.focus_search_pending {
             self.find_search_input.update(cx, |input, cx| {
@@ -1268,16 +1256,6 @@ impl Render for GridView {
             root = root.child(self.render_field_filter_backdrop(cx));
             root = root.child(self.render_field_filter_popup(cx));
         }
-        // The 列列表 quick picker (grid.columns shortcut) floats the same way, centered under the
-        // toolbar so it works for table grids and query results alike.
-        if !key_page
-            && self.state.show_toolbar
-            && self.columns_open
-            && self.state.visible_columns > 0
-        {
-            root = root.child(self.render_grid_columns_backdrop(cx));
-            root = root.child(self.render_grid_columns_popup(cx));
-        }
         // The filter builder's temporal value picker is a deferred popup too, so the calendar is
         // never clipped by the filter panel's scroll container.
         if !key_page && self.state.filter_open && self.filter_date_picker.is_some() {
@@ -1468,9 +1446,9 @@ impl Render for GridView {
                 // Keyboard commands (keymap): F5 refresh and the spreadsheet jumps.
                 .on_action(cx.listener(|this, _: &GridRefresh, _window, cx| this.refresh(cx)))
                 .on_action(cx.listener(|this, _: &GridFind, _window, cx| this.open_grid_find(cx)))
-                .on_action(cx.listener(|this, _: &GridColumns, window, cx| {
-                    this.toggle_columns_popup(window, cx)
-                }))
+                .on_action(
+                    cx.listener(|this, _: &GridFields, _window, cx| this.toggle_field_filter(cx)),
+                )
                 .on_action(cx.listener(|this, _: &GridFindNext, _window, cx| this.find_next(cx)))
                 .on_action(cx.listener(|this, _: &GridFindPrev, _window, cx| this.find_prev(cx)))
                 .on_action(cx.listener(|this, _: &GridInsertRow, window, cx| {
