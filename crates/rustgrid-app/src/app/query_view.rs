@@ -1,5 +1,9 @@
 use super::query::query_file_key;
 use super::*;
+use gpui_kit::component::IconName;
+use gpui_kit::component::empty::{
+    Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
+};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ResizableState, resizable_panel, v_resizable};
 
@@ -1251,7 +1255,81 @@ impl AppView {
 
         let visible =
             self.sorted_visible_query_files(cx, &self.object_search_text(VIEW_PAGE_QUERIES));
-        let body = match self.view_mode(VIEW_PAGE_QUERIES) {
+        if visible.is_empty() {
+            let searching = !self.object_search_text(VIEW_PAGE_QUERIES).trim().is_empty();
+            let missing = self.queries_dir_missing;
+            let title = if searching {
+                t!("query.empty.search").to_string()
+            } else {
+                t!("query.library.empty").to_string()
+            };
+            let description = if missing {
+                format!(
+                    "{}: {}",
+                    t!("query.folder.unavailable"),
+                    self.config.queries_dir().display()
+                )
+            } else {
+                format!(
+                    "{}: {}",
+                    t!("query.folder.title"),
+                    self.config.queries_dir().display()
+                )
+            };
+            let empty = Empty::new().flex_none().w(px(460.0)).header(
+                EmptyHeader::new()
+                    .media(
+                        EmptyMedia::new()
+                            .with_variant(EmptyMediaVariant::Icon)
+                            .child(gpui_kit::component::Icon::new(IconName::Inbox)),
+                    )
+                    .title(EmptyTitle::new().child(title))
+                    .description(EmptyDescription::new().child(description)),
+            );
+            let content = div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_3()
+                .child(empty)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_center()
+                        .gap_2()
+                        .child(self.query_tool_button(
+                            "queries-empty-new",
+                            "icons/queries.svg",
+                            t!("main.new_query").to_string(),
+                            theme.text,
+                            theme.icon_queries,
+                            true,
+                            cx.listener(|this, _, _, cx| this.open_new_query(cx)),
+                        ))
+                        .child(self.query_tool_button(
+                            "queries-empty-folder",
+                            "icons/folder.svg",
+                            t!("query.folder.open").to_string(),
+                            theme.text,
+                            theme.text_muted,
+                            true,
+                            cx.listener(|this, _, _, cx| {
+                                let path = this.config.queries_dir();
+                                super::backup::reveal_in_file_manager(&path);
+                                cx.notify();
+                            }),
+                        )),
+                );
+            return div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .child(content)
+                .into_any_element();
+        }
+        let body = match self.view_mode_or(VIEW_PAGE_QUERIES, ViewMode::Detail) {
             ViewMode::Detail => self.render_query_detail(&visible, theme, cx),
             ViewMode::Grid => self.render_query_tiles(&visible, theme, cx),
         };
@@ -1262,25 +1340,47 @@ impl AppView {
         container.into_any_element()
     }
 
-    /// The content-fitted widths of the Queries 详细列表 columns (名称 / 修改日期 / 文件大小).
+    /// The content-fitted widths of the Queries 详细列表 columns.
     fn query_detail_widths(&self, visible: &[usize]) -> Vec<f32> {
-        let mut longest = [
-            ui::approx_text_width(&t!("common.name")) + 64.0,
-            ui::approx_text_width(&t!("backup.field.modified")),
-            ui::approx_text_width(&t!("backup.field.size")),
+        let labels = [
+            t!("common.name").to_string(),
+            t!("query.column.connection").to_string(),
+            t!("query.column.database").to_string(),
+            t!("query.column.schema").to_string(),
+            t!("backup.field.modified").to_string(),
+            t!("backup.field.size").to_string(),
         ];
+        let mut longest: Vec<f32> = labels
+            .iter()
+            .map(|label| ui::approx_text_width(label) + 20.0)
+            .collect();
         for index in visible {
             let Some(file) = self.query_files.get(*index) else {
                 continue;
             };
-            longest[0] = longest[0].max(ui::approx_text_width(&file.name) + 64.0);
-            longest[1] = longest[1].max(ui::approx_text_width(&query_modified_text(file)));
-            longest[2] = longest[2].max(ui::approx_text_width(&human_size(file.size)));
+            let owner = self.query_owner_label(file);
+            for (slot, value) in [
+                file.name.as_str(),
+                owner.as_str(),
+                file.database.as_str(),
+                file.schema.as_deref().unwrap_or(""),
+            ]
+            .iter()
+            .enumerate()
+            {
+                longest[slot] = longest[slot]
+                    .max(ui::approx_text_width(value) + if slot == 0 { 64.0 } else { 20.0 });
+            }
+            longest[4] = longest[4].max(ui::approx_text_width(&query_modified_text(file)));
+            longest[5] = longest[5].max(ui::approx_text_width(&human_size(file.size)));
         }
         vec![
             ui::detail_column_width(longest[0], 220.0),
-            ui::detail_column_width(longest[1], 140.0),
-            ui::detail_column_width(longest[2], 80.0),
+            ui::detail_column_width(longest[1], 160.0),
+            ui::detail_column_width(longest[2], 160.0),
+            ui::detail_column_width(longest[3], 140.0),
+            ui::detail_column_width(longest[4], 140.0),
+            ui::detail_column_width(longest[5], 80.0),
         ]
     }
 
@@ -1300,6 +1400,21 @@ impl AppView {
                 "query-sort-name",
                 t!("common.name").to_string(),
                 QuerySortColumn::Name,
+            ),
+            (
+                "query-sort-connection",
+                t!("query.column.connection").to_string(),
+                QuerySortColumn::Connection,
+            ),
+            (
+                "query-sort-database",
+                t!("query.column.database").to_string(),
+                QuerySortColumn::Database,
+            ),
+            (
+                "query-sort-schema",
+                t!("query.column.schema").to_string(),
+                QuerySortColumn::Schema,
             ),
             (
                 "query-sort-modified",
@@ -1422,27 +1537,55 @@ impl AppView {
             }),
         )
         .child(name)
+        .child(self.query_location_cell(index, 1, &self.query_owner_label(file), widths[1], theme))
+        .child(self.query_location_cell(index, 2, &file.database, widths[2], theme))
+        .child(self.query_location_cell(
+            index,
+            3,
+            file.schema.as_deref().unwrap_or(""),
+            widths[3],
+            theme,
+        ))
         .child(
             div()
-                .w(px(widths[1]))
+                .w(px(widths[4]))
                 .flex_none()
                 .text_color(rgb(theme.text_muted))
                 .child(ui::detail_cell_text(
-                    SharedString::from(format!("query-cell-{index}-1")),
+                    SharedString::from(format!("query-cell-{index}-4")),
                     query_modified_text(file),
                 )),
         )
         .child(
             div()
-                .w(px(widths[2]))
+                .w(px(widths[5]))
                 .flex_none()
                 .text_color(rgb(theme.text_muted))
                 .child(ui::detail_cell_text(
-                    SharedString::from(format!("query-cell-{index}-2")),
+                    SharedString::from(format!("query-cell-{index}-5")),
                     human_size(file.size),
                 )),
         );
         list_ops::row_with_rect(cx.weak_entity(), row, MarqueeTarget::Queries, key)
+    }
+
+    fn query_location_cell(
+        &self,
+        index: usize,
+        column: usize,
+        value: &str,
+        width: f32,
+        theme: Theme,
+    ) -> AnyElement {
+        div()
+            .w(px(width))
+            .flex_none()
+            .text_color(rgb(theme.text_muted))
+            .child(ui::detail_cell_text(
+                SharedString::from(format!("query-cell-{index}-{column}")),
+                value.to_string(),
+            ))
+            .into_any_element()
     }
 
     /// The Queries 平铺网格: the in-scope saved queries in a column-major grid (items fill a column

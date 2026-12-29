@@ -914,6 +914,112 @@ impl AppView {
         self.set_options_data_dir(self.config.home().display().to_string(), cx);
     }
 
+    pub(super) fn choose_queries_dir(&mut self, cx: &mut Context<'_, Self>) {
+        let weak = cx.weak_entity();
+        let config = self.config.clone();
+        let runtime = self.runtime.clone();
+        let has_queries = !self.query_files.is_empty();
+        cx.spawn(async move |_, cx| {
+            let Some(folder) = AsyncFileDialog::new()
+                .set_title(t!("query.folder.title"))
+                .pick_folder()
+                .await
+            else {
+                return;
+            };
+            let path = folder.path().to_path_buf();
+            let old = config.queries_dir();
+            let should_copy = if has_queries && old.exists() {
+                rfd::AsyncMessageDialog::new()
+                    .set_title(t!("query.folder.title"))
+                    .set_description(
+                        t!(
+                            "query.folder.copy_prompt",
+                            path = path.display().to_string()
+                        )
+                        .to_string(),
+                    )
+                    .set_buttons(rfd::MessageButtons::YesNo)
+                    .show()
+                    .await
+                    == rfd::MessageDialogResult::Yes
+            } else {
+                false
+            };
+            let copied = if should_copy {
+                match runtime
+                    .spawn_blocking({
+                        let config = config.clone();
+                        let path = path.clone();
+                        move || config.copy_queries_to(&path)
+                    })
+                    .await
+                {
+                    Ok(Ok(counts)) => Some(counts),
+                    Ok(Err(error)) => {
+                        let _ = weak.update(cx, |app, cx| {
+                            app.error_dialog = Some(error.to_string());
+                            cx.notify();
+                        });
+                        return;
+                    }
+                    Err(error) => {
+                        let _ = weak.update(cx, |app, cx| {
+                            app.error_dialog = Some(error.to_string());
+                            cx.notify();
+                        });
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
+            let _ = weak.update(cx, |app, cx| {
+                app.set_queries_dir(Some(path), cx);
+                if let Some((copied, skipped)) = copied {
+                    app.toast(
+                        ToastKind::Success,
+                        t!(
+                            "query.folder.copy_result",
+                            copied = copied,
+                            skipped = skipped
+                        )
+                        .to_string(),
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn set_queries_dir(&mut self, path: Option<PathBuf>, cx: &mut Context<'_, Self>) {
+        if let Some(path) = path.as_ref()
+            && let Err(error) = std::fs::create_dir_all(path)
+        {
+            self.error_dialog = Some(error.to_string());
+            cx.notify();
+            return;
+        }
+        if let Some(path) = path.as_ref() {
+            let probe = path.join(format!(".rustgrid-write-check-{}", std::process::id()));
+            if let Err(error) = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&probe)
+            {
+                self.error_dialog = Some(error.to_string());
+                cx.notify();
+                return;
+            }
+            let _ = std::fs::remove_file(probe);
+        }
+        self.queries_dir = path;
+        self.persist_settings();
+        self.refresh_query_files(cx);
+        cx.notify();
+    }
+
     /// Apply the footer's 应用 / 确定. A staged data-directory change moves the user data on the
     /// blocking pool first, because the backup tree can be large; the other settings are applied
     /// once the store has been re-rooted.
@@ -994,6 +1100,15 @@ impl AppView {
         };
         self.config = Arc::new(store);
         let new_root = self.config.root().to_path_buf();
+        let moved_query_dir = self
+            .queries_dir
+            .as_ref()
+            .and_then(|path| path.strip_prefix(&old_root).ok())
+            .map(|relative| new_root.join(relative));
+        if let Some(path) = moved_query_dir {
+            self.queries_dir = Some(path);
+            self.persist_settings();
+        }
         self.options_data_dir = new_root.display().to_string();
         self.options_data_dir_error = None;
         if let Some(input) = self.options_data_dir_input.clone() {
@@ -1919,6 +2034,57 @@ impl AppView {
                 theme,
                 t!("options.data.location").to_string(),
             ))
+            .child(section_label(theme, t!("query.folder.title").to_string()))
+            .child(
+                settings_card(theme).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .w_full()
+                        .px(px(14.0))
+                        .py(px(11.0))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(theme.text_muted))
+                                .child(self.config.queries_dir().display().to_string()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap_2()
+                                .child(self.win_button(
+                                    "queries-folder-browse",
+                                    t!("query.folder.change").to_string(),
+                                    ButtonKind::Normal,
+                                    cx.listener(|this, _, _, cx| this.choose_queries_dir(cx)),
+                                ))
+                                .child(self.win_button(
+                                    "queries-folder-open",
+                                    t!("query.folder.open").to_string(),
+                                    ButtonKind::Normal,
+                                    cx.listener(|this, _, _, cx| {
+                                        let path = this.config.queries_dir();
+                                        let _ = std::fs::create_dir_all(&path);
+                                        super::backup::reveal_in_file_manager(&path);
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(self.win_button(
+                                    "queries-folder-reset",
+                                    t!("query.folder.reset").to_string(),
+                                    if self.queries_dir.is_some() {
+                                        ButtonKind::Normal
+                                    } else {
+                                        ButtonKind::Disabled
+                                    },
+                                    cx.listener(|this, _, _, cx| this.set_queries_dir(None, cx)),
+                                )),
+                        ),
+                ),
+            )
             .child(
                 settings_card(theme).child(
                     div()

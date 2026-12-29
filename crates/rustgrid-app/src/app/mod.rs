@@ -138,6 +138,7 @@ gpui::actions!(
         RunQuery,
         RunSelectedQuery,
         SaveQuery,
+        SaveQueryAs,
         AcceptCompletion,
         SelectAllOccurrences,
         ToggleComment,
@@ -478,6 +479,7 @@ struct SaveQueryDialog {
     database: String,
     /// The schema to file the query under, when the query's run target has one selected.
     schema: Option<String>,
+    overwrite_confirmed: bool,
     error: Option<String>,
 }
 
@@ -647,6 +649,9 @@ struct QueryFileInfo {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum QuerySortColumn {
     Name,
+    Connection,
+    Database,
+    Schema,
     Modified,
     Size,
 }
@@ -2887,6 +2892,7 @@ pub struct AppView {
     /// The save-query dialog's connection and database pickers.
     save_connection_combo: Option<Entity<ComboBox>>,
     save_database_combo: Option<Entity<ComboBox>>,
+    save_schema_combo: Option<Entity<ComboBox>>,
     /// The last database names seen per connection profile id, so the save dialog can offer
     /// databases without opening the connection.
     database_cache: BTreeMap<String, Vec<String>>,
@@ -3381,6 +3387,10 @@ pub struct AppView {
     /// The remembered list layout per page (详细列表 / 平铺网格), keyed by a stable page id and
     /// persisted in settings so each page keeps its own choice.
     view_modes: BTreeMap<String, String>,
+    /// Optional saved-query root; None follows the active data directory.
+    queries_dir: Option<std::path::PathBuf>,
+    /// The configured query folder could not be read at the last scan.
+    queries_dir_missing: bool,
     /// Remembered expanded databases per connection-profile id, restored when a connection's
     /// database list first loads.
     remembered_db_expansion: BTreeMap<String, Vec<String>>,
@@ -4072,6 +4082,7 @@ impl AppView {
             key_ttl_input: None,
             save_connection_combo: None,
             save_database_combo: None,
+            save_schema_combo: None,
             database_cache,
             save_query_focus_pending: false,
             query_focus: cx.focus_handle(),
@@ -4403,6 +4414,11 @@ impl AppView {
             info_open: settings.show_info_pane,
             form_open: false,
             view_modes: settings.view_modes.clone(),
+            queries_dir_missing: settings
+                .queries_dir
+                .as_ref()
+                .is_some_and(|path| std::fs::read_dir(path).is_err()),
+            queries_dir: settings.queries_dir.clone(),
             remembered_db_expansion,
             info_loaded_for: None,
             info_refresh: false,
@@ -4807,6 +4823,7 @@ impl AppView {
             language: self.language,
             show_info_pane: self.info_open,
             view_modes: self.view_modes.clone(),
+            queries_dir: self.queries_dir.clone(),
             editor_font_family: self.editor_font_family.clone(),
             editor_font_size: self.editor_font_size,
             nav_font_family: self.nav_font_family.clone(),
@@ -5662,6 +5679,7 @@ impl AppView {
             self.query_schema_combo.as_ref(),
             self.save_connection_combo.as_ref(),
             self.save_database_combo.as_ref(),
+            self.save_schema_combo.as_ref(),
             self.language_combo.as_ref(),
             self.theme_combo.as_ref(),
             self.update_source_combo.as_ref(),
