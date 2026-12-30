@@ -2893,6 +2893,48 @@ impl AppView {
                     ),
             );
         }
+        page = page.child(
+            div()
+                .id("form-allow-ai-agents")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .w_full()
+                .px_3()
+                .py_2()
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(rgb(theme.border))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    if let Some(form) = this.form.as_mut() {
+                        form.settings.allow_ai_agents = !form.settings.allow_ai_agents;
+                    }
+                    cx.notify();
+                }))
+                .child(checkbox_box(settings.allow_ai_agents, theme))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .min_w(px(0.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(t!("form.advanced.allow_ai_agents").to_string()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(theme.text_muted))
+                                .child(t!("form.advanced.allow_ai_agents_hint").to_string()),
+                        ),
+                ),
+        );
+
         // 连接初始化 SQL — engines that run a session-init script on connect.
         if advanced.init_sql {
             page = page.child(form_field(

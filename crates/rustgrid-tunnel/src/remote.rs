@@ -38,23 +38,36 @@ const STALL: Duration = Duration::from_secs(60);
 /// be bash, csh or fish, so the script must stay on one line and contain no single quote,
 /// backslash or exclamation mark (a test checks this).
 ///
-/// It reads two lines: a program and its size. Size `-` means the program is a path the user
-/// chose; otherwise it is a file name under `~/.rustgrid_server`, installed from the next `size`
-/// bytes when missing (size 0: there is nothing to install it from).
+/// It reads three lines: a program, its size and the mode (`stdio` or `bridge`). Size `-` means the
+/// program is a path the user chose; otherwise it is a file name under `~/.rustgrid_server`,
+/// installed from the next `size` bytes when missing (size 0: there is nothing to install it from).
+///
+/// `bridge` also points `~/.rustgrid_server/rustgrid-mcp` at the program: agents are configured
+/// with that name, which must survive updates.
 const SCRIPT: &str = concat!(
     r#"echo "RUSTGRID_PROBE $(uname -s) $(uname -m)"; "#,
-    r#"IFS= read -r file; IFS= read -r size; "#,
+    r#"IFS= read -r file; IFS= read -r size; IFS= read -r mode; "#,
+    r#"case "$mode" in stdio|bridge) ;; *) exit 1;; esac; "#,
+    r#"dir="$HOME/.rustgrid_server"; link="$dir/rustgrid-mcp"; "#,
+    r#"point() { if [ "$mode" = stdio ]; then return 0; fi; "#,
+    r#"if [ -L "$link" ]; then :; elif [ -e "$link" ]; then "#,
+    r#"echo "$link exists and is not a link" >&2; exit 1; fi; "#,
+    r#"rm -f "$link.$$"; ln -s "$1" "$link.$$" && mv -f "$link.$$" "$link" || exit 1; }; "#,
     r#"if [ "$size" = - ]; then "#,
-    r#"case "$file" in "~/"*) file="$HOME/${file#??}";; esac; exec "$file" stdio; fi; "#,
-    r#"umask 077; dir="$HOME/.rustgrid_server"; "#,
+    r#"case "$file" in "~/"*) file="$HOME/${file#??}";; esac; "#,
+    r#"if [ "$mode" = bridge ]; then "#,
+    r#"(umask 077; mkdir -p "$dir") && chmod 700 "$dir" || exit 1; "#,
+    r#"case "$file" in /*) ;; */*) file="$PWD/$file";; *) file="$(command -v "$file")" || exit 1;; esac; "#,
+    r#"point "$file"; fi; exec "$file" "$mode"; fi; "#,
+    r#"umask 077; "#,
     r#"mkdir -p "$dir" && chmod 700 "$dir" && cd "$dir" || exit 1; "#,
-    r#"if [ -x "$file" ]; then exec "./$file" stdio; fi; "#,
+    r#"if [ -x "$file" ]; then point "$dir/$file"; exec "./$file" "$mode"; fi; "#,
     r#"if [ "$size" = 0 ]; then echo RUSTGRID_MISSING; exit 1; fi; "#,
     r#"tmp=".upload.$$"; trap "rm -f $tmp" EXIT; trap "exit 1" HUP INT TERM; "#,
     r#"echo RUSTGRID_UPLOAD; head -c "$size" > "$tmp" || exit 1; "#,
     r#"[ "$(wc -c < "$tmp")" -eq "$size" ] || exit 1; "#,
     r#"chmod 700 "$tmp" && mv -f "$tmp" "$file" || exit 1; "#,
-    r#"trap - EXIT HUP INT TERM; exec "./$file" stdio"#,
+    r#"trap - EXIT HUP INT TERM; point "$dir/$file"; exec "./$file" "$mode""#,
 );
 
 /// A running remote server.
@@ -90,15 +103,42 @@ pub async fn open(
     version: &str,
     connect_timeout: Duration,
 ) -> Result<RemoteStream> {
-    open_with("ssh".into(), options, binary_dirs, version, connect_timeout).await
+    open_with_mode(
+        "ssh".into(),
+        options,
+        binary_dirs,
+        version,
+        connect_timeout,
+        "stdio",
+    )
+    .await
 }
 
-async fn open_with(
+/// Like [`open`], starting the bridge AI agents on that host connect to.
+pub async fn open_bridge(
+    options: &RemoteOptions,
+    binary_dirs: &[PathBuf],
+    version: &str,
+    connect_timeout: Duration,
+) -> Result<RemoteStream> {
+    open_with_mode(
+        "ssh".into(),
+        options,
+        binary_dirs,
+        version,
+        connect_timeout,
+        "bridge",
+    )
+    .await
+}
+
+async fn open_with_mode(
     program: OsString,
     options: &RemoteOptions,
     binary_dirs: &[PathBuf],
     version: &str,
     connect_timeout: Duration,
+    mode: &str,
 ) -> Result<RemoteStream> {
     // These may come from an imported file, and `ssh` would read a leading dash as an option.
     if options.host.is_empty() || !is_plain(&options.host) || !is_plain(&options.username) {
@@ -129,7 +169,7 @@ async fn open_with(
         noise: 0,
     };
     match start
-        .run(options, binary_dirs, version, connect_timeout)
+        .run(options, binary_dirs, version, connect_timeout, mode)
         .await
     {
         Ok(banner) => Ok(RemoteStream {
@@ -284,6 +324,7 @@ impl Startup {
         binary_dirs: &[PathBuf],
         version: &str,
         connect_timeout: Duration,
+        mode: &str,
     ) -> std::result::Result<String, Failure> {
         let platform = self.expect(&[PROBE], connect_timeout).await?;
         let mut platform = platform[PROBE.len()..].split_whitespace();
@@ -291,7 +332,7 @@ impl Startup {
         let arch = platform.next().unwrap_or_default().to_owned();
 
         if !options.server_path.is_empty() {
-            self.send(format!("{}\n-\n", options.server_path).as_bytes())
+            self.send(format!("{}\n-\n{mode}\n", options.server_path).as_bytes())
                 .await?;
             return self.banner().await;
         }
@@ -307,7 +348,7 @@ impl Startup {
             None => format!("rustgrid-server-{version}"),
         };
         let bytes = binary.unwrap_or_default();
-        self.send(format!("{file}\n{}\n", bytes.len()).as_bytes())
+        self.send(format!("{file}\n{}\n{mode}\n", bytes.len()).as_bytes())
             .await?;
         let answer = self
             .expect(&[BANNER_PREFIX, UPLOAD, MISSING], STALL)
@@ -448,7 +489,8 @@ mod tests {
                 ..Default::default()
             };
             // The program does not exist, so any other error would mean the check was passed.
-            let result = open_with("/nonexistent".into(), &options, &[], "1", STALL).await;
+            let result =
+                open_with_mode("/nonexistent".into(), &options, &[], "1", STALL, "stdio").await;
             let error = result.err().unwrap().to_string();
             assert_eq!(error, "invalid SSH host or username");
         }
@@ -515,13 +557,17 @@ mod tests {
             }
 
             async fn open(&self, server_path: &str) -> Result<RemoteStream> {
+                self.open_mode(server_path, "stdio").await
+            }
+
+            async fn open_mode(&self, server_path: &str, mode: &str) -> Result<RemoteStream> {
                 let options = RemoteOptions {
                     host: "host".into(),
                     server_path: server_path.into(),
                     ..Default::default()
                 };
                 let dirs = [self.0.join("local")];
-                open_with(self.0.join("ssh").into(), &options, &dirs, "9", STALL).await
+                open_with_mode(self.0.join("ssh").into(), &options, &dirs, "9", STALL, mode).await
             }
 
             fn installed(&self) -> Vec<PathBuf> {
@@ -597,6 +643,52 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn bridge_installs_and_refreshes_the_stable_link_while_stdio_stays_unchanged() {
+            let host = Host::new("");
+            host.carry(SERVER.as_bytes());
+            let home = host.0.join("home");
+            let stdio = host.open("").await.unwrap();
+            assert_eq!(stdio.banner, "1 test stdio");
+            assert!(!home.join(".rustgrid_server/rustgrid-mcp").exists());
+            drop(stdio);
+
+            let first = host.open_mode("", "bridge").await.unwrap();
+            assert_eq!(first.banner, "1 test bridge");
+            let link = home.join(".rustgrid_server/rustgrid-mcp");
+            let original = fs::read_link(&link).unwrap();
+            assert!(original.is_absolute());
+            std::os::unix::fs::symlink("/stale/server", &link).unwrap_err();
+            drop(first);
+            fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink("/stale/server", &link).unwrap();
+            let refreshed = host.open_mode("", "bridge").await.unwrap();
+            assert_eq!(refreshed.banner, "1 test bridge");
+            assert_eq!(fs::read_link(&link).unwrap(), original);
+            drop(refreshed);
+        }
+
+        #[tokio::test]
+        async fn bridge_refuses_a_non_symlink_stable_link_and_uses_absolute_chosen_path() {
+            let host = Host::new("");
+            let dir = host.0.join("home/.rustgrid_server");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("rustgrid-mcp"), b"user data").unwrap();
+            let error = host.open_mode("", "bridge").await.err().unwrap();
+            assert!(!error.to_string().is_empty());
+            assert_eq!(fs::read(dir.join("rustgrid-mcp")).unwrap(), b"user data");
+
+            fs::remove_file(dir.join("rustgrid-mcp")).unwrap();
+            let chosen = host.0.join("home/chosen server");
+            write_program(&chosen, SERVER.as_bytes());
+            let stream = host
+                .open_mode(chosen.to_str().unwrap(), "bridge")
+                .await
+                .unwrap();
+            assert_eq!(stream.banner, "1 test bridge");
+            assert_eq!(fs::read_link(dir.join("rustgrid-mcp")).unwrap(), chosen);
+        }
+
+        #[tokio::test]
         async fn a_truncated_upload_is_not_installed() {
             let host = Host::new("");
             let mut child = std::process::Command::new("sh")
@@ -607,7 +699,7 @@ mod tests {
                 .spawn()
                 .unwrap();
             let mut stdin = child.stdin.take().unwrap();
-            stdin.write_all(b"program\n1000\nshort").unwrap();
+            stdin.write_all(b"program\n1000\nstdio\nshort").unwrap();
             drop(stdin);
             assert!(!child.wait().unwrap().success());
             assert!(host.installed().is_empty(), "{:?}", host.installed());

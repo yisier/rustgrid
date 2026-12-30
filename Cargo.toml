@@ -69,10 +69,12 @@ serde = { version = "1", features = ["derive"] }
 # `preserve_order` keeps a JSON object's field order, which MongoDB command documents require
 # (the command name must be the first key). Indexmap is already in the lock file.
 serde_json = { version = "1", features = ["preserve_order"] }
+schemars = "1"
 thiserror = "2"
 # Wire format of the remote server. MessagePack with named fields is self-describing, which the
 # models need (`skip_serializing_if`, adjacently tagged enums), and carries binary cells compactly.
 rmp-serde = "1"
+rmcp = { version = "=3.17.1", default-features = false, features = ["server", "macros"] }
 anyhow = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tracing = "0.1"
@@ -95,6 +97,7 @@ mongodb = { version = "3.10", default-features = false, features = [
     "compat-3-3-0",
 ] }
 libloading = "0.8"
+libc = "0.2"
 bb8 = { version = "0.9", default-features = false }
 tokio-util = { version = "0.7", features = ["compat"] }
 uuid = { version = "1", default-features = false }

@@ -306,6 +306,7 @@ impl AppView {
         if index >= self.queries.len() {
             return;
         }
+        self.mcp.tab_closed(self.queries[index].id);
         let active_id = self.active_grid_id(cx);
         let removed = self.queries.remove(index);
         self.remove_query_editor(index);
@@ -946,11 +947,11 @@ impl AppView {
             tab.run_cancel = Some(cancel.clone());
             tab.skipped_statements = skipped;
         }
-        let generation = self
+        let (tab_id, generation) = self
             .queries
             .get(index)
-            .map(|tab| tab.run_generation)
-            .unwrap_or(0);
+            .map(|tab| (tab.id, tab.run_generation))
+            .unwrap_or_default();
         cx.notify();
 
         let runtime = self.runtime.clone();
@@ -1131,6 +1132,11 @@ impl AppView {
             }
 
             let _ = this.update(cx, |view, cx| {
+                // Tabs may have closed or opened since: the run belongs to its tab, not to an index.
+                let Some(index) = view.queries.iter().position(|tab| tab.id == tab_id) else {
+                    return;
+                };
+                view.mcp.run_finished(tab_id, generation, &entries, skipped);
                 view.apply_query_results(
                     index,
                     generation,
@@ -2193,13 +2199,17 @@ impl AppView {
     }
 
     pub(super) fn stop_query(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(index) = self.active_query else {
-            return;
-        };
+        if let Some(index) = self.active_query {
+            self.stop_query_at(index, cx);
+        }
+    }
+
+    pub(super) fn stop_query_at(&mut self, index: usize, cx: &mut Context<'_, Self>) {
         if let Some(tab) = self.queries.get_mut(index) {
             if !tab.running {
                 return;
             }
+            self.mcp.run_stopped(tab.id);
             // Invalidate the in-flight run so its late result is discarded (drivers have no
             // server-side cancel); the 信息 tab reports that the run was stopped.
             tab.run_generation = tab.run_generation.wrapping_add(1);

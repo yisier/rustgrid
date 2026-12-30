@@ -6,6 +6,9 @@ use std::sync::Arc;
 use rustgrid_core::{BuiltinDriverSource, DriverRegistry};
 use tracing_subscriber::EnvFilter;
 
+#[cfg(unix)]
+mod mcp_transport;
+
 /// The drivers of `RustGrid` itself, minus ODBC unless the feature is on.
 fn builtin_registry() -> DriverRegistry {
     let drivers = BuiltinDriverSource::new()
@@ -30,12 +33,43 @@ async fn main() {
     let mode = std::env::args().nth(1);
     match mode.as_deref() {
         Some("stdio") => {}
+        #[cfg(unix)]
+        Some("bridge") => {
+            let path = match mcp_transport::socket_path() {
+                Ok(path) => path,
+                Err(error) => {
+                    eprintln!("rustgrid-server: {error}");
+                    std::process::exit(1);
+                }
+            };
+            let ended = mcp_transport::bridge(path).await;
+            if let Err(error) = &ended {
+                eprintln!("rustgrid-server: {error}");
+            }
+            // Leave now: a blocking read of stdin must not keep an orphan alive.
+            std::process::exit(i32::from(ended.is_err()));
+        }
+        #[cfg(unix)]
+        Some("mcp") => {
+            let path = match mcp_transport::socket_path() {
+                Ok(path) => path,
+                Err(error) => {
+                    eprintln!("rustgrid-server: {error}");
+                    std::process::exit(1);
+                }
+            };
+            if let Err(error) = mcp_transport::mcp_proxy(path).await {
+                eprintln!("rustgrid-server: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some("--version") => {
             println!("rustgrid-server {}", env!("CARGO_PKG_VERSION"));
             return;
         }
         _ => {
-            eprintln!("usage: rustgrid-server stdio | --version");
+            eprintln!("usage: rustgrid-server stdio | bridge | mcp | --version");
             std::process::exit(2);
         }
     }
