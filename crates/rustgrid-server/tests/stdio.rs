@@ -293,3 +293,41 @@ fn a_new_bridge_replaces_one_that_still_runs() {
     assert!(!socket.exists());
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn an_agent_process_ends_with_the_application() {
+    use std::{io::Write, thread, time::Duration};
+    let home = std::env::temp_dir().join(format!("rustgrid-mcp-end-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let start = |mode: &str| {
+        server()
+            .arg(mode)
+            .env("HOME", &home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut bridge = start("bridge");
+    let mut stdout = BufReader::new(bridge.stdout.take().unwrap());
+    stdout.read_line(&mut String::new()).unwrap();
+    let mut agent = start("mcp");
+    // The agent keeps its input open, as one waiting for an answer does.
+    let mut input = agent.stdin.take().unwrap();
+    writeln!(input, r#"{{"jsonrpc":"2.0","id":1,"method":"ping"}}"#).unwrap();
+    // A frame reaching the bridge proves the agent is connected.
+    stdout.read_exact(&mut [0u8; 1]).unwrap();
+    drop(bridge.stdin.take());
+    assert!(bridge.wait().unwrap().success());
+    let ended = (0..500).any(|_| {
+        thread::sleep(Duration::from_millis(10));
+        agent.try_wait().unwrap().is_some()
+    });
+    if !ended {
+        agent.kill().unwrap();
+    }
+    assert!(ended, "the agent process outlived the application");
+    std::fs::remove_dir_all(home).unwrap();
+}
