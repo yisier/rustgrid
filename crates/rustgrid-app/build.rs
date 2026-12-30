@@ -35,9 +35,10 @@ fn main() {
         let logo_rc = format!("1 24 \"{manifest_xml}\"\n{logo_rc}");
 
         let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
+        // `0.1.33-fork.4` becomes 0,1,33,4.
         let mut parts: Vec<u32> = version
-            .split('.')
-            .map(|part| part.parse().unwrap_or(0))
+            .split(['.', '-'])
+            .filter_map(|part| part.parse().ok())
             .collect();
         parts.resize(4, 0);
         let (major, minor, patch, build) = (parts[0], parts[1], parts[2], parts[3]);

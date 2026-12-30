@@ -109,7 +109,7 @@ MongoDB 数据库管理工具。它的界面布局和交互习惯对齐 Navicat�
 
 ## 安装
 
-从 [GitHub Releases](https://github.com/yisier/rustgrid/releases) 或
+从 [GitHub Releases](https://github.com/CamiloGato/rustgrid/releases) 或
 [官网](https://rustgrid.dev/zh/guide/install.html) 下载对应平台的便携压缩包。
 
 Windows 上可以使用 [Scoop](https://scoop.sh/) 安装并随版本更新：

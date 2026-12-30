@@ -4,21 +4,14 @@
 //! `update.rs`): with this build already the newest release there is nothing to describe, and the
 //! section stays off the page rather than repeating the version shown above it.
 //!
-//! The notes are read from the repository's curated changelog for the UI's own language: the
-//! language's file (`CHANGELOG_<language>.md`, `CHANGELOG.md` for English) and the version's section
-//! inside it. A language with no file of its own — or one whose translation has not reached the
-//! release yet — falls back to English, so 关于 always has something truthful to show. The release
-//! body is no longer a changelog: the release workflow publishes links to these files instead (see
-//! `.github/workflows/release.yml`), so adding a language never grows it.
+//! The notes come from the changelog the release workflow publishes with each release (see
+//! `.github/workflows/release.yml`), which holds that version's section. It is written in English,
+//! which every language falls back to.
 
 use super::*;
 
 /// The English changelog, which every language falls back to.
 pub(super) const ENGLISH_CHANGELOG: &str = "CHANGELOG.md";
-
-/// The marker the release workflow puts in the link-only release body it publishes. Such a body is
-/// navigation, not notes, so 关于 never renders it.
-pub(super) const CHANGELOG_LINKS_MARKER: &str = "<!-- rustgrid:changelog -->";
 
 /// The changelog file that documents `language`: `CHANGELOG.md` for English,
 /// `CHANGELOG_zh.md` for Simplified Chinese, and `CHANGELOG_<locale>.md` (`zh-TW` →
@@ -33,16 +26,10 @@ pub(super) fn changelog_file(language: LanguageSetting) -> String {
     }
 }
 
-/// Whether a release body is the link-only one the release job writes (see
-/// `.github/workflows/release.yml`), which 关于 must not render as notes.
-pub(super) fn is_changelog_links(body: &str) -> bool {
-    body.contains(CHANGELOG_LINKS_MARKER)
-}
-
 /// `version`'s section of the changelog in `language`, falling back to English when the language
 /// has no changelog of its own or its translation has not reached this release.
 ///
-/// `fetch` reads a repository file by name (see `update::fetch_repo_file`); taking it as a parameter
+/// `fetch` reads a published file by name (see `update.rs`); taking it as a parameter
 /// keeps the fallback testable without the network.
 pub(super) fn version_notes(
     version: &str,
@@ -202,7 +189,6 @@ fn strip_inline(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::update;
     use super::super::update::APP_VERSION;
     use super::*;
 
@@ -308,17 +294,6 @@ First release.
     }
 
     #[test]
-    fn a_link_only_release_body_is_not_notes() {
-        assert!(is_changelog_links(&format!(
-            "{CHANGELOG_LINKS_MARKER}\n### Changelog\n\n- [English](https://example.com)\n"
-        )));
-        assert!(!is_changelog_links(""));
-        assert!(!is_changelog_links(
-            "**Full Changelog**: https://github.com/yisier/rustgrid/compare/v0.0.10...v0.0.11"
-        ));
-    }
-
-    #[test]
     fn notes_parse_the_version_section_of_a_changelog() {
         let section = version_section(SAMPLE, "0.0.2").expect("0.0.2 has an entry");
         let notes = notes(Some(section.as_str()));
@@ -342,42 +317,6 @@ First release.
         assert!(notes(Some("")).is_empty());
         assert!(notes(Some("   \n")).is_empty());
         assert!(notes(Some("<!-- rustgrid:changelog -->\n\n")).is_empty());
-    }
-
-    #[test]
-    #[ignore = "network: fetches the repository's changelogs from the GitHub API"]
-    fn the_repository_changelog_documents_another_version() {
-        // The live half: the contents API really answers with the file text (the media type and the
-        // User-Agent GitHub demands are not something a stub can check), and the version's section
-        // comes back in every UI language, English standing in where a translation is missing. The
-        // version is taken from the fetched file rather than from this build, which may carry a bump
-        // the repository has not seen yet.
-        let english = update::fetch_repo_file(ENGLISH_CHANGELOG, UpdateSource::Github)
-            .expect("CHANGELOG.md is fetchable");
-        let newest = version_blocks(&english)
-            .into_iter()
-            .filter_map(version_heading)
-            .map(|(version, _)| version)
-            .find(|version| version != "Unreleased")
-            .expect("the English changelog documents a version");
-
-        for language in [
-            LanguageSetting::En,
-            LanguageSetting::ZhCn,
-            LanguageSetting::ZhTw,
-            LanguageSetting::Ja,
-            LanguageSetting::Ko,
-            LanguageSetting::Ru,
-        ] {
-            let section = version_notes(&newest, language, |file| {
-                update::fetch_repo_file(file, UpdateSource::Github)
-            })
-            .unwrap_or_else(|| panic!("{language:?}: no changelog documents {newest}"));
-            assert!(
-                section.starts_with(&format!("## [{newest}]")),
-                "{language:?}: 关于 must show {newest}'s entry, got {section}"
-            );
-        }
     }
 
     #[test]

@@ -3,19 +3,18 @@
 // `self_update::backends::manifest` (schema 1) instead of GitHub's rate-limited REST API.
 //
 //   node tools/release/make-manifest.mjs --dir dist --tag v0.1.19 --version 0.1.19 \
-//     --base-url https://github.com/yisier/rustgrid/releases/download/v0.1.19/ \
+//     --base-url https://github.com/CamiloGato/rustgrid/releases/download/v0.1.19/ \
 //     --out dist/latest.json
 //
-// Only the portable archives are listed: `self_update` picks one by the `PLATFORM` substring in its
-// name (see `crates/rustgrid-app/src/app/update.rs`) and verifies the `sha256` digest before it
-// installs anything. Run it again with the CNB base URL to mint the mirror copy (see
-// `.github/workflows/sync-cnb.yml`).
+// The portable archives and the standalone servers are listed: `self_update` picks one by a substring
+// of its name (see `crates/rustgrid-app/src/app/update.rs`) and verifies the `sha256` digest before it
+// installs anything.
 
 import { createHash } from "node:crypto";
 import { createReadStream, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const ASSET = /^RustGrid-.*\.(zip|tar\.gz)$/i;
+const ASSET = /^(RustGrid-.*\.(zip|tar\.gz)|rustgrid-server-linux-.*)$/;
 
 function parseArgs(argv) {
   const args = { dir: "", tag: "", version: "", baseUrl: "", out: "", date: "" };
@@ -51,7 +50,7 @@ async function main() {
   const names = readdirSync(args.dir)
     .filter((name) => ASSET.test(name) && statSync(join(args.dir, name)).isFile())
     .sort((left, right) => left.localeCompare(right));
-  if (names.length === 0) throw new Error(`No RustGrid archives in ${args.dir}`);
+  if (!names.some((name) => name.startsWith('RustGrid-'))) throw new Error(`No RustGrid archives in ${args.dir}`);
 
   const version = args.version.trim().replace(/^v/, "");
   if (version !== args.tag.trim().replace(/^v/, "")) {

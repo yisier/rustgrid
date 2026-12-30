@@ -86,15 +86,16 @@ never in UI code) and **small install size is a hard requirement**.
   (`rustgrid-odbc/tests/live_dameng*`): `RUSTGRID_DAMENG_*` + `DM_HOME`; MySQL-compatible:
   `RUSTGRID_OCEANBASE_*`, `RUSTGRID_STARROCKS_*`, `RUSTGRID_UDAL_*` (see test files). The
   `*_PASSWORD` variable is the trigger; host/port/user/database defaults live in each test.
-- **Never bump the workspace version yourself** (only when the maintainer asks; don't tag,
-  re-tag, delete releases, or publish). A bump must add that version's section to **both**
-  `CHANGELOG.md` and `CHANGELOG_zh.md` in the same commit: the release workflow fails without
-  both, and `rustgrid-app/src/app/changelog.rs` fails unless both document `CARGO_PKG_VERSION`.
-  Entries: one short user-visible line per change, no file names/implementation detail (release
-  notes link to these files). `CHANGELOG.md` must be English throughout (CJK fails a test; quote
-  UI labels as in `locales/en.yml`), `CHANGELOG_zh.md` Chinese, `CHANGELOG_ru.md` Russian
-  (`CHANGELOG_<locale>.md`; app falls back to English when missing/lagging). Tag must equal
-  workspace version. 更新日志 (Options → About) shows the *newer* release's section, never this
+- **This repository is a fork that publishes itself**: every push to `develop` that is not
+  docs-only runs `release.yml`, which tests, builds and publishes `<workspace version>-fork.<run
+  number>` as the latest release. The app updates only from there (`update.rs`), never from the
+  original project. The number is written on the runners only (`tools/release/set-version.mjs`).
+- **Never bump the workspace version, tag or publish by hand**: it follows the original project and
+  changes only when its releases are merged. It must keep growing, or installed copies stop seeing
+  updates. `changelog.rs` fails unless `CHANGELOG.md` and `CHANGELOG_zh.md` document it.
+  `CHANGELOG.md` must be English throughout (CJK fails a test). Release notes come from the
+  `feat`/`fix`/`perf` commit subjects since the previous release (`tools/release/release-notes.sh`), so
+  write those for users. 更新日志 (Options → About) shows the *newer* release's section, never this
   build's own, and hides the section while this build is newest.
 - Dependencies: don't reinvent the wheel; prefer mature, small crates. SQL work uses
   `sqlparser`/`sqlformat` (no custom lexer/formatter). Use gpui-kit components; genuinely

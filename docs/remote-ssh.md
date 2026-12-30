@@ -77,6 +77,7 @@ both architectures.
 - Exports, imports and backups read and write files on the local machine, not on the remote host.
 - If the SSH link drops, running queries fail with a connection error. They are not retried. The
   next action opens a new link and re-opens the connection.
-- The program and RustGrid must be the same version. The in-app updater replaces only RustGrid on
-  Windows and Linux, so after updating copy the new `rustgrid-server-linux-*` files from the release.
+- The program and RustGrid must be the same version. The in-app updater also replaces the
+  `rustgrid-server-linux-*` files that sit next to RustGrid; copies elsewhere, such as in the
+  `servers` folder or installed by hand on the host, must be replaced by hand.
 - The session does not survive a drop. Transactions open at the time of the drop are not resumed.
