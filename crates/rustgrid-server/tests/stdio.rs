@@ -114,7 +114,7 @@ fn bridge_uses_private_socket_and_cleans_it_on_stdin_eof() {
 #[test]
 fn bridge_routes_two_agent_clients_by_id() {
     use std::{
-        io::{Read, Write},
+        io::{BufRead, BufReader, Read, Write},
         os::unix::net::UnixStream,
         thread,
         time::Duration,
@@ -172,9 +172,19 @@ fn bridge_routes_two_agent_clients_by_id() {
     }
     send(&mut client_a, b"agent-a");
     send(&mut client_b, b"agent-b");
-    let stdout = child.stdout.as_mut().unwrap();
-    let first = receive(stdout);
-    let second = receive(stdout);
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut banner = String::new();
+    stdout.read_line(&mut banner).unwrap();
+    assert_eq!(
+        banner,
+        format!(
+            "{}{}\n",
+            rustgrid_remote::BANNER_PREFIX,
+            rustgrid_remote::banner()
+        )
+    );
+    let first = receive(&mut stdout);
+    let second = receive(&mut stdout);
     let (id_a, id_b) = if first.1 == b"agent-a" {
         assert_eq!(second.1, b"agent-b");
         (first.0, second.0)
@@ -198,14 +208,14 @@ fn bridge_routes_two_agent_clients_by_id() {
 
     // An agent that leaves is reported with an empty message, and the application can close one.
     drop(client_a);
-    assert_eq!(receive(stdout), (id_a, Vec::new()));
+    assert_eq!(receive(&mut stdout), (id_a, Vec::new()));
     let mut close = vec![1];
     close.extend_from_slice(&id_b.to_be_bytes());
     close.extend_from_slice(&0u32.to_be_bytes());
     stdin.write_all(&close).unwrap();
     stdin.flush().unwrap();
     assert_eq!(client_b.read(&mut [0; 1]).unwrap(), 0);
-    assert_eq!(receive(stdout), (id_b, Vec::new()));
+    assert_eq!(receive(&mut stdout), (id_b, Vec::new()));
 
     // An agent that never reads is disconnected and does not hold up the others.
     let stuck = UnixStream::connect(&socket_path).unwrap();
@@ -214,9 +224,9 @@ fn bridge_routes_two_agent_clients_by_id() {
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
     send(&mut stuck.try_clone().unwrap(), b"stuck");
-    let (stuck_id, _) = receive(stdout);
+    let (stuck_id, _) = receive(&mut stdout);
     send(&mut other, b"other");
-    let (other_id, _) = receive(stdout);
+    let (other_id, _) = receive(&mut stdout);
     let mut frame = |id: u32, payload: &[u8]| {
         let mut bytes = vec![1];
         bytes.extend_from_slice(&id.to_be_bytes());
@@ -231,7 +241,7 @@ fn bridge_routes_two_agent_clients_by_id() {
     }
     frame(other_id, b"still here");
     assert_eq!(receive(&mut other).1, b"still here");
-    assert_eq!(receive(stdout), (stuck_id, Vec::new()));
+    assert_eq!(receive(&mut stdout), (stuck_id, Vec::new()));
     drop(other);
     drop(child.stdin.take());
     assert!(child.wait().unwrap().success());
