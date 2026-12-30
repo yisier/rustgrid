@@ -952,7 +952,7 @@ impl GridView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let has_time = temporal_has_time(&self.state.columns[col].data_type);
+        let has_time = temporal_has_time(self.state.dialect, &self.state.columns[col].data_type);
         let base = parse_datetime(value).unwrap_or_else(|| chrono::Local::now().naive_local());
         let date = NaiveDate::from_ymd_opt(base.year(), base.month(), base.day())
             .unwrap_or_else(|| chrono::Local::now().date_naive());

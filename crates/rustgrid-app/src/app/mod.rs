@@ -6574,9 +6574,14 @@ fn is_temporal_type(data_type: &str) -> bool {
 }
 
 /// Whether a temporal column carries a time of day, so its picker shows the time row too.
-fn temporal_has_time(data_type: &str) -> bool {
+/// Oracle's `DATE` is a date *and* time (second precision); the other engines' `date` types
+/// (MySQL, SQL Server, PostgreSQL, SQLite, ClickHouse `Date`/`Date32`) have no time part.
+fn temporal_has_time(dialect: DriverDialect, data_type: &str) -> bool {
     let base = temporal_base_type(data_type);
-    base.starts_with("datetime") || base.starts_with("timestamp") || base == "smalldatetime"
+    base.starts_with("datetime")
+        || base.starts_with("timestamp")
+        || base == "smalldatetime"
+        || (dialect == DriverDialect::Oracle && base == "date")
 }
 
 fn parse_datetime(value: &str) -> Option<NaiveDateTime> {
@@ -6640,10 +6645,14 @@ mod tests {
         for name in ["time", "time(7)", "int", "varchar(30)", "bigint"] {
             assert!(!is_temporal_type(name), "{name} should not be temporal");
         }
-        assert!(temporal_has_time("datetime2(0)"));
-        assert!(temporal_has_time("smalldatetime"));
-        assert!(!temporal_has_time("date"));
-        assert!(!temporal_has_time("Date32"));
+        assert!(temporal_has_time(DriverDialect::SqlServer, "datetime2(0)"));
+        assert!(temporal_has_time(DriverDialect::SqlServer, "smalldatetime"));
+        assert!(!temporal_has_time(DriverDialect::Mysql, "date"));
+        assert!(!temporal_has_time(DriverDialect::ClickHouse, "Date32"));
+        // Oracle DATE always carries a time of day, so its picker needs the time row.
+        assert!(temporal_has_time(DriverDialect::Oracle, "DATE"));
+        assert!(temporal_has_time(DriverDialect::Oracle, "TIMESTAMP"));
+        assert!(!temporal_has_time(DriverDialect::Postgres, "date"));
     }
 
     #[test]

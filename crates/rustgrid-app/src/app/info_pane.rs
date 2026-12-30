@@ -747,12 +747,13 @@ impl InfoPane {
             let app = app_entity.read(cx);
             (app.theme, app.grid_show_types, app.grid_show_comments)
         };
-        let (documents, table, dirty) = {
+        let (documents, table, dirty, dialect) = {
             let view = grid.entity.read(cx);
             (
                 view.state.documents,
                 view.state.table.clone(),
                 view.has_pending_changes(),
+                view.state.dialect,
             )
         };
         if !documents {
@@ -768,6 +769,7 @@ impl InfoPane {
                 show_types,
                 show_comments,
                 dirty,
+                dialect,
                 cx,
             );
         }
@@ -988,6 +990,7 @@ impl InfoPane {
             dirty,
             documents,
             mode: FormMode::Fields,
+            dialect,
             scroll: &self.form_scroll,
         };
         let weak = cx.weak_entity();
@@ -1013,6 +1016,7 @@ impl InfoPane {
         show_types: bool,
         show_comments: bool,
         dirty: bool,
+        dialect: DriverDialect,
         cx: &mut Context<'_, Self>,
     ) -> Option<AnyElement> {
         grid.entity
@@ -1055,6 +1059,7 @@ impl InfoPane {
             dirty,
             documents: true,
             mode: FormMode::Json,
+            dialect,
             scroll: &self.form_scroll,
         };
         let weak = cx.weak_entity();
@@ -2981,6 +2986,8 @@ struct FormStyle<'a> {
     documents: bool,
     /// Which representation this form is rendering; drives the 表单 / JSON chips.
     mode: FormMode,
+    /// The grid's SQL dialect; decides whether a `DATE` column has a time of day (Oracle).
+    dialect: DriverDialect,
     /// The field list's scroll state, for the always-visible scrollbar.
     scroll: &'a ScrollHandle,
 }
@@ -3393,7 +3400,7 @@ fn render_form_field(
     match input {
         Some(input) => {
             let temporal = is_temporal_type(&field.data_type);
-            let has_time = temporal_has_time(&field.data_type);
+            let has_time = temporal_has_time(style.dialect, &field.data_type);
             let multiline = matches!(input, FormInput::Multi(_));
             let json = field.json;
             let editor_height = if multiline { height } else { FORM_INPUT_HEIGHT };
