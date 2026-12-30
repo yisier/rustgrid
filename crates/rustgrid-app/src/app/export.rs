@@ -30,6 +30,76 @@ fn combined_workbook(wizard: &ExportWizard) -> bool {
     wizard.combined && wizard.format == ExportFormat::Xlsx
 }
 
+/// Snapshot a grid (a table page or a query result) for the export wizard. The columns and rows
+/// are projected into the grid's current display order — frozen fields first, then the field
+/// layout order, including hidden fields at the tail — so an exported file follows the order the
+/// user arranged on screen instead of the engine's natural column order. Falls back to the natural
+/// order if the grid's projection is not a complete permutation.
+pub(super) fn export_snapshot_from_grid(name: String, state: &GridState) -> ExportSnapshot {
+    let Some(order) = exported_projection(state.all_columns.len(), &state.column_order) else {
+        return ExportSnapshot {
+            name,
+            columns: state.all_columns.clone(),
+            rows: state.rows.clone(),
+        };
+    };
+    let columns: Vec<ColumnInfo> = order
+        .iter()
+        .filter_map(|&source| state.all_columns.get(source).cloned())
+        .collect();
+    let rows: Vec<Vec<CellValue>> = state
+        .rows
+        .iter()
+        .map(|row| {
+            order
+                .iter()
+                .filter_map(|&source| row.get(source).cloned())
+                .collect()
+        })
+        .collect();
+    ExportSnapshot {
+        name,
+        columns,
+        rows: Arc::new(rows),
+    }
+}
+
+/// The display order to project a grid's rows into for export, or `None` when the natural order is
+/// already right (identity) or the projection is not a complete permutation of `count` columns.
+fn exported_projection(count: usize, order: &[usize]) -> Option<Vec<usize>> {
+    if order.len() != count {
+        return None;
+    }
+    let mut seen = vec![false; count];
+    for &source in order {
+        if source >= count || seen[source] {
+            return None;
+        }
+        seen[source] = true;
+    }
+    if order
+        .iter()
+        .enumerate()
+        .all(|(slot, source)| slot == *source)
+    {
+        return None;
+    }
+    Some(order.to_vec())
+}
+
+/// Reorder a table's server-returned columns to follow `order` (names not listed keep their
+/// relative order at the end).
+fn apply_field_order(columns: &mut Vec<ColumnInfo>, order: &[String]) {
+    let mut ordered = Vec::with_capacity(columns.len());
+    for name in order {
+        if let Some(index) = columns.iter().position(|column| &column.name == name) {
+            ordered.push(columns.remove(index));
+        }
+    }
+    ordered.append(columns);
+    *columns = ordered;
+}
+
 impl AppView {
     // ----- Opening -----------------------------------------------------------------------------
 
@@ -41,6 +111,25 @@ impl AppView {
         connection_index: usize,
         database_index: usize,
         preselected: &[String],
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.open_export_wizard_with_orders(
+            connection_index,
+            database_index,
+            preselected,
+            BTreeMap::new(),
+            cx,
+        );
+    }
+
+    /// Like [`Self::open_export_wizard`], with a preferred field order per table (the grid's
+    /// current display order, frozen fields first) applied once the server's column list arrives.
+    fn open_export_wizard_with_orders(
+        &mut self,
+        connection_index: usize,
+        database_index: usize,
+        preselected: &[String],
+        field_orders: BTreeMap<String, Vec<String>>,
         cx: &mut Context<'_, Self>,
     ) {
         if self.export_wizard.is_some() {
@@ -91,6 +180,7 @@ impl AppView {
             tables,
             fields: BTreeMap::new(),
             snapshots: BTreeMap::new(),
+            field_orders,
             combined: false,
             field_table,
             field_combo: None,
@@ -211,11 +301,7 @@ impl AppView {
                     {
                         active = results.len();
                     }
-                    results.push(ExportSnapshot {
-                        name,
-                        columns: grid.state.all_columns.clone(),
-                        rows: grid.state.rows.clone(),
-                    });
+                    results.push(export_snapshot_from_grid(name, &grid.state));
                 }
             }
         } else {
@@ -233,11 +319,7 @@ impl AppView {
                 if tab.active_result == result_number {
                     active = results.len();
                 }
-                results.push(ExportSnapshot {
-                    name,
-                    columns: grid.state.all_columns.clone(),
-                    rows: grid.state.rows.clone(),
-                });
+                results.push(export_snapshot_from_grid(name, &grid.state));
             }
         }
         if results.is_empty() {
@@ -367,10 +449,20 @@ impl AppView {
                 page,
             } => {
                 if choice.selected.first() == Some(&true) {
-                    self.open_export_wizard(
+                    // The whole-table export re-reads the schema from the server, so hand it the
+                    // grid's display order (frozen fields first, hidden ones still included).
+                    let field_orders = BTreeMap::from([(
+                        table.clone(),
+                        page.columns
+                            .iter()
+                            .map(|column| column.name.clone())
+                            .collect(),
+                    )]);
+                    self.open_export_wizard_with_orders(
                         connection_index,
                         database_index,
                         std::slice::from_ref(&table),
+                        field_orders,
                         cx,
                     );
                 } else {
@@ -457,6 +549,7 @@ impl AppView {
             tables,
             fields,
             snapshots,
+            field_orders: BTreeMap::new(),
             field_table: 0,
             field_combo: None,
             dir_input: Some(dir_input),
@@ -1001,7 +1094,12 @@ impl AppView {
                 let _ = this.update(cx, |app, cx| {
                     if let Some(wizard) = app.export_wizard.as_mut() {
                         let fields = match result {
-                            Ok(Ok(columns)) => ExportFields::all(columns),
+                            Ok(Ok(mut columns)) => {
+                                if let Some(order) = wizard.field_orders.get(&name) {
+                                    apply_field_order(&mut columns, order);
+                                }
+                                ExportFields::all(columns)
+                            }
                             Ok(Err(error)) => ExportFields {
                                 columns: Vec::new(),
                                 data_types: Vec::new(),
@@ -2514,4 +2612,42 @@ pub(super) fn format_hms(elapsed: std::time::Duration) -> String {
 /// The local wall-clock timestamp used by the export log.
 pub(super) fn now_timestamp() -> String {
     chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn column(name: &str) -> ColumnInfo {
+        ColumnInfo {
+            name: name.to_string(),
+            data_type: "int".to_string(),
+            nullable: true,
+            primary_key: false,
+            auto_increment: false,
+            generated: false,
+            comment: String::new(),
+        }
+    }
+
+    #[test]
+    fn export_projection_accepts_only_complete_non_identity_permutations() {
+        assert_eq!(exported_projection(3, &[0, 1, 2]), None);
+        assert_eq!(exported_projection(3, &[2, 0, 1]), Some(vec![2, 0, 1]));
+        assert_eq!(exported_projection(3, &[1, 0, 0]), None);
+        assert_eq!(exported_projection(3, &[1, 0, 3]), None);
+        assert_eq!(exported_projection(3, &[1, 0]), None);
+        assert_eq!(exported_projection(0, &[]), None);
+    }
+
+    #[test]
+    fn field_order_follows_the_grid_and_appends_unknown_columns() {
+        let mut columns = vec![column("id"), column("name"), column("age")];
+        apply_field_order(
+            &mut columns,
+            &["age".to_string(), "missing".to_string(), "id".to_string()],
+        );
+        let names: Vec<&str> = columns.iter().map(|column| column.name.as_str()).collect();
+        assert_eq!(names, ["age", "id", "name"]);
+    }
 }

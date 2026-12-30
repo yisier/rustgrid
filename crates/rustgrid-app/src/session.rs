@@ -51,6 +51,9 @@ pub struct DatabaseNode {
     pub opened: bool,
     pub expanded: bool,
     pub categories: CategoryExpansion,
+    /// Per-schema category expansion for schema-qualified engines, keyed by schema name.
+    /// `categories` stays the flat database → category state for schema-less engines.
+    pub schema_categories: BTreeMap<String, CategoryExpansion>,
     /// The schemas the connection tree has expanded (SQL Server). Empty for schema-less
     /// engines, where the tree renders the database's categories directly.
     pub expanded_schemas: BTreeSet<String>,
@@ -66,6 +69,20 @@ pub struct DatabaseNode {
     pub object_pattern: Option<String>,
     /// The key-value namespaces (key prefixes) of this database, with their key counts.
     pub namespaces: Loadable<Vec<rustgrid_core::ObjectNamespace>>,
+}
+
+impl DatabaseNode {
+    /// The category expansion state of the flat tree (`schema == None`) or of one schema's
+    /// subtree under a schema-qualified database.
+    pub fn categories_in_mut(&mut self, schema: Option<&str>) -> &mut CategoryExpansion {
+        match schema {
+            Some(schema) => self
+                .schema_categories
+                .entry(schema.to_string())
+                .or_default(),
+            None => &mut self.categories,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

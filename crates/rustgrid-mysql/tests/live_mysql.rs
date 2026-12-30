@@ -840,9 +840,10 @@ async fn live_designer_preserves_existing_partitioning() {
 async fn live_auth_failure_maps_to_authentication() {
     let mut config = config();
     config.password = Some("definitely-wrong-password".to_string());
-    // MySQL 8.4's caching_sha2_password needs TLS (or the mysql-rsa feature) before it will
-    // answer the password challenge; with TLS the wrong password is a normal 1045. The Docker
-    // proxy forwards plaintext frames only, so this test runs directly with the flag set.
+    // MySQL 8.4's caching_sha2_password needs TLS or the RSA public-key exchange (sqlx's
+    // `mysql-rsa` feature) before it will answer the password challenge; with either the wrong
+    // password is a normal 1045. `RUSTGRID_MYSQL_TLS` forces TLS for servers reached directly
+    // (the Docker proxy only forwards plaintext frames).
     if std::env::var("RUSTGRID_MYSQL_TLS").is_ok() {
         config.settings.tls.mode = rustgrid_core::TlsMode::Required;
     }
@@ -857,6 +858,50 @@ async fn live_auth_failure_maps_to_authentication() {
         matches!(error, rustgrid_core::Error::Authentication(_)),
         "expected an authentication error, got: {error}"
     );
+}
+
+/// A freshly created `caching_sha2_password` account has no entry in the server's password
+/// cache, so a login without TLS must take the full-authentication path: ask the server for its
+/// RSA public key and send the RSA-OAEP-encrypted password (issue #165).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires a live MySQL server (set RUSTGRID_MYSQL_PASSWORD)"]
+async fn live_caching_sha2_password_full_auth_without_tls() {
+    use rustgrid_core::UserAccount;
+
+    let driver = rustgrid_mysql::MysqlDriver::new();
+    let admin = driver
+        .connect(&config())
+        .await
+        .expect("connect to the live server");
+    let user = "rustgrid_live_rsa_user";
+    let host = "%";
+    let password = "Rsa!Passw0rd";
+
+    // Clean any leftovers from a previous run.
+    let _ = admin.drop_user(user, host).await;
+
+    let mut edit = empty_edit(UserAccount {
+        user: user.to_string(),
+        host: host.to_string(),
+        plugin: "caching_sha2_password".to_string(),
+        ..Default::default()
+    });
+    edit.password = Some(password.to_string());
+    admin
+        .save_user(&edit)
+        .await
+        .expect("create the RSA test user");
+
+    let mut login = config();
+    login.username = user.to_string();
+    login.password = Some(password.to_string());
+    login.database = None;
+    login.settings.tls.mode = rustgrid_core::TlsMode::Disabled;
+
+    let connected = driver.connect(&login).await;
+    let _ = admin.drop_user(user, host).await;
+    let connection = connected.expect("login without TLS must use the RSA public key exchange");
+    connection.close().await.expect("close");
 }
 
 /// A `UserEdit` with every field except the account left empty.

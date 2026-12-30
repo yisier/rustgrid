@@ -33,6 +33,7 @@ impl AppView {
             database.tables = Loadable::Idle;
             database.routines = Loadable::Idle;
             database.categories = CategoryExpansion::default();
+            database.schema_categories.clear();
             database.schemas = None;
         }
         self.completion_generation = self.completion_generation.wrapping_add(1);

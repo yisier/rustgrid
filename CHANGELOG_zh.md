@@ -6,6 +6,34 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.33] - 2026-12-30
+
+### 变更
+
+- 连接：从 DataGrip 剪贴板粘贴连接移入“导入连接”子菜单。
+
+### 修复
+
+- MySQL：拒绝服务端预处理语句的代理（如 MyCat）回退文本协议并选择数据库，表可正常打开
+  （[#160](https://github.com/yisier/rustgrid/issues/160)）。
+- MySQL：未勾选 TLS/SSL 时，MySQL 8 的 `caching_sha2_password` 账号通过服务器 RSA 公钥完成认证
+  （[#165](https://github.com/yisier/rustgrid/issues/165)）。
+- SQL Server：支持 SQL Server 2008 R2 / 2012，旧版 TLS 握手失败时回退为不加密登录，并避免使用
+  `DROP ... IF EXISTS`（[#159](https://github.com/yisier/rustgrid/issues/159)）。
+- 表格：触控板滚动手势锁定为单一方向
+  （[#163](https://github.com/yisier/rustgrid/issues/163)）。
+- 表格：表头悬停提示始终显示完整字段名和注释
+  （[#156](https://github.com/yisier/rustgrid/issues/156)）。
+- 导出：按表格列顺序导出，Excel 中超过 15 位的整数保持精确，Oracle 日期按统一格式输出
+  （[#156](https://github.com/yisier/rustgrid/issues/156)）。
+- Oracle：`DATE`、`TIMESTAMP` 显示为 `YYYY-MM-DD HH:MM:SS`，`DATE` 选择器包含时间行
+  （[#156](https://github.com/yisier/rustgrid/issues/156)）。
+- 导入：列类型推断扫描整张工作表（[#155](https://github.com/yisier/rustgrid/issues/155)）。
+- 查询：新建查询默认沿用当前查询页的连接、数据库和模式
+  （[#161](https://github.com/yisier/rustgrid/issues/161)）。
+- 连接树：分类展开状态按模式分别保存。
+- 对象页签：关闭当前页签后返回对象页。
+
 ## [0.1.32] - 2026-12-29
 
 ### 新增

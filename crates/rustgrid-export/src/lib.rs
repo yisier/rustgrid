@@ -224,9 +224,9 @@ fn quote_oracle_string(value: &str) -> String {
 }
 
 /// Wrap a driver-decoded temporal value as an NLS-independent Oracle literal. The Oracle driver
-/// renders `DATE`/`TIMESTAMP` as ISO-ish text (`2025-01-02T03:04:05.123456789Z`); a plain
-/// `2025-01-02[ 03:04:05]` is accepted too. Returns `None` when the column is not temporal or the
-/// text is not a recognizable datetime, so an ordinary string is still emitted quoted.
+/// renders `DATE`/`TIMESTAMP` as text (`2025-01-02 03:04:05[.fraction][ +HH:MM]`; the older
+/// `2025-01-02T03:04:05.123456789Z` form is accepted too). Returns `None` when the column is not
+/// temporal or the text is not a recognizable datetime, so an ordinary string is still quoted.
 fn oracle_temporal_literal(text: &str, column_type: &str) -> Option<String> {
     let base = column_type.trim().to_ascii_uppercase();
     let timestamp = base.starts_with("TIMESTAMP");
@@ -235,6 +235,9 @@ fn oracle_temporal_literal(text: &str, column_type: &str) -> Option<String> {
     }
     let (datetime, offset) = split_iso_datetime(text)?;
     if timestamp {
+        // The format below always ends in `.FF9`, while display text may omit the fraction or
+        // trim trailing zeros, so pad it to exactly nine digits before wrapping.
+        let datetime = pad_temporal_fraction(&datetime);
         return Some(match offset {
             Some(offset) => format!(
                 "TO_TIMESTAMP_TZ('{datetime} {offset}', 'YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM')"
@@ -280,6 +283,20 @@ fn split_iso_datetime(text: &str) -> Option<(String, Option<String>)> {
         return None;
     }
     Some((normalized, offset))
+}
+
+/// Pad a `YYYY-MM-DD HH:MM:SS[.f…]` body to nine fractional digits for the `.FF9` literal formats.
+fn pad_temporal_fraction(datetime: &str) -> String {
+    let (base, fraction) = datetime.split_once('.').unwrap_or((datetime, ""));
+    let mut digits: String = fraction
+        .chars()
+        .filter(char::is_ascii_digit)
+        .take(9)
+        .collect();
+    while digits.len() < 9 {
+        digits.push('0');
+    }
+    format!("{base}.{digits}")
 }
 
 /// Escape a string as a PostgreSQL standard-conforming single-quoted literal.
@@ -491,11 +508,13 @@ fn write_xlsx_cell(
         CellValue::Bool(value) => {
             worksheet.write_boolean(row, col, *value)?;
         }
-        CellValue::Int(value) => {
-            worksheet.write_number(row, col, *value as f64)?;
-        }
+        CellValue::Int(value) => write_excel_integer(worksheet, row, col, *value)?,
         CellValue::Uint(value) => {
-            worksheet.write_number(row, col, *value as f64)?;
+            if excel_integer_fits(*value) {
+                worksheet.write_number(row, col, *value as f64)?;
+            } else {
+                worksheet.write_string(row, col, value.to_string())?;
+            }
         }
         CellValue::Float(value) => {
             if value.is_finite() {
@@ -508,6 +527,24 @@ fn write_xlsx_cell(
         CellValue::Bytes(_) | CellValue::Geometry { .. } => {
             worksheet.write_string(row, col, truncate(&value.as_display()))?;
         }
+    }
+    Ok(())
+}
+
+/// Excel stores numbers as doubles and only displays 15 significant decimal digits, so an integer
+/// with more digits would be rounded (`...123456` turning into `...000000`). Integers up to
+/// 15 digits stay numbers; longer ones are written as text so every digit survives.
+const XLSX_MAX_EXACT_INTEGER: u64 = 999_999_999_999_999;
+
+fn excel_integer_fits(value: u64) -> bool {
+    value <= XLSX_MAX_EXACT_INTEGER
+}
+
+fn write_excel_integer(worksheet: &mut Worksheet, row: u32, col: u16, value: i64) -> Result<()> {
+    if excel_integer_fits(value.unsigned_abs()) {
+        worksheet.write_number(row, col, value as f64)?;
+    } else {
+        worksheet.write_string(row, col, value.to_string())?;
     }
     Ok(())
 }
@@ -960,6 +997,47 @@ mod tests {
         writer.finish().unwrap();
         assert!(std::fs::metadata(&path).unwrap().len() > 0);
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn oracle_temporal_literal_accepts_trimmed_display_text() {
+        assert_eq!(
+            oracle_temporal_literal("2026-03-27 17:37:52", "DATE").as_deref(),
+            Some("TO_DATE('2026-03-27 17:37:52', 'YYYY-MM-DD HH24:MI:SS')")
+        );
+        assert_eq!(
+            oracle_temporal_literal("2026-03-27 17:37:52", "TIMESTAMP(6)").as_deref(),
+            Some(
+                "TO_TIMESTAMP('2026-03-27 17:37:52.000000000', \
+                 'YYYY-MM-DD HH24:MI:SS.FF9')"
+            )
+        );
+        assert_eq!(
+            oracle_temporal_literal("2026-03-27 17:37:52.5", "TIMESTAMP(6)").as_deref(),
+            Some(
+                "TO_TIMESTAMP('2026-03-27 17:37:52.500000000', \
+                 'YYYY-MM-DD HH24:MI:SS.FF9')"
+            )
+        );
+        assert_eq!(
+            oracle_temporal_literal("2026-03-27 17:37:52 +08:30", "TIMESTAMP(6) WITH TIME ZONE")
+                .as_deref(),
+            Some(
+                "TO_TIMESTAMP_TZ('2026-03-27 17:37:52.000000000 +08:30', \
+                 'YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM')"
+            )
+        );
+    }
+
+    #[test]
+    fn xlsx_keeps_long_integers_out_of_excel_numbers() {
+        // 15 digits still fit Excel's exact numeric range and stay numbers.
+        assert!(excel_integer_fits(999_999_999_999_999));
+        assert!(excel_integer_fits(0));
+        // 16+ digits are rounded by Excel; they are written as text instead.
+        assert!(!excel_integer_fits(1_000_000_000_000_000));
+        assert!(!excel_integer_fits(123_456_789_012_345_678));
+        assert!(!excel_integer_fits(u64::MAX));
     }
 
     #[test]

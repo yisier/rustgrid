@@ -47,6 +47,51 @@ pub(crate) fn qualified_name(database: &str, schema: &str, name: &str) -> String
     )
 }
 
+/// `IF OBJECT_ID(N'<qualified>'[, N'<type>']) IS NOT NULL DROP <keyword> <qualified>`.
+///
+/// `DROP ... IF EXISTS` was introduced in SQL Server 2016; the `OBJECT_ID` guard works on every
+/// supported server (SQL Server 2008 R2+). `qualified` is the already bracket-quoted object name.
+pub(crate) fn drop_if_exists(keyword: &str, type_code: Option<&str>, qualified: &str) -> String {
+    let name = quote_literal(qualified);
+    match type_code {
+        Some(code) => {
+            format!("IF OBJECT_ID({name}, N'{code}') IS NOT NULL DROP {keyword} {qualified}")
+        }
+        None => format!("IF OBJECT_ID({name}) IS NOT NULL DROP {keyword} {qualified}"),
+    }
+}
+
+/// Guarded `DROP TABLE` (object type `U`), valid before SQL Server 2016.
+pub(crate) fn drop_table_if_exists(qualified: &str) -> String {
+    drop_if_exists("TABLE", Some("U"), qualified)
+}
+
+/// Guarded `DROP VIEW` (object type `V`), valid before SQL Server 2016.
+pub(crate) fn drop_view_if_exists(qualified: &str) -> String {
+    drop_if_exists("VIEW", Some("V"), qualified)
+}
+
+/// Guarded `DROP TRIGGER` (object type `TR`), valid before SQL Server 2016.
+pub(crate) fn drop_trigger_if_exists(qualified: &str) -> String {
+    drop_if_exists("TRIGGER", Some("TR"), qualified)
+}
+
+/// Guarded `DROP PROCEDURE` / `DROP FUNCTION`, valid before SQL Server 2016.
+///
+/// Procedures use object type `P`; functions have several type codes (`FN` scalar, `IF` inline
+/// table-valued, `TF` multi-statement table-valued and the CLR `FS`/`FT`), so check `sys.objects`
+/// for any of them before dropping.
+pub(crate) fn drop_routine_if_exists(keyword: &str, qualified: &str) -> String {
+    if keyword.eq_ignore_ascii_case("PROCEDURE") {
+        return drop_if_exists("PROCEDURE", Some("P"), qualified);
+    }
+    format!(
+        "IF EXISTS (SELECT 1 FROM sys.objects WHERE object_id = OBJECT_ID({}) \
+         AND type IN ('FN', 'IF', 'TF', 'FS', 'FT')) DROP {keyword} {qualified}",
+        quote_literal(qualified)
+    )
+}
+
 /// Render one decoded cell as a T-SQL literal, for the backup container.
 pub(crate) fn render_literal(value: &CellValue) -> String {
     match value {
@@ -773,6 +818,34 @@ mod tests {
     fn quotes_unicode_literals() {
         assert_eq!(quote_literal("O'Brien"), "N'O''Brien'");
         assert_eq!(quote_literal("中文"), "N'中文'");
+    }
+
+    #[test]
+    fn drop_guards_use_object_id_for_pre_2016_servers() {
+        assert_eq!(
+            drop_table_if_exists("[dbo].[users]"),
+            "IF OBJECT_ID(N'[dbo].[users]', N'U') IS NOT NULL DROP TABLE [dbo].[users]"
+        );
+        assert_eq!(
+            drop_view_if_exists("[dbo].[active]"),
+            "IF OBJECT_ID(N'[dbo].[active]', N'V') IS NOT NULL DROP VIEW [dbo].[active]"
+        );
+        assert_eq!(
+            drop_trigger_if_exists("[dbo].[trg]"),
+            "IF OBJECT_ID(N'[dbo].[trg]', N'TR') IS NOT NULL DROP TRIGGER [dbo].[trg]"
+        );
+        assert_eq!(
+            drop_routine_if_exists("PROCEDURE", "[dbo].[p]"),
+            "IF OBJECT_ID(N'[dbo].[p]', N'P') IS NOT NULL DROP PROCEDURE [dbo].[p]"
+        );
+        let function = drop_routine_if_exists("FUNCTION", "[dbo].[f]");
+        assert!(function.contains("type IN ('FN', 'IF', 'TF', 'FS', 'FT')"));
+        assert!(function.ends_with("DROP FUNCTION [dbo].[f]"));
+        // Embedded quotes inside an identifier must be escaped in the OBJECT_ID literal.
+        assert!(
+            drop_table_if_exists("[dbo].[it's]")
+                .starts_with("IF OBJECT_ID(N'[dbo].[it''s]', N'U')")
+        );
     }
 
     #[test]

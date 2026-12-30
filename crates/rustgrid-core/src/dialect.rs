@@ -68,6 +68,22 @@ impl DriverDialect {
             .join(".")
     }
 
+    /// A `DROP TABLE` statement that succeeds when the table is absent.
+    ///
+    /// `DROP TABLE IF EXISTS` is SQL Server 2016+; SQL Server uses an `OBJECT_ID` guard instead so
+    /// the generated sync scripts also run on SQL Server 2008 R2 / 2012 / 2014. The other engines
+    /// all understand `IF EXISTS`.
+    pub fn drop_table_if_exists_sql(self, table: &str) -> String {
+        let qualified = self.quote_table_name(table);
+        match self {
+            DriverDialect::SqlServer => format!(
+                "IF OBJECT_ID(N'{}', N'U') IS NOT NULL DROP TABLE {qualified}",
+                qualified.replace('\'', "''")
+            ),
+            _ => format!("DROP TABLE IF EXISTS {qualified}"),
+        }
+    }
+
     /// Whether `LIMIT`/`OFFSET` + `FETCH` pagination needs an `ORDER BY`: SQL Server and Oracle
     /// reject `OFFSET … FETCH NEXT` without one, while MySQL/SQLite/PostgreSQL page without it.
     pub fn paging_needs_order(self) -> bool {
@@ -954,6 +970,26 @@ const CLICKHOUSE_FUNCTIONS: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sql_server_drop_table_uses_an_object_id_guard() {
+        assert_eq!(
+            DriverDialect::SqlServer.drop_table_if_exists_sql("dbo.users"),
+            "IF OBJECT_ID(N'[dbo].[users]', N'U') IS NOT NULL DROP TABLE [dbo].[users]"
+        );
+        assert_eq!(
+            DriverDialect::SqlServer.drop_table_if_exists_sql("dbo.it's"),
+            "IF OBJECT_ID(N'[dbo].[it''s]', N'U') IS NOT NULL DROP TABLE [dbo].[it's]"
+        );
+        assert_eq!(
+            DriverDialect::Mysql.drop_table_if_exists_sql("shop.users"),
+            "DROP TABLE IF EXISTS `shop`.`users`"
+        );
+        assert_eq!(
+            DriverDialect::Postgres.drop_table_if_exists_sql("public.users"),
+            "DROP TABLE IF EXISTS \"public\".\"users\""
+        );
+    }
 
     #[test]
     fn each_dialect_offers_its_own_builtin_functions() {

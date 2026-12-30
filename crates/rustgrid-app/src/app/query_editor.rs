@@ -1136,6 +1136,7 @@ mod tests {
                 opened: true,
                 expanded: false,
                 categories: Default::default(),
+                schema_categories: BTreeMap::new(),
                 expanded_schemas: Default::default(),
                 opened_schemas: Default::default(),
                 schemas: Some(Loadable::Loaded(vec!["public".into(), "ventas".into()])),

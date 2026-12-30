@@ -10,10 +10,10 @@ use rustgrid_core::{
     DriverCapabilities, DriverCapability, DriverDescriptor, DriverDialect, DriverIconStyle,
     DriverId, Error, Result, TableDesignerSpec, TlsMode, TriggerDefinition, UserEditorSpec,
 };
-use tiberius::{AuthMethod, Config};
+use tiberius::{AuthMethod, Config, EncryptionLevel};
 
 use crate::connection::SqlServerConnection;
-use crate::pool::{ConnectionManager, encryption_level};
+use crate::pool::{ConnectionManager, encryption_level, is_tls_handshake_error};
 
 /// The Microsoft SQL Server driver.
 #[derive(Debug, Default)]
@@ -293,8 +293,9 @@ impl Driver for SqlServerDriver {
                     },
                     // SQL Server handshakes TLS for the login packet even with TLS/SSL off. Some
                     // servers (old builds, or a network path that cuts the handshake) close it,
-                    // which surfaces as `tls handshake eof`; this lets the profile skip the
-                    // handshake entirely. Ignored while TLS/SSL is on.
+                    // which surfaces as `tls handshake eof`; the default then retries that handshake
+                    // failure without login encryption automatically. This option skips the
+                    // handshake from the first attempt. Ignored while TLS/SSL is on.
                     ConnectionFieldSpec {
                         key: "sqlserver.encryption",
                         label_key: "form.sqlserver.encryption",
@@ -380,7 +381,9 @@ impl Driver for SqlServerDriver {
             },
         );
         // SQL Server encrypts the login packet with TLS unless `ENCRYPT_NOT_SUP` is advertised;
-        // the profile may opt out of that handshake while TLS/SSL itself is off.
+        // the profile may opt out of that handshake while TLS/SSL itself is off. Without the
+        // explicit opt-out, a failed login-only handshake falls back to `ENCRYPT_NOT_SUP` (old
+        // servers whose TLS is older than rustls supports); the retry config is built below.
         let skip_login_encryption = settings.tls.mode == TlsMode::Disabled
             && option(config, "sqlserver.encryption").as_deref() == Some("none");
         server.encryption(encryption_level(settings.tls.mode, skip_login_encryption));
@@ -417,7 +420,21 @@ impl Driver for SqlServerDriver {
             .connect_timeout
             .filter(|seconds| *seconds > 0)
             .map(Duration::from_secs);
-        let manager = ConnectionManager::new(server, settings.init_sql.clone(), connect_timeout);
+        // With TLS/SSL off and the login-only handshake enabled, remember an `ENCRYPT_NOT_SUP`
+        // copy of the fully configured connection so a legacy-TLS handshake failure can retry
+        // without TLS in the login packet (SQL Server 2008 R2 / 2012, which only offer TLS 1.0/1.1).
+        let plaintext_login = (settings.tls.mode == TlsMode::Disabled && !skip_login_encryption)
+            .then(|| {
+                let mut fallback = server.clone();
+                fallback.encryption(EncryptionLevel::NotSupported);
+                fallback
+            });
+        let manager = ConnectionManager::new(
+            server,
+            settings.init_sql.clone(),
+            connect_timeout,
+            plaintext_login,
+        );
         // `min_idle(1)` makes `build` establish (and therefore validate) one connection up
         // front, so a bad password surfaces from `connect` rather than on first use.
         let mut builder = bb8::Pool::builder()
@@ -506,8 +523,8 @@ pub(crate) fn map_connect_error(error: tiberius::error::Error) -> Error {
     } else if is_tls_handshake_error(&error) {
         Error::Connection(format!(
             "{error}. The server's TLS is older than 1.2 (or the connection cut the handshake). \
-             Enable TLS 1.2 on the server, or set Encryption (Advanced) to No encryption — the \
-             login is then sent in clear text."
+             Enable TLS 1.2 on the server, or turn off TLS/SSL and set Encryption (Advanced) to \
+             No encryption — the login is then sent in clear text."
         ))
     } else {
         Error::Connection(error.to_string())
@@ -528,19 +545,6 @@ fn is_authentication_error(error: &tiberius::error::Error) -> bool {
     // 18456 login failed, 18452 login from untrusted domain, 18470 account disabled,
     // 4060 cannot open the requested database, 916 insufficient permission on login.
     matches!(error.code(), Some(18456 | 18452 | 18470 | 4060 | 916))
-}
-
-/// The server cut the TLS handshake that wraps the login packet. rustls reports this as an
-/// unexpected EOF ("tls handshake eof"); it is almost always a server whose TLS version is older
-/// than the client supports (rustls requires TLS 1.2+).
-fn is_tls_handshake_error(error: &tiberius::error::Error) -> bool {
-    matches!(
-        error,
-        tiberius::error::Error::Io {
-            kind: std::io::ErrorKind::UnexpectedEof,
-            message,
-        } if message.contains("tls handshake")
-    )
 }
 
 #[cfg(test)]

@@ -59,7 +59,7 @@ MongoDB 数据库管理工具。它的界面布局和交互习惯对齐 Navicat�
 | MySQL                      | 5.1+                              | 已支持                            |
 | MariaDB                    | 10.0+                             | 已支持                            |
 | SQLite / SQLCipher         | SQLite 3.x；SQLCipher 3/4         | 已支持（SQLCipher 3/4 加密）      |
-| SQL Server                 | 2016+                             | 已支持                            |
+| SQL Server                 | 2008 R2+                          | 已支持                            |
 | PostgreSQL                 | 9.3+                              | 已支持                            |
 | Oracle                     | 19c+                              | 已支持（已测试 19c / 21c / 26ai） |
 | Redis                      | 2.8+                              | 已支持（单机 / Sentinel / 集群）  |

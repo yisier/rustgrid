@@ -829,16 +829,23 @@ impl GridView {
     }
 
     /// Apply one wheel gesture to the JSON viewer: the vertical delta scrolls the virtualized
-    /// lines and the horizontal delta pans every line's text. Returns whether anything moved.
-    fn document_view_wheel(&mut self, delta: ScrollDelta, cx: &mut Context<'_, Self>) -> bool {
+    /// lines and the horizontal delta pans every line's text. Trackpad gestures are locked to
+    /// their dominant axis so the two never scroll at once. Returns whether the event was
+    /// claimed (moved, buffered, or swallowed cross-axis noise) and must not bubble.
+    fn document_view_wheel(
+        &mut self,
+        delta: ScrollDelta,
+        touch_phase: TouchPhase,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
         let (_, _, nominal_line_height, char_width) = self.document_view_metrics(cx);
         let line_height = self.document_view_measured_line_height(nominal_line_height);
-        let (dx, dy) = match delta {
-            ScrollDelta::Lines(delta) => (delta.x * line_height, delta.y * line_height),
-            ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y)),
-        };
+        let locked = self
+            .document_view_wheel_axis
+            .apply(delta, line_height, touch_phase);
+        let (dx, dy) = (locked.dx, locked.dy);
         if dx == 0.0 && dy == 0.0 {
-            return false;
+            return locked.claimed;
         }
         let mut consumed = false;
         let gutter_width = self.document_view_gutter_width(char_width);
@@ -874,7 +881,7 @@ impl GridView {
         if consumed {
             cx.notify();
         }
-        consumed
+        consumed || locked.claimed
     }
 
     fn document_view_vscroll_begin(&mut self, mouse_y: Pixels, cx: &mut Context<'_, Self>) {
@@ -1697,7 +1704,9 @@ impl GridView {
                             return;
                         }
                         let consumed = weak
-                            .update(cx, |grid, cx| grid.document_view_wheel(event.delta, cx))
+                            .update(cx, |grid, cx| {
+                                grid.document_view_wheel(event.delta, event.touch_phase, cx)
+                            })
                             .unwrap_or(false);
                         if consumed {
                             cx.stop_propagation();

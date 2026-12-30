@@ -5,10 +5,21 @@ use rustgrid_core::{CellValue, Error, Result, SequenceInfo, SequenceStartEdit};
 use crate::connection::SqlServerConnection;
 use crate::helpers::{quote_identifier, quote_literal};
 
+/// Whether the server has `sys.sequences`. Sequences arrived in SQL Server 2012 (engine major 11);
+/// 2008 R2 and older have no sequence catalog at all. An unknown version keeps the query.
+fn supports_sequences(server_major: Option<u16>) -> bool {
+    !matches!(server_major, Some(major) if major < 11)
+}
+
 pub(crate) async fn list_sequences(
     connection: &SqlServerConnection,
     database: &str,
 ) -> Result<Vec<SequenceInfo>> {
+    // SQL Server 2008 R2 has no sequences (introduced in 2012), so listing its sequence category
+    // is empty instead of a `sys.sequences` error.
+    if !supports_sequences(connection.server_major_version().await) {
+        return Ok(Vec::new());
+    }
     let has_last_used = has_last_used_value(connection, database).await;
     let last_used = if has_last_used {
         "CAST(s.last_used_value AS nvarchar(100))"
@@ -40,6 +51,9 @@ pub(crate) async fn sequence_details(
     database: &str,
     name: &str,
 ) -> Result<SequenceInfo> {
+    if !supports_sequences(connection.server_major_version().await) {
+        return Err(Error::Query(format!("sequence {name} does not exist")));
+    }
     let (schema, bare) = connection.resolve_object(database, name).await?;
     let has_last_used = has_last_used_value(connection, database).await;
     let last_used = if has_last_used {
@@ -249,4 +263,19 @@ fn parse_i128(text: &str) -> Option<i128> {
 fn truthy(text: &str) -> bool {
     let lower = text.trim().to_ascii_lowercase();
     lower == "1" || lower == "true" || lower == "yes"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sequences_require_sql_server_2012() {
+        assert!(!supports_sequences(Some(10)));
+        assert!(!supports_sequences(Some(9)));
+        assert!(supports_sequences(Some(11)));
+        assert!(supports_sequences(Some(12)));
+        // Unknown version keeps the historical behavior (query the catalog).
+        assert!(supports_sequences(None));
+    }
 }

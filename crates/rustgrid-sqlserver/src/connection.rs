@@ -19,7 +19,8 @@ use tiberius::{QueryItem, Row, ToSql};
 
 use crate::driver::map_query_error;
 use crate::helpers::{
-    decode_cell, filter_clause, is_dml, leading_keyword, order_clause, qualified_name,
+    decode_cell, drop_routine_if_exists, drop_table_if_exists, drop_trigger_if_exists,
+    drop_view_if_exists, filter_clause, is_dml, leading_keyword, order_clause, qualified_name,
     quote_identifier, quote_literal, render_literal, returns_result_set, row_number_page_sql,
     server_major_version, split_statements,
 };
@@ -101,7 +102,7 @@ impl SqlServerConnection {
     }
 
     /// The server's engine major version, read once from `SERVERPROPERTY('ProductVersion')`.
-    async fn server_major_version(&self) -> Option<u16> {
+    pub(crate) async fn server_major_version(&self) -> Option<u16> {
         if let Some(major) = self.server_major.get() {
             return *major;
         }
@@ -1014,8 +1015,7 @@ impl Connection for SqlServerConnection {
                 let mut client = self.acquire().await?;
                 use_database(&mut client, database).await?;
                 if let Err(error) = run_plain_batch(&mut client, &sql).await {
-                    let _ = run_plain_batch(&mut client, &format!("DROP TABLE IF EXISTS {target}"))
-                        .await;
+                    let _ = run_plain_batch(&mut client, &drop_table_if_exists(&target)).await;
                     return Err(error);
                 }
             }
@@ -1351,11 +1351,11 @@ impl Connection for SqlServerConnection {
                     name: name.to_string(),
                     kind,
                     ddl,
-                    drop_ddl: format!(
-                        "DROP TABLE IF EXISTS {}.{}",
+                    drop_ddl: drop_table_if_exists(&format!(
+                        "{}.{}",
                         quote_identifier(&schema_name),
                         quote_identifier(&bare)
-                    ),
+                    )),
                     references,
                     fields,
                     trigger_ddl,
@@ -1371,11 +1371,11 @@ impl Connection for SqlServerConnection {
                     name: name.to_string(),
                     kind,
                     ddl: self.view_details(database, name).await?.definition,
-                    drop_ddl: format!(
-                        "DROP VIEW IF EXISTS {}.{}",
+                    drop_ddl: drop_view_if_exists(&format!(
+                        "{}.{}",
                         quote_identifier(&schema_name),
                         quote_identifier(&bare)
-                    ),
+                    )),
                     references: Vec::new(),
                     fields: Vec::new(),
                     trigger_ddl: Vec::new(),
@@ -1403,10 +1403,13 @@ impl Connection for SqlServerConnection {
                     name: name.to_string(),
                     kind,
                     ddl: definition,
-                    drop_ddl: format!(
-                        "DROP {keyword} IF EXISTS {}.{}",
-                        quote_identifier(&schema_name),
-                        quote_identifier(&bare)
+                    drop_ddl: drop_routine_if_exists(
+                        keyword,
+                        &format!(
+                            "{}.{}",
+                            quote_identifier(&schema_name),
+                            quote_identifier(&bare)
+                        ),
                     ),
                     references: Vec::new(),
                     fields: Vec::new(),
@@ -1468,6 +1471,11 @@ impl Connection for SqlServerConnection {
             _ => (DEFAULT_SCHEMA.to_string(), object.name.clone()),
         };
         let qualified = qualified_name(database, &schema, &object_name);
+        let object_ref = format!(
+            "{}.{}",
+            quote_identifier(&schema),
+            quote_identifier(&object_name)
+        );
         let mut client = self.acquire().await?;
         use_database(&mut client, database).await?;
 
@@ -1479,12 +1487,7 @@ impl Connection for SqlServerConnection {
                         object.name
                     )));
                 }
-                run_statement(
-                    &mut client,
-                    &format!("DROP TABLE IF EXISTS {qualified}"),
-                    &[],
-                )
-                .await?;
+                run_statement(&mut client, &drop_table_if_exists(&object_ref), &[]).await?;
                 run_statement(&mut client, &object.ddl, &[]).await?;
                 // Skip foreign-key checks for the rows this restore loads; the constraints are
                 // validated again once they are in.
@@ -1517,16 +1520,7 @@ impl Connection for SqlServerConnection {
             }
             BackupObjectKind::View => {
                 // `DROP VIEW` rejects a database-qualified name; `USE` was applied above.
-                run_statement(
-                    &mut client,
-                    &format!(
-                        "DROP VIEW IF EXISTS {}.{}",
-                        quote_identifier(&schema),
-                        quote_identifier(&object_name)
-                    ),
-                    &[],
-                )
-                .await?;
+                run_statement(&mut client, &drop_view_if_exists(&object_ref), &[]).await?;
                 if !object.ddl.trim().is_empty() {
                     run_statement(&mut client, &object.ddl, &[]).await?;
                 }
@@ -1536,11 +1530,7 @@ impl Connection for SqlServerConnection {
                     let keyword = routine_keyword(&object.ddl);
                     let _ = run_statement(
                         &mut client,
-                        &format!(
-                            "DROP {keyword} IF EXISTS {}.{}",
-                            quote_identifier(&schema),
-                            quote_identifier(&object_name)
-                        ),
+                        &drop_routine_if_exists(keyword, &object_ref),
                         &[],
                     )
                     .await;
@@ -1827,11 +1817,11 @@ impl Connection for SqlServerConnection {
             let (schema, bare) = split_schema(original)
                 .map(|(schema, bare)| (schema.to_string(), bare.to_string()))
                 .unwrap_or_else(|| (DEFAULT_SCHEMA.to_string(), original.to_string()));
-            statements.push(format!(
-                "DROP VIEW IF EXISTS {}.{}",
+            statements.push(drop_view_if_exists(&format!(
+                "{}.{}",
                 quote_identifier(&schema),
                 quote_identifier(&bare)
-            ));
+            )));
         }
         let definition = trim_statement(&edit.definition);
         if !definition.is_empty() {
@@ -1858,11 +1848,11 @@ impl Connection for SqlServerConnection {
         use_database(&mut client, database).await?;
         if !original.is_empty() {
             // `DROP VIEW` rejects a database-qualified name; `USE` was applied above.
-            let sql = format!(
-                "DROP VIEW IF EXISTS {}.{}",
+            let sql = drop_view_if_exists(&format!(
+                "{}.{}",
                 quote_identifier(&schema),
                 quote_identifier(&original)
-            );
+            ));
             run_statement(&mut client, &sql, &[]).await?;
         }
         let definition = trim_statement(&edit.definition);
@@ -1967,11 +1957,9 @@ impl Connection for SqlServerConnection {
             let (schema, bare) = split_schema(name)
                 .map(|(schema, bare)| (schema.to_string(), bare.to_string()))
                 .unwrap_or_else(|| (DEFAULT_SCHEMA.to_string(), name.to_string()));
-            statements.push(format!(
-                "DROP {} IF EXISTS {}.{}",
+            statements.push(drop_routine_if_exists(
                 kind.sql_name(),
-                quote_identifier(&schema),
-                quote_identifier(&bare)
+                &format!("{}.{}", quote_identifier(&schema), quote_identifier(&bare)),
             ));
         }
         let definition = trim_statement(&edit.definition);
@@ -1996,11 +1984,9 @@ impl Connection for SqlServerConnection {
                 .await
                 .unwrap_or_else(|_| (DEFAULT_SCHEMA.to_string(), name.to_string()));
             // `DROP {PROCEDURE|FUNCTION}` rejects a database-qualified name; `USE` applies.
-            let sql = format!(
-                "DROP {} IF EXISTS {}.{}",
+            let sql = drop_routine_if_exists(
                 kind.sql_name(),
-                quote_identifier(&schema),
-                quote_identifier(&name)
+                &format!("{}.{}", quote_identifier(&schema), quote_identifier(&name)),
             );
             run_statement(&mut client, &sql, &[]).await?;
         }
@@ -2678,8 +2664,15 @@ fn decode_unknown_udt_columns(columns: &mut [ColumnInfo], rows: &mut [Vec<CellVa
 /// as `geometry` or `geography`. Returns `None` when the server cannot describe the statement
 /// (temp tables, dynamic SQL, multiple result sets, SQL Server older than 2012, ...).
 async fn describe_spatial_columns(client: &mut SqlClient, sql: &str) -> Option<Vec<Option<bool>>> {
-    const DESCRIBE: &str = "SELECT column_ordinal, system_type_name, is_hidden \
-         FROM sys.dm_exec_describe_first_result_set(@P1, NULL, 0) ORDER BY column_ordinal";
+    // `sys.dm_exec_describe_first_result_set` arrived in SQL Server 2012 (engine major 11).
+    // Guard the call with `OBJECT_ID` and run it through dynamic SQL so SQL Server 2008 R2 neither
+    // resolves the missing DMV nor raises an error; it simply returns no rows and the caller falls
+    // back to the generic UDT decode.
+    const DESCRIBE: &str = "IF OBJECT_ID(N'sys.dm_exec_describe_first_result_set') IS NOT NULL \
+         EXEC sys.sp_executesql \
+         N'SELECT column_ordinal, system_type_name, is_hidden \
+           FROM sys.dm_exec_describe_first_result_set(@stmt, NULL, 0) ORDER BY column_ordinal', \
+         N'@stmt nvarchar(max)', @stmt = @P1";
     let value: &str = sql;
     let binds: [&dyn ToSql; 1] = [&value];
     let mut stream = client.query(Cow::Borrowed(DESCRIBE), &binds).await.ok()?;
@@ -3292,11 +3285,11 @@ fn trigger_sql(
             .find(|candidate| candidate.name == trigger.name)
             .is_some_and(|candidate| candidate == trigger);
         if !unchanged && !rebuild {
-            statements.push(format!(
-                "DROP TRIGGER IF EXISTS {}.{}",
+            statements.push(drop_trigger_if_exists(&format!(
+                "{}.{}",
                 quote_identifier(schema),
                 quote_identifier(&trigger.name)
-            ));
+            )));
         }
     }
     for trigger in &modified.triggers {
@@ -3476,7 +3469,7 @@ fn rebuild_table_sql(
         quote_identifier(schema),
         quote_identifier(&temp_bare)
     );
-    let mut statements = vec![format!("DROP TABLE IF EXISTS {temp_qualified}")];
+    let mut statements = vec![drop_table_if_exists(&temp_qualified)];
     let definitions: Vec<String> = modified.columns.iter().map(column_definition).collect();
     statements.push(format!(
         "CREATE TABLE {temp_qualified} (\n    {}\n)",
@@ -4202,7 +4195,9 @@ mod tests {
         rebuilt.options.comment = "people".to_string();
         let sql = table_schema_sql("dbo", "t", Some(&original), &rebuilt);
         assert!(
-            sql.contains("DROP TABLE IF EXISTS [dbo].[t_RGRB0]"),
+            sql.contains(
+                "IF OBJECT_ID(N'[dbo].[t_RGRB0]', N'U') IS NOT NULL DROP TABLE [dbo].[t_RGRB0]"
+            ),
             "{sql}"
         );
         assert!(
@@ -4415,7 +4410,10 @@ mod tests {
             "CREATE TRIGGER [trg] ON [dbo].[t] AFTER INSERT AS SELECT 2".to_string();
 
         let sql = trigger_sql("dbo", Some(&original), &modified);
-        assert_eq!(sql[0], "DROP TRIGGER IF EXISTS [dbo].[trg]");
+        assert_eq!(
+            sql[0],
+            "IF OBJECT_ID(N'[dbo].[trg]', N'TR') IS NOT NULL DROP TRIGGER [dbo].[trg]"
+        );
         assert!(sql[1].contains("SELECT 2"), "{sql:?}");
     }
 

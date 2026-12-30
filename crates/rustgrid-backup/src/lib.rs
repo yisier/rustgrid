@@ -592,9 +592,28 @@ fn read_reference_name(rest: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+/// SQL Server's `DROP <keyword> IF EXISTS` arrived in SQL Server 2016; 2008 R2 / 2012 / 2014 need
+/// an `OBJECT_ID` guard instead. `qualified` is the already quoted object name.
+fn sqlserver_guarded_drop(keyword: &str, qualified: &str) -> String {
+    let literal = qualified.replace('\'', "''");
+    match keyword {
+        "TABLE" => format!("IF OBJECT_ID(N'{literal}', N'U') IS NOT NULL DROP TABLE {qualified}"),
+        "VIEW" => format!("IF OBJECT_ID(N'{literal}', N'V') IS NOT NULL DROP VIEW {qualified}"),
+        "PROCEDURE" => {
+            format!("IF OBJECT_ID(N'{literal}', N'P') IS NOT NULL DROP PROCEDURE {qualified}")
+        }
+        "FUNCTION" => format!(
+            "IF EXISTS (SELECT 1 FROM sys.objects WHERE object_id = OBJECT_ID(N'{literal}') \
+             AND type IN ('FN', 'IF', 'TF', 'FS', 'FT')) DROP FUNCTION {qualified}"
+        ),
+        other => format!("DROP {other} IF EXISTS {qualified}"),
+    }
+}
+
 /// The drop statement an extracted script writes ahead of an object's DDL: the one stored in the
 /// archive, or — for archives written before it was recorded — a `DROP … IF EXISTS` derived from
-/// the object's kind.
+/// the object's kind. SQL Server drops are rewritten to `OBJECT_ID` guards so the script also runs
+/// on servers older than SQL Server 2016.
 fn object_drop_sql(object: &RestoredObject, dialect: DriverDialect) -> String {
     let stored = object.drop_ddl.trim().trim_end_matches(';').trim_end();
     if !stored.is_empty() {
@@ -607,6 +626,17 @@ fn object_drop_sql(object: &RestoredObject, dialect: DriverDialect) -> String {
             && !upper.contains(" CASCADE")
         {
             return format!("{stored} CASCADE");
+        }
+        if dialect == DriverDialect::SqlServer {
+            for keyword in ["TABLE", "VIEW", "PROCEDURE", "FUNCTION"] {
+                let prefix = format!("DROP {keyword} IF EXISTS ");
+                if upper.starts_with(&prefix) {
+                    let qualified = stored[prefix.len()..].trim();
+                    if !qualified.is_empty() {
+                        return sqlserver_guarded_drop(keyword, qualified);
+                    }
+                }
+            }
         }
         return stored.to_string();
     }
@@ -629,6 +659,9 @@ fn object_drop_sql(object: &RestoredObject, dialect: DriverDialect) -> String {
         .map(|part| dialect.quote_identifier(part))
         .collect::<Vec<_>>()
         .join(".");
+    if dialect == DriverDialect::SqlServer {
+        return sqlserver_guarded_drop(verb, &name);
+    }
     format!("DROP {verb} IF EXISTS {name}")
 }
 
@@ -792,6 +825,51 @@ mod tests {
             sql.starts_with("DROP TABLE IF EXISTS `dbo`.`users`;"),
             "unexpected script:\n{sql}"
         );
+    }
+
+    #[test]
+    fn extracted_sql_rewrites_sqlserver_drops_for_pre_2016_servers() {
+        // A fallback drop (old archive without drop_ddl) uses an OBJECT_ID guard.
+        let restored = RestoredObject {
+            name: "dbo.users".to_string(),
+            kind: BackupObjectKind::Table,
+            ddl: "CREATE TABLE [dbo].[users] ([id] int)".to_string(),
+            drop_ddl: String::new(),
+            fields: Vec::new(),
+            trigger_ddl: Vec::new(),
+            data: String::new(),
+        };
+        let sql = object_sql(&restored, DriverDialect::SqlServer);
+        assert!(
+            sql.starts_with(
+                "IF OBJECT_ID(N'[dbo].[users]', N'U') IS NOT NULL DROP TABLE [dbo].[users];"
+            ),
+            "unexpected script:\n{sql}"
+        );
+        // A stored `DROP ... IF EXISTS` from an older archive is rewritten too.
+        let stored = RestoredObject {
+            drop_ddl: "DROP VIEW IF EXISTS [dbo].[active]".to_string(),
+            kind: BackupObjectKind::View,
+            ddl: "CREATE VIEW [dbo].[active] AS SELECT 1".to_string(),
+            ..restored
+        };
+        let sql = object_sql(&stored, DriverDialect::SqlServer);
+        assert!(
+            sql.starts_with(
+                "IF OBJECT_ID(N'[dbo].[active]', N'V') IS NOT NULL DROP VIEW [dbo].[active];"
+            ),
+            "unexpected script:\n{sql}"
+        );
+        // Other engines keep `DROP ... IF EXISTS`.
+        let mysql = RestoredObject {
+            name: "users".to_string(),
+            kind: BackupObjectKind::Table,
+            ddl: "CREATE TABLE `users` (`id` int)".to_string(),
+            drop_ddl: String::new(),
+            ..stored
+        };
+        let sql = object_sql(&mysql, DriverDialect::Mysql);
+        assert!(sql.starts_with("DROP TABLE IF EXISTS `users`;"), "{sql}");
     }
 
     /// PostgreSQL and SQL Server switch foreign-key checks off per table, between the `CREATE`

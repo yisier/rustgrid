@@ -10,7 +10,7 @@ RustGrid ships native drivers plus one generic ODBC driver, all behind the same 
 | --- | --- | --- |
 | **MySQL / MariaDB** | MySQL 5.1+ / MariaDB 10.0+ | Tables, views, stored functions and procedures, accounts and privileges, sequences (MariaDB only), table designer and `.rgbak` backup. |
 | **PostgreSQL** | 9.3+ | Schemas, tables, views, functions / procedures, sequences, roles and ACLs, table designer, extension management and backup. Object names are schema-qualified. |
-| **SQL Server** | 2016+ | Schemas, tables, views, procedures / functions, sequences, logins and roles, table designer and backup. Windows authentication is available in Windows builds. |
+| **SQL Server** | 2008 R2+ | Schemas, tables, views, procedures / functions, sequences (2012+), logins and roles, table designer and backup. Windows authentication is available in Windows builds. |
 | **Oracle** | 19c+ (19c / 21c / 26ai tested) | Schemas, tables, views, functions / procedures / packages / triggers, sequences, users and roles, designer and backup. Connect with a service name, SID or TNS alias. |
 | **SQLite** | SQLite 3.x; SQLCipher 3–4 | A single database file, including SQLCipher 4 and SQLCipher 3 encryption. No server accounts, routines or events. |
 | **ClickHouse** | 23.9+ | Databases, tables and views over the HTTP interface. The grid is read-only; the designer edits fields, defaults and comments. |
@@ -20,9 +20,12 @@ RustGrid ships native drivers plus one generic ODBC driver, all behind the same 
 
 Version notes:
 
-- **SQL Server** 2012/2014 can connect (Tiberius speaks their TDS versions), but object drops and
-  backup/restore use `DROP … IF EXISTS`, which SQL Server 2016 introduced. 2016+ is the supported
-  minimum; 2012/2014 can browse, query and edit.
+- **SQL Server** supports **2008 R2 and newer** (engine 10.50+); sequences require 2012+.
+  SQL Server 2008 R2 / 2012 only offer TLS 1.0/1.1 by default: with TLS/SSL off, a failed
+  login-only TLS handshake automatically falls back to an unencrypted login (the same as choosing
+  Encryption → No encryption), so legacy servers connect without extra setup. On servers before
+  2012 paging uses `ROW_NUMBER()`, object drops and backup/restore use `OBJECT_ID` guards instead of
+  `DROP … IF EXISTS` (SQL Server 2016+ syntax), and spatial result-type probing skips the 2012+ DMV.
 - **ClickHouse** 23.9 is the minimum for the designer's table-comment edit
   (`ALTER TABLE … MODIFY COMMENT`). Older servers can still be browsed, queried and exported.
 - **Redis** works over RESP2 from 2.8, so that is the floor; streams need 5.0 and ACLs need 6.0.

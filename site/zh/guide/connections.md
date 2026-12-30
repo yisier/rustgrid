@@ -30,7 +30,7 @@
 
 两者都是常规页上的 **开关**，只有打开后才会出现对应页面。
 
-- **使用 TLS/SSL** 打开 TLS 页：加密模式（优先 / 要求 / 验证）、CA 证书、客户端证书、客户端私钥，以及 MySQL 的明文密码认证选项。MySQL、MariaDB、PostgreSQL、SQL Server、Oracle、ClickHouse 和 MongoDB 都支持。
+- **使用 TLS/SSL** 打开 TLS 页：加密模式（优先 / 要求 / 验证）、CA 证书、客户端证书、客户端私钥，以及 MySQL 的明文密码认证选项。MySQL、MariaDB、PostgreSQL、SQL Server、Oracle、ClickHouse 和 MongoDB 都支持。不勾选 TLS/SSL 时，MySQL 8 的 `caching_sha2_password` 账号同样可以连接：RustGrid 会获取服务器的 RSA 公钥并发送加密后的密码（[常见问题](./faq.html#不勾选-tls-ssl-能连接-mysql-8-吗)）。
 - **使用 SSH/HTTP/SOCKS 隧道** 打开隧道页。驱动连接的是本地转发端口，服务器地址由隧道端解析。密码和密钥属于连接配置，不会显示在连接树里。
 
 ![TLS 设置](./assets/zh/new-connection-tls.png)

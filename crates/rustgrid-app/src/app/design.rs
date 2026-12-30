@@ -1061,6 +1061,9 @@ pub(super) struct TableDesignView {
 
     pub(super) hscroll: ScrollHandle,
     pub(super) hscroll_grab: Option<f32>,
+    /// Axis lock for the designer grids' trackpad/wheel gesture: one gesture scrolls either rows
+    /// or columns, never both.
+    pub(super) wheel_axis: scroll_axis::ScrollAxisLock,
     pub(super) list_scroll: UniformListScrollHandle,
     pub(super) vscroll_grab: Option<f32>,
     /// Widths the user dragged in this designer window, keyed by grid and stable column id.
@@ -1407,6 +1410,7 @@ impl TableDesignView {
             comment_input,
             hscroll: ScrollHandle::new(),
             hscroll_grab: None,
+            wheel_axis: Default::default(),
             list_scroll: UniformListScrollHandle::new(),
             vscroll_grab: None,
             design_column_widths: BTreeMap::new(),
@@ -6493,19 +6497,18 @@ impl AppView {
         if index >= self.designs.len() {
             return;
         }
+        let was_active = self.active_design == Some(index);
         self.designs.remove(index);
-        match self.active_design {
-            Some(active) if active == index => {
-                self.active_design = if self.designs.is_empty() {
-                    None
-                } else {
-                    Some(index.min(self.designs.len() - 1))
-                };
-            }
-            Some(active) if active > index => self.active_design = Some(active - 1),
-            _ => {}
+        if was_active {
+            // Closing the front tab returns to the Objects page instead of activating another tab.
+            self.active_design = None;
+            self.active_query = None;
+            self.active_grid = None;
+        } else if let Some(active) = self.active_design
+            && active > index
+        {
+            self.active_design = Some(active - 1);
         }
-        self.settle_after_tab_closed(cx);
         cx.notify();
     }
 
@@ -7366,5 +7369,99 @@ mod tests {
         assert!(member_list_errors(&[member_list("set", "")]).contains_key(&0));
         // Only a member list type is checked; a numeric column's empty length is normal.
         assert!(member_list_errors(&[member_list("int", "")]).is_empty());
+    }
+
+    /// Closing the shown designer tab returns to the Objects page instead of activating the
+    /// neighbouring designer tab.
+    #[gpui_kit::test]
+    fn closing_the_active_design_returns_to_the_objects_page(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        use rustgrid_core::{ConnectionConfig, Driver as _, DriverId};
+        use std::sync::Arc;
+
+        let db_path = std::env::temp_dir().join(format!(
+            "rustgrid-design-close-tab-{}-{}.db",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let _ = std::fs::remove_file(&db_path);
+        std::fs::File::create(&db_path).expect("create test database file");
+        let config_path = std::env::temp_dir().join(format!(
+            "rustgrid-design-close-tab-config-{}-{}",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let config = ConnectionConfig {
+            driver: DriverId::new("sqlite"),
+            host: String::new(),
+            port: 0,
+            username: String::new(),
+            password: None,
+            database: Some(db_path.to_string_lossy().into_owned()),
+            options: Default::default(),
+            settings: Default::default(),
+        };
+        let tokio = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let connection: Arc<dyn Connection> = Arc::from(
+            tokio
+                .block_on(async {
+                    rustgrid_sqlite::SqliteDriver::new()
+                        .connect(&config)
+                        .await
+                        .map_err(|error| error.to_string())
+                })
+                .expect("connect sqlite"),
+        );
+        let app = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.new(|cx| {
+                AppView::new(
+                    Arc::new(DriverRegistry::new()),
+                    Arc::new(ConfigStore::with_root(&config_path)),
+                    Arc::new(Runtime::new()),
+                    cx,
+                )
+            })
+        });
+        let make_design = |cx: &mut gpui::TestAppContext, id: u64| {
+            cx.update(|cx| {
+                cx.new(|cx| {
+                    TableDesignView::new(
+                        id,
+                        connection.clone(),
+                        "test".to_string(),
+                        "main".to_string(),
+                        format!("t{id}"),
+                        false,
+                        false,
+                        TableDesignerSpec::default(),
+                        app.downgrade(),
+                        Arc::new(Runtime::new()),
+                        Theme::light(),
+                        cx,
+                    )
+                })
+            })
+        };
+        let first = make_design(cx, 1);
+        let second = make_design(cx, 2);
+        app.update(cx, |app, cx| {
+            app.designs.push(first);
+            app.designs.push(second);
+            app.active_design = Some(1);
+            assert!(matches!(app.current_tab(cx), Some(TabTarget::Design(1))));
+
+            app.close_design_now(1, cx);
+            assert_eq!(app.designs.len(), 1, "the other designer tab stays open");
+            assert_eq!(app.active_design, None);
+            assert_eq!(app.active_grid, None);
+            assert_eq!(app.active_query, None);
+            assert!(app.current_tab(cx).is_none(), "the Objects page is active");
+        });
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_dir_all(&config_path);
     }
 }

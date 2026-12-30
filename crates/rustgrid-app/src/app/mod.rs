@@ -13,9 +13,9 @@ use gpui::{
     ListHorizontalSizingBehavior, Menu, MenuItem, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, Point, Render, Resource, ScrollDelta,
     ScrollEvent, ScrollHandle, ScrollStrategy, SharedString, Stateful, StyledText, Subscription,
-    Svg, TextLayout, UniformListScrollHandle, WeakEntity, Window, WindowBounds, WindowHandle,
-    WindowId, WindowOptions, canvas, deferred, div, img, prelude::*, px, relative, rgb, rgba, size,
-    svg, uniform_list,
+    Svg, TextLayout, TouchPhase, UniformListScrollHandle, WeakEntity, Window, WindowBounds,
+    WindowHandle, WindowId, WindowOptions, canvas, deferred, div, img, prelude::*, px, relative,
+    rgb, rgba, size, svg, uniform_list,
 };
 use rustgrid_config::{
     AppSettings, ConfigStore, ConnectionGroup, DEFAULT_EDITOR_FONT_SIZE, FieldLayout, GroupEntry,
@@ -1104,6 +1104,9 @@ struct ExportWizard {
     /// In-memory sources, keyed by the same name as `tables`. A table without an entry is paged
     /// from the server while the export runs.
     snapshots: BTreeMap<String, ExportSnapshot>,
+    /// Preferred field order per table (a grid's display order when the export started there).
+    /// Applied to the server's column list before the field-selection page shows it.
+    field_orders: BTreeMap<String, Vec<String>>,
     /// Several result sets opened from one query tab. When the format is `.xlsx` they are written
     /// into one workbook, one sheet per result, instead of one file each.
     combined: bool,
@@ -2049,6 +2052,9 @@ struct GridView {
     /// translation while a field is frozen, because GPUI moves the whole tracked subtree and the
     /// frozen columns must stay put; this offset drives the clipped scrollable column group.
     column_scroll: f32,
+    /// Axis lock for the table grid's trackpad/wheel gesture: one gesture scrolls either rows
+    /// or columns, never both.
+    wheel_axis: scroll_axis::ScrollAxisLock,
     list_scroll: UniformListScrollHandle,
     vscroll_grab: Option<f32>,
     focus: FocusHandle,
@@ -2142,6 +2148,8 @@ struct GridView {
     document_view_list_scroll: UniformListScrollHandle,
     /// Horizontal pan (px) of every line's text; the line-number gutter stays put.
     document_view_hscroll: f32,
+    /// Axis lock for the JSON viewer's trackpad/wheel gesture.
+    document_view_wheel_axis: scroll_axis::ScrollAxisLock,
     /// Vertical/horizontal scrollbar thumb being dragged, with the pointer grab offset.
     document_view_vscroll_grab: Option<f32>,
     document_view_hscroll_grab: Option<f32>,
@@ -3638,6 +3646,7 @@ mod routine;
 mod routine_view;
 mod runsql;
 mod script;
+mod scroll_axis;
 mod sequence;
 mod sidebar;
 mod sql_completion;
@@ -5482,6 +5491,12 @@ impl AppView {
                         for category in Category::ALL {
                             database.categories.get(category).hash(&mut hasher);
                         }
+                        for (schema, expansion) in &database.schema_categories {
+                            schema.hash(&mut hasher);
+                            for category in Category::ALL {
+                                expansion.get(category).hash(&mut hasher);
+                            }
+                        }
                         if database.expanded || (searching && database.opened) {
                             match &database.tables {
                                 Loadable::Idle => 0u8.hash(&mut hasher),
@@ -6666,9 +6681,14 @@ fn is_temporal_type(data_type: &str) -> bool {
 }
 
 /// Whether a temporal column carries a time of day, so its picker shows the time row too.
-fn temporal_has_time(data_type: &str) -> bool {
+/// Oracle's `DATE` is a date *and* time (second precision); the other engines' `date` types
+/// (MySQL, SQL Server, PostgreSQL, SQLite, ClickHouse `Date`/`Date32`) have no time part.
+fn temporal_has_time(dialect: DriverDialect, data_type: &str) -> bool {
     let base = temporal_base_type(data_type);
-    base.starts_with("datetime") || base.starts_with("timestamp") || base == "smalldatetime"
+    base.starts_with("datetime")
+        || base.starts_with("timestamp")
+        || base == "smalldatetime"
+        || (dialect == DriverDialect::Oracle && base == "date")
 }
 
 fn parse_datetime(value: &str) -> Option<NaiveDateTime> {
@@ -6732,10 +6752,14 @@ mod tests {
         for name in ["time", "time(7)", "int", "varchar(30)", "bigint"] {
             assert!(!is_temporal_type(name), "{name} should not be temporal");
         }
-        assert!(temporal_has_time("datetime2(0)"));
-        assert!(temporal_has_time("smalldatetime"));
-        assert!(!temporal_has_time("date"));
-        assert!(!temporal_has_time("Date32"));
+        assert!(temporal_has_time(DriverDialect::SqlServer, "datetime2(0)"));
+        assert!(temporal_has_time(DriverDialect::SqlServer, "smalldatetime"));
+        assert!(!temporal_has_time(DriverDialect::Mysql, "date"));
+        assert!(!temporal_has_time(DriverDialect::ClickHouse, "Date32"));
+        // Oracle DATE always carries a time of day, so its picker needs the time row.
+        assert!(temporal_has_time(DriverDialect::Oracle, "DATE"));
+        assert!(temporal_has_time(DriverDialect::Oracle, "TIMESTAMP"));
+        assert!(!temporal_has_time(DriverDialect::Postgres, "date"));
     }
 
     #[test]

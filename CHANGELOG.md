@@ -10,6 +10,38 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [0.1.33] - 2026-12-30
+
+### Changed
+
+- Connections: DataGrip clipboard paste moves into the Import Connections submenu.
+
+### Fixed
+
+- MySQL: proxies that reject server-side prepares (MyCat) fall back to the text protocol and
+  select the database, so tables open
+  ([#160](https://github.com/yisier/rustgrid/issues/160)).
+- MySQL: MySQL 8 `caching_sha2_password` accounts connect without TLS using the server's RSA
+  public key ([#165](https://github.com/yisier/rustgrid/issues/165)).
+- SQL Server: supports SQL Server 2008 R2 / 2012, falling back to an unencrypted login when TLS
+  is older than 1.2 and avoiding `DROP ... IF EXISTS`
+  ([#159](https://github.com/yisier/rustgrid/issues/159)).
+- Grid: trackpad scroll gestures lock to one axis
+  ([#163](https://github.com/yisier/rustgrid/issues/163)).
+- Grid: column header hover tooltips always show the full name and comment (when shown)
+  ([#156](https://github.com/yisier/rustgrid/issues/156)).
+- Export: follows the grid's column order, keeps integers over 15 digits exact in Excel, and
+  writes Oracle dates in a clean format
+  ([#156](https://github.com/yisier/rustgrid/issues/156)).
+- Oracle: `DATE` and `TIMESTAMP` cells display as `YYYY-MM-DD HH:MM:SS`, and `DATE` pickers
+  include the time row ([#156](https://github.com/yisier/rustgrid/issues/156)).
+- Import: column type inference scans the whole sheet
+  ([#155](https://github.com/yisier/rustgrid/issues/155)).
+- Query: a new query defaults to the active query page's connection, database and schema
+  ([#161](https://github.com/yisier/rustgrid/issues/161)).
+- Connection Tree: category expansion is stored per schema.
+- Objects tab: closing the active tab returns to the Objects page.
+
 ## [0.1.32] - 2026-12-29
 
 ### Added

@@ -271,11 +271,7 @@ impl GridView {
         let connection = self.state.connection.clone();
         let database = self.state.database.clone();
         let table = self.state.table.clone();
-        let page = ExportSnapshot {
-            name: table.clone(),
-            columns: self.state.all_columns.clone(),
-            rows: self.state.rows.clone(),
-        };
+        let page = super::export::export_snapshot_from_grid(table.clone(), &self.state);
         let Some(app) = self.app.upgrade() else {
             return;
         };
@@ -1306,7 +1302,7 @@ impl GridView {
             _ => String::new(),
         };
         let temporal = enabled && is_temporal_type(&column_type);
-        let has_time = temporal_has_time(&column_type);
+        let has_time = temporal_has_time(self.state.dialect, &column_type);
         let picker_open = self
             .filter_date_picker
             .as_ref()

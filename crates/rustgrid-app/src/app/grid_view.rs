@@ -3,7 +3,7 @@ use std::ops::Range;
 use super::grid::{make_page_input, row_origin};
 use super::grid_fields::make_field_filter_search_input;
 use super::*;
-use gpui::HitboxBehavior;
+use gpui::{AnyView, App, HitboxBehavior};
 use gpui_kit::component::empty::{
     Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
 };
@@ -120,6 +120,7 @@ impl GridView {
             hscroll: ScrollHandle::new(),
             hscroll_grab: None,
             column_scroll: 0.0,
+            wheel_axis: Default::default(),
             list_scroll: UniformListScrollHandle::new(),
             vscroll_grab: None,
             focus: cx.focus_handle(),
@@ -165,6 +166,7 @@ impl GridView {
             document_view_max_columns: 0,
             document_view_list_scroll: UniformListScrollHandle::new(),
             document_view_hscroll: 0.0,
+            document_view_wheel_axis: Default::default(),
             document_view_vscroll_grab: None,
             document_view_hscroll_grab: None,
             document_view_hscroll_track: Rc::new(RefCell::new(Bounds::default())),
@@ -540,7 +542,6 @@ impl Render for GridView {
                     header_cell_text(
                         SharedString::from(format!("grid-head-text-{}-{}", self.state.id, index)),
                         column,
-                        width,
                         show_types,
                         show_comments,
                         theme,
@@ -1557,38 +1558,36 @@ impl Render for GridView {
                                     }
                                     return;
                                 }
-                                let (dx, dy) = match event.delta {
-                                    ScrollDelta::Lines(delta) => {
-                                        (delta.x * GRID_ROW_HEIGHT, delta.y * GRID_ROW_HEIGHT)
-                                    }
-                                    ScrollDelta::Pixels(delta) => {
-                                        (f32::from(delta.x), f32::from(delta.y))
-                                    }
-                                };
-                                if dx == 0.0 && dy == 0.0 {
-                                    return;
-                                }
+                                let delta = event.delta;
+                                let touch_phase = event.touch_phase;
                                 let position = event.position;
                                 let consumed = weak
                                     .update(cx, |this, cx| {
                                         // A horizontal trackpad swipe pans the columns; the
-                                        // vertical wheel keeps driving vertical scrolling. A
-                                        // horizontal gesture is claimed even when the columns
-                                        // cannot pan any further: the row list scrolls on one
-                                        // axis only and gpui maps a delta with no room on its
-                                        // axis onto the other, so letting such an event bubble
-                                        // made a swipe past the last column roll the rows
-                                        // instead of doing nothing. A vertical delta is left to
-                                        // bubble as before, so the wheel still reaches the list
-                                        // when the selection cannot move.
-                                        let horizontal = dx != 0.0;
-                                        if horizontal {
-                                            this.scroll_grid_columns(dx, cx);
+                                        // vertical wheel keeps driving vertical scrolling. The
+                                        // axis lock makes one trackpad gesture move only its
+                                        // dominant axis, so the horizontal drift of a vertical
+                                        // swipe cannot pan the columns (and vice versa). The
+                                        // cross-axis delta is dropped and the event is still
+                                        // claimed, because the row list scrolls on one axis only
+                                        // and gpui maps a delta with no room on its axis onto the
+                                        // other.
+                                        let locked = this.wheel_axis.apply(
+                                            delta,
+                                            GRID_ROW_HEIGHT,
+                                            touch_phase,
+                                        );
+                                        if locked.dx == 0.0 && locked.dy == 0.0 && !locked.claimed {
+                                            return false;
                                         }
-                                        let vertical = dy != 0.0
-                                            && this.scroll_grid_selection(position, dy, cx);
+                                        let horizontal = locked.dx != 0.0;
+                                        if horizontal {
+                                            this.scroll_grid_columns(locked.dx, cx);
+                                        }
+                                        let vertical = locked.dy != 0.0
+                                            && this.scroll_grid_selection(position, locked.dy, cx);
                                         let consumed = horizontal || vertical;
-                                        if consumed {
+                                        if consumed || locked.claimed {
                                             cx.stop_propagation();
                                         }
                                         consumed
@@ -1709,11 +1708,12 @@ fn source_cell<'a>(
 
 /// One grid header cell's text: the field name, with the field's data type and comment under it
 /// when the 数据 options are on (the type sits between the name and the comment). Every line is
-/// clipped to the column, and a line that is too long to fit is shown in full in a hover tooltip.
+/// clipped to the column, and hovering the header always shows the full name (plus type and
+/// comment when shown) in a tooltip — the rendered bold width is not reliably predictable from the
+/// string, so only attaching a tooltip when an estimate says "clipped" missed real ellipses.
 fn header_cell_text(
     id: SharedString,
     column: &rustgrid_core::ColumnInfo,
-    width: f32,
     show_types: bool,
     show_comments: bool,
     theme: Theme,
@@ -1721,42 +1721,19 @@ fn header_cell_text(
     let name = column.name.clone();
     let data_type = column.data_type.clone();
     let comment = column.comment.clone();
-    // The type and comment lines are only painted when the 数据 options are on, but a field name
-    // that does not fit is always worth a tooltip.
-    let text_width = (width - 12.0).max(16.0);
-    let name_cut = ui::approx_text_width(&name) > text_width;
     let type_shown = show_types && !data_type.is_empty();
     let comment_shown = show_comments && !comment.is_empty();
-    let type_cut = type_shown && ui::approx_text_width(&data_type) > text_width;
-    let comment_cut = comment_shown && ui::approx_text_width(&comment) > text_width;
-    // A clipped name shows the whole header (name, type and comment) in the tooltip; otherwise only
-    // the line that does not fit needs one.
-    let tooltip = if name_cut {
-        let mut lines = vec![name.clone()];
-        if type_shown {
-            lines.push(data_type.clone());
-        }
-        if comment_shown {
-            lines.push(comment.clone());
-        }
-        Some(lines.join("\n"))
-    } else if type_cut {
-        Some(data_type.clone())
-    } else if comment_cut {
-        Some(comment.clone())
-    } else {
-        None
-    };
+    // The tooltip names the column in bold (with its comment, when shown); the data type is
+    // already printed under the name in the header itself.
+    let tooltip = header_tooltip(name.clone(), comment_shown.then(|| comment.clone()), theme);
 
-    let mut container = div()
+    let container = div()
         .id(id)
         .flex()
         .flex_1()
         .min_w(px(0.0))
-        .overflow_hidden();
-    if let Some(tooltip) = tooltip {
-        container = container.tooltip(ui::text_tooltip(tooltip));
-    }
+        .overflow_hidden()
+        .tooltip(tooltip);
     let text = if type_shown || comment_shown {
         let mut lines = div()
             .flex()
@@ -1799,4 +1776,35 @@ fn header_cell_text(
             .into_any_element()
     };
     container.child(text).into_any_element()
+}
+
+/// The grid header's hover tooltip: the full column name in bold, followed by the comment (muted,
+/// smaller) when the table shows comments. Deliberately omits the data type, which the header
+/// already paints under the name.
+fn header_tooltip(
+    name: String,
+    comment: Option<String>,
+    theme: Theme,
+) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    move |window, cx| {
+        let name = name.clone();
+        let comment = comment.clone();
+        gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
+            let mut content = div()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(div().font_weight(FontWeight::BOLD).child(name.clone()));
+            if let Some(comment) = comment.clone() {
+                content = content.child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(theme.text_muted))
+                        .child(comment),
+                );
+            }
+            content
+        })
+        .build(window, cx)
+    }
 }

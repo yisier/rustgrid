@@ -700,6 +700,36 @@ pub(crate) fn metadata_column(metadata: &Metadata) -> ColumnInfo {
     }
 }
 
+/// Display text for an Oracle temporal value. `OracleTimestamp`'s own `Display` is RFC 3339-like
+/// (`2026-03-27T17:37:52.000000000Z`), which looks wrong in the grid and copies; use the same
+/// `YYYY-MM-DD HH:MM:SS` shape as the other drivers instead. Fractional seconds are shown only
+/// when non-zero (with trailing zeros trimmed), and a `WITH [LOCAL] TIME ZONE` column keeps its
+/// ` +HH:MM` offset.
+fn format_temporal(value: &OracleTimestamp, data_type: &str) -> String {
+    let base = data_type.trim().to_ascii_uppercase();
+    let mut text = format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        value.year(),
+        value.month(),
+        value.day(),
+        value.hour(),
+        value.minute(),
+        value.second()
+    );
+    if value.nanoseconds() != 0 {
+        let fraction = format!("{:09}", value.nanoseconds());
+        text.push('.');
+        text.push_str(fraction.trim_end_matches('0'));
+    }
+    if base.contains("TIME ZONE") {
+        let hour = i16::from(value.tz_hour_offset());
+        let (sign, hour) = if hour < 0 { ('-', -hour) } else { ('+', hour) };
+        let minute = value.tz_minute_offset().unsigned_abs();
+        text.push_str(&format!(" {sign}{hour:02}:{minute:02}"));
+    }
+    text
+}
+
 /// Decode one cell of a row into a [`CellValue`], using the column's reported type.
 pub(crate) fn decode_cell(row: &Row, index: usize) -> CellValue {
     let metadata = row.columns().get(index);
@@ -730,8 +760,9 @@ pub(crate) fn decode_cell(row: &Row, index: usize) -> CellValue {
         } else if db_type.is_binary_type() {
             typed!(Vec<u8>, CellValue::Bytes);
         } else if db_type.is_date_type() {
+            let data_type = metadata.data_type();
             typed!(OracleTimestamp, |value: OracleTimestamp| CellValue::Text(
-                value.to_string()
+                format_temporal(&value, &data_type)
             ));
         } else if db_type == oracledb::DB_TYPE_INTERVAL_DS {
             typed!(OracleIntervalDS, |value: OracleIntervalDS| CellValue::Text(
@@ -762,7 +793,10 @@ pub(crate) fn decode_cell(row: &Row, index: usize) -> CellValue {
         return CellValue::Bytes(value);
     }
     if let Ok(Some(value)) = row.get::<Option<OracleTimestamp>>(index) {
-        return CellValue::Text(value.to_string());
+        let data_type = metadata
+            .map(|metadata| metadata.data_type())
+            .unwrap_or_default();
+        return CellValue::Text(format_temporal(&value, &data_type));
     }
     if let Ok(Some(value)) = row.get::<Option<OracleNumber>>(index) {
         return CellValue::Text(value.to_string());
@@ -1096,6 +1130,33 @@ mod tests {
             render_temporal_literal(&with_tz, "TIMESTAMP(6) WITH TIME ZONE"),
             "TO_TIMESTAMP_TZ('2025-01-02 03:04:05.000000000 +08:30', \
              'YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM')"
+        );
+    }
+
+    #[test]
+    fn formats_temporal_values_for_the_grid() {
+        let date = OracleTimestamp::new_date(2026, 3, 27);
+        assert_eq!(format_temporal(&date, "DATE"), "2026-03-27 00:00:00");
+        let timestamp = OracleTimestamp::new_timestamp(2026, 3, 27, 17, 37, 52, 123_456_000);
+        assert_eq!(
+            format_temporal(&timestamp, "TIMESTAMP(6)"),
+            "2026-03-27 17:37:52.123456"
+        );
+        let whole = OracleTimestamp::new_timestamp(2026, 3, 27, 17, 37, 52, 0);
+        assert_eq!(
+            format_temporal(&whole, "TIMESTAMP(6)"),
+            "2026-03-27 17:37:52"
+        );
+        let with_tz = OracleTimestamp::new_timestamp_tz(2026, 3, 27, 17, 37, 52, 0, 8, 30);
+        assert_eq!(
+            format_temporal(&with_tz, "TIMESTAMP(6) WITH TIME ZONE"),
+            "2026-03-27 17:37:52 +08:30"
+        );
+        let local_tz =
+            OracleTimestamp::new_timestamp_tz(2026, 3, 27, 17, 37, 52, 500_000_000, -5, 0);
+        assert_eq!(
+            format_temporal(&local_tz, "TIMESTAMP WITH LOCAL TIME ZONE"),
+            "2026-03-27 17:37:52.5 -05:00"
         );
     }
 

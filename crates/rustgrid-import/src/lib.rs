@@ -325,12 +325,8 @@ fn excel_datetime_to_string(value: &calamine::ExcelDateTime) -> String {
     }
 }
 
-/// Rows sampled per column when inferring a destination type, so a large sheet does not scan
-/// every value on the mapping page.
-const INFER_SAMPLE_ROWS: usize = 200;
-
 /// Defaults for an inferred decimal column (`decimal(20,6)`, the usual money column), widened
-/// when the sampled values need more integer digits or fractional places.
+/// when the values need more integer digits or fractional places.
 const INFER_DECIMAL_PRECISION: u32 = 20;
 const INFER_DECIMAL_SCALE: u32 = 6;
 /// The narrowest decimal ceiling among the supported engines (SQL Server, Oracle and ODBC engines
@@ -366,9 +362,11 @@ pub fn infer_columns(
         .iter()
         .enumerate()
         .map(|(index, name)| {
+            // Scan the whole sheet, not just a leading sample: a decimal or text value late in
+            // the data would otherwise be inserted into an inferred `bigint` column and rejected
+            // by strict engines such as PostgreSQL (22P02).
             let values = rows
                 .iter()
-                .take(INFER_SAMPLE_ROWS)
                 .filter_map(|row| row.get(index))
                 .filter_map(|cell| cell.as_deref());
             let (kind, max_length) = infer_kind(values);
@@ -931,6 +929,22 @@ mod tests {
         assert_eq!(postgres[4].data_type, "numeric");
         assert_eq!(postgres[4].length, "20");
         assert_eq!(postgres[4].decimals, "6");
+    }
+
+    #[test]
+    fn late_decimal_widens_an_inferred_integer_column() {
+        // A decimal after the old 200-row sample window must still make the column numeric, so
+        // PostgreSQL never receives "1672.03" for an inferred bigint column (22P02).
+        let headers = vec!["amount".to_string()];
+        let mut rows: Vec<Vec<Option<String>>> = (0..200)
+            .map(|index| vec![Some(index.to_string())])
+            .collect();
+        rows.push(vec![Some("1672.03".to_string())]);
+
+        let postgres = infer_columns(&headers, &rows, DriverDialect::Postgres);
+        assert_eq!(postgres[0].data_type, "numeric");
+        assert_eq!(postgres[0].length, "20");
+        assert_eq!(postgres[0].decimals, "6");
     }
 
     #[test]
