@@ -551,6 +551,9 @@ fn keeps_build_order(group: u8) -> bool {
     )
 }
 
+/// Schema-qualified tables listed for a typed fragment after `FROM`.
+const MAX_QUALIFIED_TABLES: usize = 200;
+
 /// Build the completion items for a caret context, ordering columns → everyday keywords → tables →
 /// other keywords → functions and de-duplicating by `(label, detail)`.
 ///
@@ -610,6 +613,41 @@ fn build_items(
                 GROUP_TABLES,
                 completion_item(&format!("{label}."), "schema", CompletionItemKind::MODULE),
             ));
+        }
+        // A fragment of a table's own name finds it too, always written with its schema.
+        if !context.prefix.is_empty()
+            && let Some(names) = catalog.tables.get(&(connection, database.to_string()))
+        {
+            let mut tables: Vec<_> = names
+                .iter()
+                .filter_map(|name| {
+                    let object = name
+                        .split_once('.')
+                        .map_or(name.as_str(), |(_, object)| object);
+                    let quality = match_quality(object, &context.prefix)?;
+                    let selected = scope
+                        .schema
+                        .as_deref()
+                        .is_some_and(|schema| name_in_schema(name, schema));
+                    Some((quality, !selected, name))
+                })
+                .collect();
+            tables.sort();
+            tables.truncate(MAX_QUALIFIED_TABLES);
+            for (_, _, name) in tables {
+                let key = (connection, database.to_string(), name.clone());
+                let comment = catalog.table_comments.get(&key).map(String::as_str);
+                let (detail, tooltip) = table_detail(comment, database, false);
+                let kind = if catalog.view_tables.contains(&key) {
+                    CompletionItemKind::INTERFACE
+                } else {
+                    CompletionItemKind::CLASS
+                };
+                let label = quote_table_completion(name, scope.dialect);
+                let mut item = completion_item(&label, &detail, kind);
+                item.documentation = tooltip.map(Documentation::String);
+                items.push((GROUP_TABLES, item));
+            }
         }
         return items.into_iter().map(|(_, item)| item).collect();
     }
@@ -746,6 +784,12 @@ fn build_items(
         for (name, database) in tables {
             let label = if scope.supports_schemas && qualifier.is_none() {
                 quote_table_completion(&name, scope.dialect)
+            } else if scope.supports_schemas {
+                // The schema is already typed, whichever one the toolbar has selected.
+                let object = name
+                    .split_once('.')
+                    .map_or(name.as_str(), |(_, object)| object);
+                quote_identifier_if_needed(object, scope.dialect)
             } else {
                 display_name(&name, scope.schema.as_deref())
             };
@@ -1502,6 +1546,34 @@ mod tests {
         let labels =
             labels_for_dialect_text(&source, "SELECT * FROM CyD.", 19, DriverDialect::SqlServer);
         assert_eq!(labels, vec!["Matriz"]);
+    }
+
+    #[test]
+    fn a_table_fragment_offers_the_table_with_its_schema() {
+        let mut catalog = CompletionCatalog::default();
+        catalog
+            .schemas
+            .insert((0, "appdb".into()), vec!["dbo".into(), "CyD".into()]);
+        catalog.tables.insert(
+            (0, "appdb".into()),
+            vec!["dbo.Matriz".into(), "CyD.Matriz".into(), "dbo.Users".into()],
+        );
+        let source = CompletionSource::new(Arc::new(std::sync::RwLock::new(catalog))).with_scope(
+            Some(0),
+            Some("appdb".into()),
+            Some("CyD".into()),
+            true,
+            DriverDialect::SqlServer,
+            false,
+        );
+        let labels =
+            |sql: &str| labels_for_dialect_text(&source, sql, sql.len(), DriverDialect::SqlServer);
+        assert_eq!(
+            labels("SELECT * FROM Mat"),
+            vec!["CyD.Matriz", "dbo.Matriz"]
+        );
+        // The schema typed is not the selected one: it must not be repeated.
+        assert_eq!(labels("SELECT * FROM dbo."), vec!["Users", "Matriz"]);
     }
 
     #[test]
