@@ -2127,3 +2127,5 @@ sequence.error.number: "«%{field}» должно быть целым число
 sequence.tab.properties: "Свойства"
 sequence.tab.ddl: "DDL"
 query.diagnostic.syntax: "Синтаксическая ошибка SQL"
+query.diagnostic.unknown_table: "Неизвестная таблица"
+query.diagnostic.table_in_schema: "Таблица найдена в другой схеме; попробуйте"

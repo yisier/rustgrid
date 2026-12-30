@@ -524,13 +524,16 @@ impl SqlEditor {
                 for diagnostic in diagnostics {
                     let start = byte_position(&text, diagnostic.range.start);
                     let end = byte_position(&text, diagnostic.range.end);
-                    let severity = match diagnostic.severity {
-                        crate::app::sql_diagnostics::Severity::Error => {
-                            lsp_types::DiagnosticSeverity::ERROR
-                        }
+                    let (severity, message) = match diagnostic.severity {
+                        crate::app::sql_diagnostics::Severity::Error => (
+                            lsp_types::DiagnosticSeverity::ERROR,
+                            format!("{}: {}", t!("query.diagnostic.syntax"), diagnostic.message),
+                        ),
+                        crate::app::sql_diagnostics::Severity::Warning => (
+                            lsp_types::DiagnosticSeverity::WARNING,
+                            diagnostic.message.clone(),
+                        ),
                     };
-                    let message =
-                        format!("{}: {}", t!("query.diagnostic.syntax"), diagnostic.message);
                     set.push(lsp_types::Diagnostic {
                         range: lsp_types::Range::new(start, end),
                         severity: Some(severity),

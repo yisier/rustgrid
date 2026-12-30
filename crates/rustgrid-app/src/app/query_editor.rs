@@ -510,6 +510,13 @@ impl AppView {
         for (connection_index, node) in self.connections.iter().enumerate() {
             if let Loadable::Loaded(databases) = &node.databases {
                 for database in databases {
+                    if let (Some(Loadable::Loaded(_)), Loadable::Loaded(_)) =
+                        (&database.schemas, &database.tables)
+                    {
+                        catalog
+                            .loaded_databases
+                            .insert((connection_index, database.name.clone()));
+                    }
                     if let Some(Loadable::Loaded(schemas)) = &database.schemas {
                         catalog
                             .schemas

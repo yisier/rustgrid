@@ -162,7 +162,8 @@ never in UI code) and **small install size is a hard requirement**.
   sets explicit `CompletionTextEdit::Edit` on every item anchored at
   `SqlCompletionContext::prefix_start..caret` (gpui otherwise replaces after the trigger
   keystroke). Schema-aware SQL completion keeps object names schema-qualified; local parser
-  diagnostics are advisory, debounced, and never block execution.
+  diagnostics are advisory, debounced, and never block execution. Unknown-object warnings require
+  a fully loaded schema/table catalog and never trigger their own database query.
 - **Config**: always `rustgrid_config::ConfigStore`; bump the matching `*_VERSION` and extend
   `migrate()` on schema changes. Secrets only in encrypted `secrets.json`/`secret.key`. Keymap
   overrides, grid field layouts, colours/remarks, group tree, UI state live in `settings.json`.

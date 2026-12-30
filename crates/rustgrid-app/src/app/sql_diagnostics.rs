@@ -3,10 +3,14 @@
 //! Diagnostics are advisory: this pass only parses statement families with broad sqlparser
 //! coverage, and deliberately suppresses incomplete input at the document caret.
 
-use std::ops::Range;
+use std::{
+    collections::HashSet,
+    ops::{ControlFlow, Range},
+};
 
 use rustgrid_core::DriverDialect;
 use sqlparser::{
+    ast::{self, ObjectNamePart, TableFactor, VisitMut, VisitorMut},
     dialect::MsSqlDialect,
     parser::Parser,
     tokenizer::{Token, Tokenizer},
@@ -20,6 +24,7 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Severity {
     Error,
+    Warning,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,13 +34,13 @@ pub(crate) struct SqlDiagnostic {
     pub message: String,
 }
 
-/// Analyze a snapshot without accessing a connection. Catalog warnings are intentionally omitted
-/// unless a complete loaded snapshot is available; parsing remains useful while catalogs load.
+/// Analyze a snapshot without accessing a connection. Object warnings use only loaded catalog
+/// snapshots and never trigger a database query.
 pub(crate) fn diagnose(
     text: &str,
     dialect: DriverDialect,
-    _catalog: &CompletionCatalog,
-    _scope: &CompletionScope,
+    catalog: &CompletionCatalog,
+    scope: &CompletionScope,
     caret: usize,
 ) -> Vec<SqlDiagnostic> {
     const MAX_SCRIPT_BYTES: usize = 128 * 1024;
@@ -63,24 +68,284 @@ pub(crate) fn diagnose(
             continue;
         }
         let parser_dialect = sql::sqlparser_dialect(dialect);
-        if let Err(error) = Parser::parse_sql(parser_dialect.as_ref(), statement) {
-            let message = error.to_string();
-            let local = parser_error_offset(statement, &message)
-                .unwrap_or_else(|| statement.len().saturating_sub(1));
-            if is_incomplete_at_caret(&message, statement, range.start, local, caret) {
-                continue;
+        match Parser::parse_sql(parser_dialect.as_ref(), statement) {
+            Err(error) => {
+                let message = error.to_string();
+                let local = parser_error_offset(statement, &message)
+                    .unwrap_or_else(|| statement.len().saturating_sub(1));
+                if is_incomplete_at_caret(&message, statement, range.start, local, caret) {
+                    continue;
+                }
+                let local_range = error_token_range(statement, local);
+                let start = range.start + local_range.start;
+                let end = range.start + local_range.end;
+                diagnostics.push(SqlDiagnostic {
+                    range: start..end,
+                    severity: Severity::Error,
+                    message: clean_parser_message(&message),
+                });
             }
-            let local_range = error_token_range(statement, local);
-            let start = range.start + local_range.start;
-            let end = range.start + local_range.end;
-            diagnostics.push(SqlDiagnostic {
-                range: start..end,
-                severity: Severity::Error,
-                message: clean_parser_message(&message),
-            });
+            Ok(mut statements) => {
+                let mut collector = RelationCollector::default();
+                for parsed in &mut statements {
+                    let _ = parsed.visit(&mut collector);
+                }
+                diagnostics.extend(unknown_object_warnings(
+                    statement,
+                    range.start,
+                    &collector,
+                    catalog,
+                    scope,
+                    dialect,
+                ));
+            }
         }
     }
     diagnostics
+}
+
+#[derive(Default)]
+struct RelationCollector {
+    ctes: HashSet<String>,
+    aliases: HashSet<String>,
+    relations: Vec<RelationReference>,
+}
+
+struct RelationReference {
+    parts: Vec<String>,
+    table_start: (u64, u64),
+    table_end: (u64, u64),
+}
+
+impl VisitorMut for RelationCollector {
+    type Break = ();
+
+    fn pre_visit_query(&mut self, query: &mut ast::Query) -> ControlFlow<Self::Break> {
+        if let Some(with) = &query.with {
+            self.ctes.extend(
+                with.cte_tables
+                    .iter()
+                    .map(|cte| cte.alias.name.value.to_ascii_lowercase()),
+            );
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_table_factor(&mut self, factor: &mut TableFactor) -> ControlFlow<Self::Break> {
+        if let TableFactor::Table {
+            name, alias, args, ..
+        } = factor
+        {
+            if let Some(alias) = alias {
+                self.aliases.insert(alias.name.value.to_ascii_lowercase());
+            }
+            if args.is_none() {
+                let parts: Vec<_> = name
+                    .0
+                    .iter()
+                    .filter_map(ObjectNamePart::as_ident)
+                    .map(|identifier| identifier.value.clone())
+                    .collect();
+                if let Some(identifier) = name.0.last().and_then(ObjectNamePart::as_ident)
+                    && !parts.is_empty()
+                {
+                    self.relations.push(RelationReference {
+                        parts,
+                        table_start: (identifier.span.start.line, identifier.span.start.column),
+                        table_end: (identifier.span.end.line, identifier.span.end.column),
+                    });
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+fn unknown_object_warnings(
+    statement: &str,
+    statement_start: usize,
+    collector: &RelationCollector,
+    catalog: &CompletionCatalog,
+    scope: &CompletionScope,
+    dialect: DriverDialect,
+) -> Vec<SqlDiagnostic> {
+    if !scope.supports_schemas {
+        return Vec::new();
+    }
+    let (Some(connection), Some(database)) = (scope.connection_index, scope.database.as_deref())
+    else {
+        return Vec::new();
+    };
+    if !catalog
+        .loaded_databases
+        .iter()
+        .any(|(loaded_connection, loaded_database)| {
+            *loaded_connection == connection && loaded_database.eq_ignore_ascii_case(database)
+        })
+    {
+        return Vec::new();
+    }
+    let Some(schemas) = catalog
+        .schemas
+        .iter()
+        .find(|((loaded_connection, loaded_database), _)| {
+            *loaded_connection == connection && loaded_database.eq_ignore_ascii_case(database)
+        })
+        .map(|(_, schemas)| schemas)
+    else {
+        return Vec::new();
+    };
+    let default_schema = match dialect {
+        DriverDialect::SqlServer => Some("dbo"),
+        DriverDialect::Postgres => Some("public"),
+        DriverDialect::Oracle => Some("USER"),
+        _ => None,
+    };
+    let mut diagnostics = Vec::new();
+    for relation in &collector.relations {
+        let (schema, table) = match relation.parts.as_slice() {
+            [table] => {
+                let table = table.as_str();
+                if collector.ctes.contains(&table.to_ascii_lowercase())
+                    || collector.aliases.contains(&table.to_ascii_lowercase())
+                    || is_temp_or_variable(table)
+                {
+                    continue;
+                }
+                let selected = scope.schema.as_deref();
+                if selected.is_some_and(|selected| {
+                    schema_has_table(catalog, connection, database, selected, table)
+                }) || default_schema.is_some_and(|default| {
+                    schema_has_table(catalog, connection, database, default, table)
+                }) {
+                    continue;
+                }
+                let Some(suggestion) = catalog_table_in_other_schema(
+                    catalog,
+                    connection,
+                    database,
+                    table,
+                    selected,
+                    default_schema,
+                ) else {
+                    continue;
+                };
+                let range = relation_range(statement, statement_start, relation);
+                diagnostics.push(SqlDiagnostic {
+                    range,
+                    severity: Severity::Warning,
+                    message: format!("{}: {}", t!("query.diagnostic.table_in_schema"), suggestion),
+                });
+                continue;
+            }
+            [schema, table] => (schema.as_str(), table.as_str()),
+            [object_database, schema, table] => {
+                if !object_database.eq_ignore_ascii_case(database) {
+                    continue;
+                }
+                (schema.as_str(), table.as_str())
+            }
+            _ => continue,
+        };
+        if is_system_schema(schema)
+            || is_temp_or_variable(table)
+            || collector.ctes.contains(&table.to_ascii_lowercase())
+            || collector.aliases.contains(&table.to_ascii_lowercase())
+        {
+            continue;
+        }
+        if !schemas
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(schema))
+        {
+            continue;
+        }
+        if schema_has_table(catalog, connection, database, schema, table) {
+            continue;
+        }
+        let range = relation_range(statement, statement_start, relation);
+        diagnostics.push(SqlDiagnostic {
+            range,
+            severity: Severity::Warning,
+            message: format!(
+                "{}: {}.{}",
+                t!("query.diagnostic.unknown_table"),
+                schema,
+                table
+            ),
+        });
+    }
+    diagnostics
+}
+
+fn schema_has_table(
+    catalog: &CompletionCatalog,
+    connection: usize,
+    database: &str,
+    schema: &str,
+    table: &str,
+) -> bool {
+    catalog
+        .tables
+        .iter()
+        .find(|((loaded_connection, loaded_database), _)| {
+            *loaded_connection == connection && loaded_database.eq_ignore_ascii_case(database)
+        })
+        .is_some_and(|(_, tables)| {
+            tables.iter().any(|name| {
+                name.split_once('.')
+                    .is_some_and(|(known_schema, known_table)| {
+                        known_schema.eq_ignore_ascii_case(schema)
+                            && known_table.eq_ignore_ascii_case(table)
+                    })
+            })
+        })
+}
+
+fn catalog_table_in_other_schema(
+    catalog: &CompletionCatalog,
+    connection: usize,
+    database: &str,
+    table: &str,
+    selected_schema: Option<&str>,
+    default_schema: Option<&str>,
+) -> Option<String> {
+    let tables = catalog
+        .tables
+        .iter()
+        .find(|((loaded_connection, loaded_database), _)| {
+            *loaded_connection == connection && loaded_database.eq_ignore_ascii_case(database)
+        })?
+        .1;
+    tables.iter().find_map(|name| {
+        let (schema, object) = name.split_once('.')?;
+        (object.eq_ignore_ascii_case(table)
+            && !is_system_schema(schema)
+            && !selected_schema.is_some_and(|selected| selected.eq_ignore_ascii_case(schema))
+            && !default_schema.is_some_and(|default| default.eq_ignore_ascii_case(schema)))
+        .then(|| name.clone())
+    })
+}
+
+fn is_temp_or_variable(name: &str) -> bool {
+    name.starts_with('#') || name.starts_with('@')
+}
+
+fn is_system_schema(schema: &str) -> bool {
+    ["sys", "information_schema", "pg_catalog"]
+        .iter()
+        .any(|system| schema.eq_ignore_ascii_case(system))
+}
+
+fn relation_range(
+    statement: &str,
+    statement_start: usize,
+    relation: &RelationReference,
+) -> Range<usize> {
+    statement_start
+        + source_location_offset(statement, relation.table_start.0, relation.table_start.1)
+        ..statement_start
+            + source_location_offset(statement, relation.table_end.0, relation.table_end.1)
 }
 
 fn is_incomplete_at_caret(
@@ -189,6 +454,21 @@ fn unmodeled_tsql(statement: &str) -> bool {
         || words
             .windows(2)
             .any(|pair| pair[0] == "WITH" && pair[1] == "(")
+}
+
+fn source_location_offset(source: &str, line: u64, column: u64) -> usize {
+    let line_start = source
+        .split_inclusive('\n')
+        .take(line.saturating_sub(1) as usize)
+        .map(str::len)
+        .sum::<usize>();
+    let line_text = source.get(line_start..).unwrap_or_default();
+    line_start
+        + line_text
+            .chars()
+            .take(column.saturating_sub(1) as usize)
+            .map(char::len_utf8)
+            .sum::<usize>()
 }
 
 /// sqlparser includes `Line: n, Column: n` in parser errors. Convert its one-based character
@@ -430,5 +710,130 @@ mod tests {
                 "{dialect:?}: {statement}"
             );
         }
+    }
+
+    fn schema_catalog(loaded: bool) -> CompletionCatalog {
+        let mut catalog = CompletionCatalog::default();
+        catalog.schemas.insert(
+            (0, "appdb".into()),
+            vec!["dbo".into(), "CyD".into(), "sys".into(), "other".into()],
+        );
+        catalog.tables.insert(
+            (0, "appdb".into()),
+            vec![
+                "dbo.Users".into(),
+                "CyD.Matriz".into(),
+                "other.Elsewhere".into(),
+            ],
+        );
+        if loaded {
+            catalog.loaded_databases.insert((0, "appdb".into()));
+        }
+        catalog
+    }
+
+    fn schema_scope(selected: Option<&str>) -> CompletionScope {
+        CompletionScope {
+            connection_index: Some(0),
+            database: Some("appdb".into()),
+            schema: selected.map(str::to_string),
+            supports_schemas: true,
+            dialect: DriverDialect::SqlServer,
+            key_value: false,
+        }
+    }
+
+    #[test]
+    fn warns_for_an_unqualified_table_found_only_in_another_schema() {
+        let sql = "SELECT * FROM Matriz";
+        let diagnostics = diagnose(
+            sql,
+            DriverDialect::SqlServer,
+            &schema_catalog(true),
+            &schema_scope(Some("dbo")),
+            sql.len(),
+        );
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].severity, Severity::Warning);
+        assert_eq!(&sql[diagnostics[0].range.clone()], "Matriz");
+        assert!(diagnostics[0].message.contains("CyD.Matriz"));
+    }
+
+    #[test]
+    fn warns_for_a_missing_table_only_when_its_schema_is_loaded() {
+        let sql = "SELECT * FROM CyD.Missing";
+        let diagnostics = diagnose(
+            sql,
+            DriverDialect::SqlServer,
+            &schema_catalog(true),
+            &schema_scope(None),
+            sql.len(),
+        );
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(&sql[diagnostics[0].range.clone()], "Missing");
+        assert!(diagnostics[0].message.contains("CyD.Missing"));
+        assert!(
+            diagnose(
+                sql,
+                DriverDialect::SqlServer,
+                &schema_catalog(false),
+                &schema_scope(None),
+                sql.len()
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn known_default_and_selected_objects_are_quiet() {
+        for sql in ["SELECT * FROM Users", "SELECT * FROM CyD.Matriz"] {
+            assert!(
+                diagnose(
+                    sql,
+                    DriverDialect::SqlServer,
+                    &schema_catalog(true),
+                    &schema_scope(Some("CyD")),
+                    sql.len()
+                )
+                .is_empty(),
+                "{sql}"
+            );
+        }
+    }
+
+    #[test]
+    fn object_warnings_ignore_ctes_aliases_temps_system_schemas_functions_and_other_databases() {
+        let catalog = schema_catalog(true);
+        let scope = schema_scope(Some("dbo"));
+        for sql in [
+            "WITH Matriz AS (SELECT 1 AS Id) SELECT * FROM Matriz",
+            "SELECT * FROM dbo.Users AS Matriz",
+            "SELECT * FROM #Matriz",
+            "SELECT * FROM @Matriz",
+            "SELECT * FROM sys.Missing",
+            "SELECT * FROM INFORMATION_SCHEMA.Missing",
+            "SELECT * FROM pg_catalog.Missing",
+            "SELECT * FROM dbo.fn(1)",
+            "SELECT * FROM otherdb.CyD.Missing",
+        ] {
+            assert!(
+                diagnose(sql, DriverDialect::SqlServer, &catalog, &scope, sql.len()).is_empty(),
+                "{sql}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_table_ranges_use_ast_spans_after_multibyte_text() {
+        let sql = "SELECT N'café 😀' AS note FROM CyD.Missing";
+        let diagnostics = diagnose(
+            sql,
+            DriverDialect::SqlServer,
+            &schema_catalog(true),
+            &schema_scope(None),
+            sql.len(),
+        );
+        let warning = diagnostics.first().expect("missing table warning");
+        assert_eq!(&sql[warning.range.clone()], "Missing");
     }
 }
