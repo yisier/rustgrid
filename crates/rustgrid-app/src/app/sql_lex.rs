@@ -10,6 +10,8 @@
 
 use std::ops::Range;
 
+use rustgrid_core::DriverDialect;
+
 /// What a highlighted span is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TokenKind {
@@ -272,7 +274,17 @@ const KEYWORDS: &[&str] = &[
     "XOR",
 ];
 
-fn is_keyword(word: &str) -> bool {
+fn is_keyword(word: &str, dialect: DriverDialect) -> bool {
+    // `APPLY` is a SQL Server / Oracle join keyword (`CROSS APPLY` / `OUTER APPLY`), not a
+    // keyword in MySQL, PostgreSQL, SQLite, ClickHouse, or Db2.
+    if word.eq_ignore_ascii_case("APPLY")
+        && !matches!(
+            dialect,
+            DriverDialect::SqlServer | DriverDialect::Oracle | DriverDialect::Generic
+        )
+    {
+        return false;
+    }
     word.len() <= 17
         && KEYWORDS
             .binary_search_by(|keyword| {
@@ -281,6 +293,14 @@ fn is_keyword(word: &str) -> bool {
                     .cmp(word.bytes().map(|byte| byte.to_ascii_uppercase()))
             })
             .is_ok()
+}
+
+fn scan_dialect(mysql: bool) -> DriverDialect {
+    if mysql {
+        DriverDialect::Mysql
+    } else {
+        DriverDialect::Generic
+    }
 }
 
 fn is_word_byte(byte: u8) -> bool {
@@ -313,7 +333,8 @@ fn delimiter_starts(delimiter: &str, bytes: &[u8], at: usize) -> bool {
 
 /// Scan `sql`, reporting each coloured span in order. `mysql`: MySQL / MariaDB rules (`#`
 /// comments, backslash escapes and `"…"` strings; no dollar quoting).
-fn scan(sql: &str, mysql: bool, mut emit: impl FnMut(Range<usize>, Token)) {
+fn scan(sql: &str, dialect: DriverDialect, mut emit: impl FnMut(Range<usize>, Token)) {
+    let mysql = dialect == DriverDialect::Mysql;
     let bytes = sql.as_bytes();
     let len = bytes.len();
     let line_end = |from: usize| sql[from..].find('\n').map_or(len, |at| from + at);
@@ -456,7 +477,7 @@ fn scan(sql: &str, mysql: bool, mut emit: impl FnMut(Range<usize>, Token)) {
                     }
                     emit(start..end, Token::DelimiterCommand);
                     i = end;
-                } else if is_keyword(word) {
+                } else if is_keyword(word, dialect) {
                     emit(start..i, Token::Keyword);
                 } else if sql[i..].trim_start_matches([' ', '\t']).starts_with('(') {
                     emit(start..i, Token::Function);
@@ -467,10 +488,10 @@ fn scan(sql: &str, mysql: bool, mut emit: impl FnMut(Range<usize>, Token)) {
     }
 }
 
-/// The coloured spans of `sql`, for the editor (see [`scan`] for `mysql`).
-pub(crate) fn tokens(sql: &str, mysql: bool) -> Vec<(Range<usize>, TokenKind)> {
+/// The coloured spans of `sql`, for the editor (see [`scan`] for `dialect`).
+pub(crate) fn tokens(sql: &str, dialect: DriverDialect) -> Vec<(Range<usize>, TokenKind)> {
     let mut out = Vec::new();
-    scan(sql, mysql, |range, token| {
+    scan(sql, dialect, |range, token| {
         let kind = match token {
             Token::Keyword => TokenKind::Keyword,
             Token::Function => TokenKind::Function,
@@ -492,7 +513,7 @@ pub(crate) fn tokens(sql: &str, mysql: bool) -> Vec<(Range<usize>, TokenKind)> {
 pub(crate) fn prepare_for_server(sql: &str, mysql: bool) -> String {
     let mut out = String::with_capacity(sql.len());
     let mut from = 0;
-    scan(sql, mysql, |range, token| {
+    scan(sql, scan_dialect(mysql), |range, token| {
         let Token::Comment(comment) = token else {
             return;
         };
@@ -519,7 +540,7 @@ pub(crate) fn prepare_for_server(sql: &str, mysql: bool) -> String {
 pub(crate) fn has_code(sql: &str, mysql: bool) -> bool {
     let mut comments: Vec<Range<usize>> = Vec::new();
     let mut executable = false;
-    scan(sql, mysql, |range, token| {
+    scan(sql, scan_dialect(mysql), |range, token| {
         if matches!(token, Token::Comment(_) | Token::DelimiterCommand) {
             if mysql && sql[range.clone()].starts_with("/*!") {
                 executable = true;
@@ -549,7 +570,7 @@ pub(crate) fn has_code(sql: &str, mysql: bool) -> bool {
 /// so the `;` inside them do not cut it.
 pub(crate) fn split_script(sql: &str, mysql: bool) -> Vec<Range<usize>> {
     let mut events: Vec<(Range<usize>, Token)> = Vec::new();
-    scan(sql, mysql, |range, token| {
+    scan(sql, scan_dialect(mysql), |range, token| {
         if matches!(
             token,
             Token::Keyword | Token::Delimiter | Token::DelimiterCommand
@@ -634,7 +655,7 @@ mod tests {
     use super::*;
 
     fn comments(sql: &str, mysql: bool) -> Vec<&str> {
-        tokens(sql, mysql)
+        tokens(sql, scan_dialect(mysql))
             .into_iter()
             .filter(|(_, kind)| *kind == TokenKind::Comment)
             .map(|(range, _)| &sql[range])
@@ -687,7 +708,7 @@ mod tests {
     #[test]
     fn keywords_functions_strings_and_numbers_are_coloured() {
         let sql = "select count(*), 'x', 1.5e-3, @v from t";
-        let kinds: Vec<(&str, TokenKind)> = tokens(sql, true)
+        let kinds: Vec<(&str, TokenKind)> = tokens(sql, DriverDialect::Mysql)
             .into_iter()
             .map(|(range, kind)| (&sql[range], kind))
             .collect();
@@ -709,7 +730,7 @@ mod tests {
         // colours them; `GO` is the client-side batch separator, and the other entries are
         // T-SQL words the shared list was missing.
         let sql = "DBCC USEROPTIONS; GO\nMERGE INTO t USING s ON s.id = t.id\nWHEN MATCHED THEN UPDATE SET a = b;";
-        let kinds: Vec<(&str, TokenKind)> = tokens(sql, false)
+        let kinds: Vec<(&str, TokenKind)> = tokens(sql, DriverDialect::SqlServer)
             .into_iter()
             .map(|(range, kind)| (&sql[range], kind))
             .collect();
@@ -813,5 +834,48 @@ mod tests {
     fn keywords_are_sorted_for_the_binary_search() {
         assert!(KEYWORDS.windows(2).all(|pair| pair[0] < pair[1]));
         assert!(KEYWORDS.iter().all(|keyword| keyword.len() <= 17));
+    }
+
+    #[test]
+    fn apply_is_only_highlighted_as_keyword_in_dialects_that_support_it() {
+        let sql = "SELECT apply, apply(x) FROM t CROSS APPLY f(t.id)";
+        for dialect in [
+            DriverDialect::Mysql,
+            DriverDialect::Postgres,
+            DriverDialect::Sqlite,
+            DriverDialect::ClickHouse,
+            DriverDialect::Db2,
+        ] {
+            let keywords: Vec<_> = tokens(sql, dialect)
+                .into_iter()
+                .filter(|(_, kind)| *kind == TokenKind::Keyword)
+                .map(|(range, _)| &sql[range])
+                .collect();
+            assert_eq!(keywords, ["SELECT", "FROM", "CROSS"], "{dialect:?}");
+        }
+
+        let mysql_functions: Vec<_> = tokens(sql, DriverDialect::Mysql)
+            .into_iter()
+            .filter(|(_, kind)| *kind == TokenKind::Function)
+            .map(|(range, _)| &sql[range])
+            .collect();
+        assert_eq!(mysql_functions, ["apply", "f"]);
+
+        for dialect in [
+            DriverDialect::SqlServer,
+            DriverDialect::Oracle,
+            DriverDialect::Generic,
+        ] {
+            let keywords: Vec<_> = tokens(sql, dialect)
+                .into_iter()
+                .filter(|(_, kind)| *kind == TokenKind::Keyword)
+                .map(|(range, _)| &sql[range])
+                .collect();
+            assert_eq!(
+                keywords,
+                ["SELECT", "apply", "apply", "FROM", "CROSS", "APPLY"],
+                "{dialect:?}"
+            );
+        }
     }
 }

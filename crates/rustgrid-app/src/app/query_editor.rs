@@ -489,8 +489,8 @@ impl AppView {
         let id = query.id;
         let skipped = query.skipped_statements;
         let ran = query.results.len();
-        let mysql = self.query_uses_hash_comments(query_index);
-        let (text, spans) = query_info_text(query, mysql);
+        let dialect = self.query_dialect(query_index);
+        let (text, spans) = query_info_text(query, dialect);
         let theme = self.theme;
         let decorations = info_decorations(&spans, theme, cx);
         let editor = self
@@ -648,7 +648,7 @@ fn error_focus(error: &str) -> Option<std::ops::Range<usize>> {
 fn batch_info_text(
     query: &QueryTab,
     batch: &BatchQuery,
-    mysql: bool,
+    dialect: rustgrid_core::DriverDialect,
 ) -> (String, Vec<(std::ops::Range<usize>, InfoSpan)>) {
     let mut out = String::new();
     let mut spans = Vec::new();
@@ -678,7 +678,7 @@ fn batch_info_text(
     if !script.is_empty() {
         let start = out.len();
         out.push_str(script);
-        for (range, kind) in sql_lex::tokens(script, mysql) {
+        for (range, kind) in sql_lex::tokens(script, dialect) {
             spans.push((start + range.start..start + range.end, InfoSpan::Sql(kind)));
         }
         out.push('\n');
@@ -746,10 +746,10 @@ pub(super) fn batch_state_label(state: BatchTargetState) -> String {
 /// its outcome (rows, affected rows or the error, in red) and its time; plus the spans to colour.
 fn query_info_text(
     query: &QueryTab,
-    mysql: bool,
+    dialect: rustgrid_core::DriverDialect,
 ) -> (String, Vec<(std::ops::Range<usize>, InfoSpan)>) {
     if let Some(batch) = &query.batch {
-        return batch_info_text(query, batch, mysql);
+        return batch_info_text(query, batch, dialect);
     }
     let mut out = String::new();
     let mut spans = Vec::new();
@@ -771,7 +771,7 @@ fn query_info_text(
         let statement = result.statement.trim();
         let statement_start = out.len();
         out.push_str(statement);
-        for (range, kind) in sql_lex::tokens(statement, mysql) {
+        for (range, kind) in sql_lex::tokens(statement, dialect) {
             spans.push((
                 statement_start + range.start..statement_start + range.end,
                 InfoSpan::Sql(kind),
@@ -856,9 +856,8 @@ impl AppView {
         }
     }
 
-    /// Whether query tab `index` runs against MySQL / MariaDB, where `#` also starts a comment
-    /// (so the comment toggle removes it).
-    pub(super) fn query_uses_hash_comments(&self, index: usize) -> bool {
+    /// The SQL dialect of query tab `index` (or the first target's dialect for a group query).
+    pub(super) fn query_dialect(&self, index: usize) -> rustgrid_core::DriverDialect {
         self.queries
             .get(index)
             .and_then(|tab| {
@@ -869,9 +868,14 @@ impl AppView {
                         .and_then(|target| target.connection_index)
                 })
             })
-            .is_some_and(|connection| {
-                self.driver_dialect(connection) == rustgrid_core::DriverDialect::Mysql
-            })
+            .map(|connection| self.driver_dialect(connection))
+            .unwrap_or_default()
+    }
+
+    /// Whether query tab `index` runs against MySQL / MariaDB, where `#` also starts a comment
+    /// (so the comment toggle removes it).
+    pub(super) fn query_uses_hash_comments(&self, index: usize) -> bool {
+        self.query_dialect(index) == rustgrid_core::DriverDialect::Mysql
     }
 
     /// The toolbar's run timer: live while the query runs, then how long the last run took.

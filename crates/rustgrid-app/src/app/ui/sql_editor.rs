@@ -198,6 +198,13 @@ impl SqlEditor {
         self
     }
 
+    /// Set the SQL dialect used for syntax highlighting and statement splitting.
+    pub(crate) fn dialect(mut self, dialect: DriverDialect) -> Self {
+        self.dialect = dialect;
+        self.mysql = dialect == DriverDialect::Mysql;
+        self
+    }
+
     pub(crate) fn on_change(mut self, callback: SqlEditorChange) -> Self {
         self.on_change = Some(callback);
         self
@@ -276,6 +283,10 @@ impl SqlEditor {
 
     /// Share the completion scope with the provider, so [`SqlEditor::set_scope`] can re-scope it.
     pub(crate) fn scope(mut self, scope: Arc<RwLock<CompletionScope>>) -> Self {
+        if let Ok(guard) = scope.read() {
+            self.dialect = guard.dialect;
+            self.mysql = guard.dialect == DriverDialect::Mysql;
+        }
         self.scope = Some(scope);
         self
     }
@@ -309,7 +320,7 @@ impl SqlEditor {
         if dialect_changed {
             self.dialect = dialect;
         }
-        if mysql != self.mysql || language_changed {
+        if mysql != self.mysql || dialect_changed || language_changed {
             self.mysql = mysql;
             self.refresh_highlights(cx);
         }
@@ -659,7 +670,7 @@ impl SqlEditor {
                 })
                 .collect()
         } else {
-            crate::app::sql_lex::tokens(&text, self.mysql)
+            crate::app::sql_lex::tokens(&text, self.dialect)
                 .into_iter()
                 .filter_map(|(range, kind)| {
                     let style = match kind {
@@ -1982,5 +1993,35 @@ mod tests {
             (height - 464.0).abs() < 2.0,
             "the script area should take the panel's remaining height, measured {height}"
         );
+    }
+
+    #[gpui_kit::test]
+    fn scope_and_dialect_initialize_mysql_highlighting_before_first_render(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let scope = Arc::new(RwLock::new(CompletionScope {
+            dialect: DriverDialect::Mysql,
+            ..Default::default()
+        }));
+        let scoped = cx.update(|cx| cx.new(|cx| SqlEditor::new(cx).scope(scope)));
+        scoped.read_with(cx, |editor, _| {
+            assert_eq!(editor.dialect, DriverDialect::Mysql);
+            assert!(editor.mysql);
+        });
+
+        let mysql_preview =
+            cx.update(|cx| cx.new(|cx| SqlEditor::new(cx).dialect(DriverDialect::Mysql)));
+        mysql_preview.read_with(cx, |editor, _| {
+            assert_eq!(editor.dialect, DriverDialect::Mysql);
+            assert!(editor.mysql);
+        });
+
+        let mssql_preview =
+            cx.update(|cx| cx.new(|cx| SqlEditor::new(cx).dialect(DriverDialect::SqlServer)));
+        mssql_preview.read_with(cx, |editor, _| {
+            assert_eq!(editor.dialect, DriverDialect::SqlServer);
+            assert!(!editor.mysql);
+        });
     }
 }
