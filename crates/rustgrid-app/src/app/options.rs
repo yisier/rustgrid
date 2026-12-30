@@ -431,6 +431,7 @@ impl AppView {
         self.options_preserve_object_search = self.preserve_object_search;
         self.options_restore_session = self.restore_session;
         self.options_single_click_open = self.single_click_open;
+        self.options_tree_group_schemas = self.tree_group_schemas;
         self.options_stop_on_error = self.stop_on_error;
         self.options_update_source = self.update_source;
         self.options_data_dir = self.config.root().display().to_string();
@@ -1066,6 +1067,9 @@ impl AppView {
         self.preserve_object_search = self.options_preserve_object_search;
         self.restore_session = self.options_restore_session;
         self.single_click_open = self.options_single_click_open;
+        if self.options_tree_group_schemas != self.tree_group_schemas {
+            self.set_tree_group_schemas(self.options_tree_group_schemas, cx);
+        }
         self.stop_on_error = self.options_stop_on_error;
         self.update_source = self.options_update_source;
         // The 编辑器 settings reach the editors that are already open, not only the next one: the
@@ -1866,6 +1870,29 @@ impl AppView {
                     .child(
                         toggle_row(
                             theme,
+                            "options-tree-group-schemas",
+                            t!("options.general.tree_group_schemas").to_string(),
+                            Some(t!("options.general.tree_group_schemas_hint").to_string()),
+                            self.options_tree_group_schemas,
+                            true,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            self.copy_label_menu(
+                                t!("options.general.tree_group_schemas").to_string(),
+                                cx,
+                            ),
+                        )
+                        .on_click(cx.listener(
+                            |this, _event, _window, cx| {
+                                this.options_tree_group_schemas = !this.options_tree_group_schemas;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        toggle_row(
+                            theme,
                             "options-preserve-object-search",
                             t!("options.general.preserve_object_search").to_string(),
                             Some(t!("options.general.preserve_object_search_hint").to_string()),
@@ -2473,6 +2500,7 @@ impl AppView {
             || self.options_preserve_object_search != self.preserve_object_search
             || self.options_restore_session != self.restore_session
             || self.options_single_click_open != self.single_click_open
+            || self.options_tree_group_schemas != self.tree_group_schemas
             || self.options_stop_on_error != self.stop_on_error
             || self.options_data_dir_changed()
             || self
@@ -2480,6 +2508,18 @@ impl AppView {
                 .trim()
                 .parse::<u32>()
                 .is_ok_and(|limit| limit != self.max_statements_per_run)
+    }
+
+    /// Switch between grouping objects by schema and one flat list of qualified names. Persists at
+    /// once, like the sidebar button that calls it; an unchanged value does nothing.
+    pub(super) fn set_tree_group_schemas(&mut self, group: bool, cx: &mut Context<'_, Self>) {
+        if self.tree_group_schemas == group {
+            return;
+        }
+        self.tree_group_schemas = group;
+        self.tree_grouping_changed(cx);
+        self.persist_settings();
+        cx.notify();
     }
 
     /// Restore one page's staged options to their built-in defaults. Nothing is applied until
@@ -2490,6 +2530,7 @@ impl AppView {
                 self.options_language = detect_system_language();
                 self.options_restore_session = true;
                 self.options_single_click_open = false;
+                self.options_tree_group_schemas = true;
                 self.options_preserve_object_search = true;
                 self.restore_default_data_dir(cx);
                 self.sync_language_combo(cx);

@@ -3059,6 +3059,9 @@ pub struct AppView {
     /// Whether the table designer's field list shows each column's default value. Set from the 表格
     /// page of the Options window; on by default.
     designer_show_defaults: bool,
+    /// Whether the connection tree groups objects by schema (on, the default) or lists every
+    /// schema's objects together under qualified names (Options → General; the sidebar button).
+    tree_group_schemas: bool,
     /// Whether a single changed cell saves itself when its edit is left. Set from the 数据 page
     /// of the Options window; on by default.
     grid_auto_save: bool,
@@ -3236,6 +3239,8 @@ pub struct AppView {
     options_restore_session: bool,
     /// The staged 常规 page toggle (single-click opens objects), applied on OK.
     options_single_click_open: bool,
+    /// The staged 常规 page toggle (group objects by schema), applied on OK.
+    options_tree_group_schemas: bool,
     /// The staged 数据 page data directory, applied on OK. Empty means no valid value.
     options_data_dir: String,
     /// The 数据 page's editable data-directory field.
@@ -4150,6 +4155,7 @@ impl AppView {
             grid_show_comments: settings.grid_show_comments,
             grid_show_types: settings.grid_show_types,
             designer_show_defaults: settings.designer_show_defaults,
+            tree_group_schemas: settings.tree_group_schemas,
             grid_auto_save: settings.grid_auto_save,
             grid_field_layouts: settings.grid_field_layouts.clone(),
             object_list_layouts: settings.object_list_layouts.clone(),
@@ -4318,6 +4324,7 @@ impl AppView {
             options_preserve_object_search: settings.preserve_object_search,
             options_restore_session: settings.restore_session,
             options_single_click_open: settings.single_click_open,
+            options_tree_group_schemas: settings.tree_group_schemas,
             options_data_dir: data_dir,
             options_data_dir_input: None,
             options_data_dir_error: None,
@@ -4807,6 +4814,7 @@ impl AppView {
             grid_show_comments: self.grid_show_comments,
             grid_show_types: self.grid_show_types,
             designer_show_defaults: self.designer_show_defaults,
+            tree_group_schemas: self.tree_group_schemas,
             grid_auto_save: self.grid_auto_save,
             sync_hide_same: self.sync.hide_same,
             shortcuts: self.shortcuts.clone(),

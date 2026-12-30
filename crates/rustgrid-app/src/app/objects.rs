@@ -85,6 +85,8 @@ struct ObjectRenderData {
     /// Whether the engine is schema-qualified (SQL Server/PostgreSQL). When true, objects are only
     /// listed once a schema is selected.
     supports_schemas: bool,
+    /// Whether every schema's objects are listed together under their qualified names.
+    flat_schemas: bool,
     tables: Option<Loadable<Rc<Vec<rustgrid_core::TableInfo>>>>,
     table_statuses: Option<Rc<Vec<(String, rustgrid_core::TableStatus)>>>,
     routines: Option<Loadable<Rc<Vec<RoutineInfo>>>>,
@@ -107,6 +109,7 @@ struct PreparedKey {
     database_index: usize,
     category: Category,
     schema: Option<String>,
+    flat_schemas: bool,
     query: String,
     key_value: bool,
     mode: ViewMode,
@@ -188,11 +191,12 @@ fn table_sort_key(
     table: &rustgrid_core::TableInfo,
     status: Option<&rustgrid_core::TableStatus>,
     column: ObjectDetailColumn,
+    flat: bool,
 ) -> SortKey {
     let yes = t!("common.yes").to_string();
     let no = t!("common.no").to_string();
     match column {
-        ObjectDetailColumn::Name => SortKey::text(&object_display(&table.name)),
+        ObjectDetailColumn::Name => SortKey::text(object_label(&table.name, flat)),
         ObjectDetailColumn::AutoIncrement => {
             SortKey::number(status.and_then(|s| s.auto_increment).map(|v| v as f64))
         }
@@ -215,9 +219,10 @@ fn table_column_text(
     column: ObjectDetailColumn,
     table: &rustgrid_core::TableInfo,
     status: Option<&rustgrid_core::TableStatus>,
+    flat: bool,
 ) -> String {
     match column {
-        ObjectDetailColumn::Name => object_display(&table.name),
+        ObjectDetailColumn::Name => object_label(&table.name, flat).to_string(),
         ObjectDetailColumn::AutoIncrement => status
             .and_then(|status| status.auto_increment)
             .map(|value| value.to_string())
@@ -257,6 +262,7 @@ fn fit_table_detail_widths(
     entries: &[(usize, Option<usize>)],
     statuses: Option<&[(String, rustgrid_core::TableStatus)]>,
     columns: &[ObjectDetailColumn],
+    flat: bool,
 ) -> Vec<f32> {
     let mut longest: Vec<f32> = columns
         .iter()
@@ -278,7 +284,7 @@ fn fit_table_detail_widths(
             } else {
                 0.0
             };
-            let text = table_column_text(*column, table, status);
+            let text = table_column_text(*column, table, status, flat);
             longest[column_index] =
                 longest[column_index].max(ui::approx_text_width(&text) + icon_room);
         }
@@ -349,6 +355,7 @@ fn fit_key_detail_widths(
 fn fit_routine_detail_widths(
     routines: &[RoutineInfo],
     entries: &[(usize, Option<usize>)],
+    flat: bool,
 ) -> Vec<f32> {
     let yes = t!("common.yes").to_string();
     let no = t!("common.no").to_string();
@@ -361,7 +368,8 @@ fn fit_routine_detail_widths(
     ];
     for &(index, _) in entries {
         let routine = &routines[index];
-        longest[0] = longest[0].max(ui::approx_text_width(object_bare_name(&routine.name)) + 30.0);
+        longest[0] =
+            longest[0].max(ui::approx_text_width(object_label(&routine.name, flat)) + 30.0);
         longest[1] = longest[1].max(ui::approx_text_width(
             &routine.modified.clone().unwrap_or_default(),
         ));
@@ -387,6 +395,7 @@ fn fit_routine_detail_widths(
 fn fit_sequence_detail_widths(
     sequences: &[rustgrid_core::SequenceInfo],
     entries: &[(usize, Option<usize>)],
+    flat: bool,
 ) -> Vec<f32> {
     let dash = "—".to_string();
     let number = |value: Option<i128>| {
@@ -409,7 +418,8 @@ fn fit_sequence_detail_widths(
     ];
     for &(index, _) in entries {
         let sequence = &sequences[index];
-        longest[0] = longest[0].max(ui::approx_text_width(object_bare_name(&sequence.name)) + 30.0);
+        longest[0] =
+            longest[0].max(ui::approx_text_width(object_label(&sequence.name, flat)) + 30.0);
         longest[1] = longest[1].max(ui::approx_text_width(&sequence.data_type));
         longest[2] = longest[2].max(ui::approx_text_width(&number(sequence.start)));
         longest[3] = longest[3].max(ui::approx_text_width(&number(sequence.minimum)));
@@ -506,7 +516,7 @@ fn key_preview(status: Option<&rustgrid_core::TableStatus>) -> String {
 }
 
 /// The sort value of one Functions 详细列表 cell: 名 / 修改日期 / 函数类型 / 决定性 / 注释.
-fn routine_sort_key(routine: &RoutineInfo, column: usize) -> SortKey {
+fn routine_sort_key(routine: &RoutineInfo, column: usize, flat: bool) -> SortKey {
     let yes = t!("common.yes").to_string();
     let no = t!("common.no").to_string();
     match column {
@@ -514,13 +524,13 @@ fn routine_sort_key(routine: &RoutineInfo, column: usize) -> SortKey {
         2 => SortKey::text(routine.kind.sql_name()),
         3 => SortKey::text(if routine.deterministic { &yes } else { &no }),
         4 => SortKey::text(&single_line(&routine.comment)),
-        _ => SortKey::text(&object_display(&routine.name)),
+        _ => SortKey::text(object_label(&routine.name, flat)),
     }
 }
 
 /// The sort value of one Sequences 详细列表 cell: 名称 / 数据类型 / 起始值 / 最小值 / 最大值 /
 /// 步长 / 缓存 / 循环 / 已存储值.
-fn sequence_sort_key(sequence: &rustgrid_core::SequenceInfo, column: usize) -> SortKey {
+fn sequence_sort_key(sequence: &rustgrid_core::SequenceInfo, column: usize, flat: bool) -> SortKey {
     let yes = t!("common.yes").to_string();
     let no = t!("common.no").to_string();
     let as_number = |value: Option<i128>| SortKey::number(value.map(|v| v as f64));
@@ -533,7 +543,7 @@ fn sequence_sort_key(sequence: &rustgrid_core::SequenceInfo, column: usize) -> S
         6 => as_number(sequence.cache),
         7 => SortKey::text(if sequence.cycle { &yes } else { &no }),
         8 => as_number(sequence.last_value),
-        _ => SortKey::text(&object_display(&sequence.name)),
+        _ => SortKey::text(object_label(&sequence.name, flat)),
     }
 }
 
@@ -557,6 +567,12 @@ pub(super) fn object_bare_name(name: &str) -> &str {
 /// prefill the bare name rather than the internal `schema.object` identity.
 pub(super) fn object_display(name: &str) -> String {
     object_bare_name(name).to_string()
+}
+
+/// The name an object list shows: the bare name, or the qualified one when the list mixes every
+/// schema's objects (`flat`), where the bare name alone would be ambiguous.
+fn object_label(name: &str, flat: bool) -> &str {
+    if flat { name } else { object_bare_name(name) }
 }
 
 /// Wrap an object row/tile so it publishes its window-space rectangle for the marquee.
@@ -2054,6 +2070,14 @@ impl AppView {
 }
 
 impl ObjectPane {
+    fn display_name(&self, name: &str) -> String {
+        let flat = self
+            .prepared
+            .as_ref()
+            .is_some_and(|prepared| prepared.key.flat_schemas);
+        object_label(name, flat).to_string()
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         app: WeakEntity<AppView>,
@@ -2120,6 +2144,7 @@ impl ObjectPane {
             database_index: self.database_index,
             category: self.category,
             schema: data.schema.clone(),
+            flat_schemas: data.flat_schemas,
             query: query.to_string(),
             key_value: self.key_value,
             mode: data.mode,
@@ -2144,6 +2169,7 @@ impl ObjectPane {
             let mut grid_width = ui::GRID_ITEM_WIDTH;
             let mut detail_widths: Vec<f32> = Vec::new();
             let schema = key.schema.as_deref();
+            let flat = key.flat_schemas;
             let query = key.query.as_str();
             match self.category {
                 Category::Functions => {
@@ -2160,12 +2186,12 @@ impl ObjectPane {
                             .collect();
                         let sort = self.routine_sort;
                         sort.sort_by(&mut order, |&index| {
-                            routine_sort_key(&routines[index], sort.column)
+                            routine_sort_key(&routines[index], sort.column, flat)
                         });
                         let longest = order
                             .iter()
                             .map(|&index| {
-                                ui::approx_text_width(object_bare_name(&routines[index].name))
+                                ui::approx_text_width(object_label(&routines[index].name, flat))
                             })
                             .fold(0.0, f32::max);
                         grid_width = ui::grid_item_width(longest);
@@ -2175,7 +2201,7 @@ impl ObjectPane {
                             .map(|&(index, _)| routines[index].name.clone())
                             .collect();
                         if data.mode == ViewMode::Detail {
-                            detail_widths = fit_routine_detail_widths(routines, &entries);
+                            detail_widths = fit_routine_detail_widths(routines, &entries, flat);
                         }
                     }
                 }
@@ -2193,12 +2219,12 @@ impl ObjectPane {
                             .collect();
                         let sort = self.sequence_sort;
                         sort.sort_by(&mut order, |&index| {
-                            sequence_sort_key(&sequences[index], sort.column)
+                            sequence_sort_key(&sequences[index], sort.column, flat)
                         });
                         let longest = order
                             .iter()
                             .map(|&index| {
-                                ui::approx_text_width(object_bare_name(&sequences[index].name))
+                                ui::approx_text_width(object_label(&sequences[index].name, flat))
                             })
                             .fold(0.0, f32::max);
                         grid_width = ui::grid_item_width(longest);
@@ -2208,7 +2234,7 @@ impl ObjectPane {
                             .map(|&(index, _)| sequences[index].name.clone())
                             .collect();
                         if data.mode == ViewMode::Detail {
-                            detail_widths = fit_sequence_detail_widths(sequences, &entries);
+                            detail_widths = fit_sequence_detail_widths(sequences, &entries, flat);
                         }
                     }
                 }
@@ -2261,7 +2287,7 @@ impl ObjectPane {
                                             .map(|(_, s)| s)
                                     },
                                 );
-                                table_sort_key(table, status, sort.column)
+                                table_sort_key(table, status, sort.column, flat)
                             });
                         }
                         entries = order
@@ -2279,7 +2305,7 @@ impl ObjectPane {
                         let longest = entries
                             .iter()
                             .map(|&(index, _)| {
-                                ui::approx_text_width(object_bare_name(&tables[index].name))
+                                ui::approx_text_width(object_label(&tables[index].name, flat))
                             })
                             .fold(0.0, f32::max);
                         grid_width = ui::grid_item_width(longest);
@@ -2291,6 +2317,7 @@ impl ObjectPane {
                                 &entries,
                                 statuses,
                                 &data.table_columns,
+                                flat,
                             );
                         }
                     }
@@ -2329,7 +2356,11 @@ impl ObjectPane {
         let theme = self.theme;
         // A schema-qualified engine lists nothing until a schema is selected: showing every
         // schema's objects would look like the schema was never opened.
-        if data.supports_schemas && data.schema.is_none() && self.category != Category::Queries {
+        if data.supports_schemas
+            && !data.flat_schemas
+            && data.schema.is_none()
+            && self.category != Category::Queries
+        {
             self.visible_keys = Rc::new(Vec::new());
             return object_message(theme.text_muted, t!("object.select_schema").to_string());
         }
@@ -2744,7 +2775,7 @@ impl ObjectPane {
         let connection_index = self.connection_index;
         let database_index = self.database_index;
         let name = table.name.clone();
-        let label_name = object_display(&name);
+        let label_name = self.display_name(&name);
         let hit_key = name.clone();
         let open_name = name.clone();
         let menu_name = name.clone();
@@ -2880,7 +2911,7 @@ impl ObjectPane {
         let connection_index = self.connection_index;
         let database_index = self.database_index;
         let name = table.name.clone();
-        let label_name = object_display(&name);
+        let label_name = self.display_name(&name);
         let hit_key = name.clone();
         let open_name = name.clone();
         let menu_name = name.clone();
@@ -2993,7 +3024,8 @@ impl ObjectPane {
                 }
                 continue;
             }
-            let text = table_column_text(column, table, status);
+            // The Name cell is drawn above, so the label style does not matter here.
+            let text = table_column_text(column, table, status, false);
             row = row.child(
                 div()
                     .w(px(width))
@@ -3066,7 +3098,7 @@ impl ObjectPane {
         let connection_index = self.connection_index;
         let database_index = self.database_index;
         let name = table.name.clone();
-        let label_name = object_display(&name);
+        let label_name = self.display_name(&name);
         let hit_key = name.clone();
         let open_name = name.clone();
         let menu_name = name.clone();
@@ -3248,7 +3280,7 @@ impl ObjectPane {
         let connection_index = self.connection_index;
         let database_index = self.database_index;
         let name = routine.name.clone();
-        let label_name = object_display(&name);
+        let label_name = self.display_name(&name);
         let hit_key = name.clone();
         let open_name = name.clone();
         let menu_name = name.clone();
@@ -3410,7 +3442,7 @@ impl ObjectPane {
         let connection_index = self.connection_index;
         let database_index = self.database_index;
         let name = routine.name.clone();
-        let label_name = object_display(&name);
+        let label_name = self.display_name(&name);
         let hit_key = name.clone();
         let open_name = name.clone();
         let menu_name = name.clone();
@@ -3969,7 +4001,7 @@ impl ObjectPane {
         let connection_index = self.connection_index;
         let database_index = self.database_index;
         let name = sequence.name.clone();
-        let label_name = object_display(&name);
+        let label_name = self.display_name(&name);
         let hit_key = name.clone();
         let open_name = name.clone();
         let menu_name = name.clone();
@@ -4111,7 +4143,7 @@ impl ObjectPane {
         let connection_index = self.connection_index;
         let database_index = self.database_index;
         let name = sequence.name.clone();
-        let label_name = object_display(&name);
+        let label_name = self.display_name(&name);
         let hit_key = name.clone();
         let open_name = name.clone();
         let menu_name = name.clone();
@@ -4391,6 +4423,7 @@ impl Render for ObjectPane {
             mode,
             selected,
             supports_schemas,
+            flat_schemas,
             table_columns,
             table_sort,
         ) = {
@@ -4442,6 +4475,7 @@ impl Render for ObjectPane {
                 app.objects_selection.items().into_iter().collect();
             let supports_schemas =
                 app.driver_supports(self.connection_index, DriverCapability::Schemas);
+            let flat_schemas = app.lists_schemas_flat(self.connection_index);
             let table_columns = match self.category {
                 Category::Views => view_columns(),
                 Category::Tables if !self.key_value => app.object_table_visible_columns(),
@@ -4460,6 +4494,7 @@ impl Render for ObjectPane {
                 mode,
                 selected,
                 supports_schemas,
+                flat_schemas,
                 table_columns,
                 table_sort,
             )
@@ -4471,6 +4506,7 @@ impl Render for ObjectPane {
                 mode,
                 schema: self.schema.clone(),
                 supports_schemas,
+                flat_schemas,
                 tables,
                 table_statuses,
                 routines,

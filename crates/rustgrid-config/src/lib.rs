@@ -15,7 +15,7 @@ const CURRENT_VERSION: u32 = 3;
 /// loading one drops that old default (a value the user chose differently is kept).
 const DROP_OLD_QUERY_TIMEOUT_BEFORE: u32 = 3;
 const PROFILES_FILE: &str = "connections.json";
-const SETTINGS_VERSION: u32 = 23;
+const SETTINGS_VERSION: u32 = 24;
 const SETTINGS_FILE: &str = "settings.json";
 /// The settings version that introduced 保留对象搜索 as a deliberate choice. Files written before
 /// it kept the old `false` default, so loading turns the switch on once; a file that version or
@@ -388,6 +388,9 @@ struct SettingsFile {
     /// Whether the table designer's field list shows each column's default value (on by default).
     #[serde(default = "default_true")]
     designer_show_defaults: bool,
+    /// Group the connection tree's objects by schema (on by default).
+    #[serde(default = "default_true")]
+    tree_group_schemas: bool,
     /// Save a single changed cell as soon as the edit is left (on by default).
     #[serde(default = "default_true")]
     grid_auto_save: bool,
@@ -555,6 +558,9 @@ pub struct AppSettings {
     pub grid_show_types: bool,
     /// Whether the table designer's field list shows each column's default value.
     pub designer_show_defaults: bool,
+    /// Whether the connection tree shows a schema level above each schema's objects (on), or lists
+    /// every schema's objects together under qualified names (off).
+    pub tree_group_schemas: bool,
     /// Whether a single changed cell is saved as soon as the edit is left (arrow keys, Enter,
     /// Tab, a click elsewhere). Off: every change waits for Save, like a multi-cell edit.
     pub grid_auto_save: bool,
@@ -615,6 +621,7 @@ impl Default for AppSettings {
             grid_show_comments: true,
             grid_show_types: true,
             designer_show_defaults: true,
+            tree_group_schemas: true,
             grid_auto_save: true,
             sync_hide_same: true,
             shortcuts: BTreeMap::new(),
@@ -1066,6 +1073,7 @@ impl ConfigStore {
             grid_show_comments: file.grid_show_comments,
             grid_show_types: file.grid_show_types,
             designer_show_defaults: file.designer_show_defaults,
+            tree_group_schemas: file.tree_group_schemas,
             grid_auto_save: file.grid_auto_save,
             sync_hide_same: file.sync_hide_same,
             shortcuts: fold_legacy_shortcuts(
@@ -1115,6 +1123,7 @@ impl ConfigStore {
             grid_show_comments: settings.grid_show_comments,
             grid_show_types: settings.grid_show_types,
             designer_show_defaults: settings.designer_show_defaults,
+            tree_group_schemas: settings.tree_group_schemas,
             grid_auto_save: settings.grid_auto_save,
             sync_hide_same: settings.sync_hide_same,
             shortcuts: settings.shortcuts.clone(),
@@ -1686,6 +1695,28 @@ mod tests {
             serde_json::from_str(r#"{ "version": 22, "designer_show_defaults": false }"#)
                 .expect("parse v22");
         assert!(!chosen.designer_show_defaults);
+    }
+
+    #[test]
+    fn tree_group_schemas_defaults_on_and_keeps_a_saved_choice() {
+        // Older files without the field group objects by schema, as before.
+        let older: SettingsFile = serde_json::from_str(r#"{ "version": 23 }"#).expect("parse v23");
+        assert!(older.tree_group_schemas);
+
+        let chosen: SettingsFile =
+            serde_json::from_str(r#"{ "version": 24, "tree_group_schemas": false }"#)
+                .expect("parse v24");
+        assert!(!chosen.tree_group_schemas);
+
+        let dir = temp_dir("tree-group-schemas");
+        let store = ConfigStore::with_root(&dir);
+        let mut settings = AppSettings::default();
+        assert!(settings.tree_group_schemas);
+        settings.tree_group_schemas = false;
+        store.save_settings(&settings).expect("save settings");
+        let loaded = store.load_settings().expect("load settings");
+        assert!(!loaded.tree_group_schemas);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

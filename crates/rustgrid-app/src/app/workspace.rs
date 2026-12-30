@@ -286,6 +286,8 @@ impl AppView {
                 continue;
             };
             let mut load = false;
+            let mut load_schemas = false;
+            let supports_schemas = self.driver_supports(index, DriverCapability::Schemas);
             if let Some(node) = self.connections.get_mut(index)
                 && let Loadable::Loaded(databases) = &mut node.databases
                 && let Some(database) = databases.get_mut(database_index)
@@ -294,6 +296,16 @@ impl AppView {
                 database.opened = true;
                 database.expanded = true;
                 load = matches!(database.tables, Loadable::Idle | Loadable::Failed(_));
+                load_schemas = supports_schemas
+                    && (database.schemas.is_none()
+                        || matches!(database.schemas, Some(Loadable::Idle | Loadable::Failed(_))));
+            } else if let Some(node) = self.connections.get_mut(index)
+                && let Loadable::Loaded(databases) = &mut node.databases
+                && let Some(database) = databases.get_mut(database_index)
+            {
+                load_schemas = supports_schemas
+                    && (database.schemas.is_none()
+                        || matches!(database.schemas, Some(Loadable::Idle | Loadable::Failed(_))));
             }
             if load {
                 self.load_tables(
@@ -304,10 +316,19 @@ impl AppView {
                     cx,
                 );
             }
+            if load_schemas {
+                self.load_schemas(
+                    index,
+                    database_index,
+                    connection.clone(),
+                    wanted.database.clone(),
+                    cx,
+                );
+            }
         }
         if let Some(current) = current
             && let Some(database_index) = self.database_index_by_name(index, &current.database)
-            && !self.driver_supports(index, DriverCapability::Schemas)
+            && (!self.driver_supports(index, DriverCapability::Schemas) || !self.tree_group_schemas)
         {
             self.open_object_pane(index, database_index, None, Category::Tables, cx);
             self.tree_pane.update(cx, |tree, _| {
