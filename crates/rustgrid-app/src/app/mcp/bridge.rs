@@ -15,11 +15,7 @@ use tokio::{
 };
 
 use super::host::{AgentHandle, AgentState};
-use crate::{
-    app::AppView,
-    runtime::Runtime,
-    session::{ConnectionNode, ConnectionStatus},
-};
+use crate::{app::AppView, runtime::Runtime, session::ConnectionStatus};
 
 const AGENT_STREAM_BYTES: usize = 256 * 1024;
 const AGENT_QUEUE: usize = 32;
@@ -130,11 +126,13 @@ impl BridgeManager {
         .detach();
     }
 
-    pub fn reconcile(&mut self, nodes: &[ConnectionNode], runtime: &Runtime, handler: AgentHandle) {
-        let chosen = targets(nodes.iter().map(|node| {
-            let open = matches!(node.status, ConnectionStatus::Connected(_));
-            (&node.profile.settings, open)
-        }));
+    pub fn reconcile(
+        &mut self,
+        connections: &[(ConnectionOptions, bool)],
+        runtime: &Runtime,
+        handler: AgentHandle,
+    ) {
+        let chosen = targets(connections.iter().map(|(settings, open)| (settings, *open)));
         self.entries.retain(|key, entry| {
             if chosen.contains_key(key) {
                 true
@@ -235,8 +233,12 @@ impl BridgeManager {
 }
 
 impl AgentState {
-    pub(super) fn reconcile_bridges(&mut self, nodes: &[ConnectionNode], runtime: &Runtime) {
-        self.bridges.reconcile(nodes, runtime, self.handle());
+    pub(super) fn reconcile_bridges(
+        &mut self,
+        connections: &[(ConnectionOptions, bool)],
+        runtime: &Runtime,
+    ) {
+        self.bridges.reconcile(connections, runtime, self.handle());
     }
     pub(super) fn bridge_infos(&self) -> Vec<BridgeInfo> {
         self.bridges.infos()
@@ -251,7 +253,16 @@ impl AgentState {
 
 impl AppView {
     pub(in crate::app) fn reconcile_mcp_bridges(&mut self) {
-        self.mcp.reconcile_bridges(&self.connections, &self.runtime);
+        let connections: Vec<_> = self
+            .connections
+            .iter()
+            .filter_map(|node| {
+                let open = matches!(node.status, ConnectionStatus::Connected(_));
+                let profile = self.resolve_remote(node.profile.clone()).ok()?;
+                Some((profile.settings, open))
+            })
+            .collect();
+        self.mcp.reconcile_bridges(&connections, &self.runtime);
     }
 }
 

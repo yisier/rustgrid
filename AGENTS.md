@@ -374,6 +374,9 @@ never in UI code) and **small install size is a hard requirement**.
   straight to the file, so `persist_workspaces` takes `scripts` from disk before saving. Switching
   notifies `SidebarHost`: its handlers must be plain closures, not `cx.listener` (double borrow
   aborts). An unreadable file is reported and never overwritten.
+  `Workspace::ssh` can replace a connection's own SSH settings (`RemoteOptions::workspace_id`): pass
+  every profile through `AppView::resolve_remote` before connecting, exporting or reading its remote
+  host. Its secret is `<workspace id>#ssh` in `secrets.json`.
 - **Query tabs**: query grids are normal `GridState`s in `AppView::grids` with `sql = Some` and
   `show_toolbar = false`; `QueryTab::grid_id` links back; paging is client-side
   (`page_size = rows.len()`); reload re-runs stored SQL. A query tab's selected schema must carry through

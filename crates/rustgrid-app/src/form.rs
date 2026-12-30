@@ -8,8 +8,9 @@ use rustgrid_core::{
     ConnectionStandardField, DriverId, TlsMode,
 };
 
-pub(super) fn remote_secret_key(profile_id: &str) -> String {
-    format!("{profile_id}#ssh")
+/// Where `secrets.json` keeps the SSH secret of a connection or a workspace.
+pub(super) fn remote_secret_key(id: &str) -> String {
+    format!("{id}#ssh")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -272,7 +273,9 @@ impl ConnectionForm {
     }
 
     pub fn remote_host_missing(&self) -> bool {
-        self.remote_enabled() && self.settings.remote.host.trim().is_empty()
+        self.remote_enabled()
+            && self.settings.remote.workspace_id.is_none()
+            && self.settings.remote.host.trim().is_empty()
     }
 
     /// The pages to show: the driver's page set minus the optional pages whose settings are off.

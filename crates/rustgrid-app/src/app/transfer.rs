@@ -436,7 +436,11 @@ impl AppView {
                 username: node.profile.username.clone(),
                 database: node.profile.database.clone(),
                 options: node.profile.options.clone(),
-                settings: node.profile.settings.clone(),
+                // Workspaces are not exported, so their SSH settings go with the connection.
+                settings: self
+                    .resolve_remote(node.profile.clone())
+                    .unwrap_or_else(|_| node.profile.clone())
+                    .settings,
                 password: if include_passwords {
                     node.password.clone()
                 } else {

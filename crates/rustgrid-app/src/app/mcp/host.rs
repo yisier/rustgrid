@@ -264,13 +264,13 @@ impl AgentState {
 
 impl AppView {
     fn agent_may_use(&self, profile: &rustgrid_core::ConnectionProfile) -> bool {
-        let remote = &profile.settings.remote;
         profile.settings.allow_ai_agents
-            && self
-                .mcp
-                .scope
-                .as_ref()
-                .is_none_or(|host| remote.enabled && BridgeKey::from(remote) == *host)
+            && self.mcp.scope.as_ref().is_none_or(|host| {
+                self.resolve_remote(profile.clone()).is_ok_and(|profile| {
+                    let remote = &profile.settings.remote;
+                    remote.enabled && BridgeKey::from(remote) == *host
+                })
+            })
     }
 
     /// The connection `id` names, when agents may use it. Every tool resolves connections here.
