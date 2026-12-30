@@ -2188,3 +2188,12 @@ workspace.restart_required: "시작할 때 workspaces.json을 읽지 못했습�
 query.diagnostic.syntax: "SQL 구문 오류"
 query.diagnostic.unknown_table: "알 수 없는 테이블"
 query.diagnostic.table_in_schema: "다른 스키마의 테이블입니다. 다음을 사용해 보세요"
+
+form.advanced.allow_ai_agents: "AI 에이전트 허용"
+form.advanced.allow_ai_agents_hint: "RustGrid MCP 에이전트에 이 연결을 공개합니다."
+mcp.approval.title: "AI 에이전트 SQL 승인"
+mcp.approval.connection: "연결"
+mcp.approval.database: "데이터베이스"
+mcp.approval.schema: "스키마"
+mcp.approval.approve: "한 번 승인"
+mcp.approval.reject: "거부"
