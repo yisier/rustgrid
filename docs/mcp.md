@@ -1,7 +1,7 @@
 # MCP de RustGrid: análisis y propuesta
 
-Estado: propuesta. Todavía no hay código. Se implementará después del editor SQL, la biblioteca de
-consultas y los workspaces, porque se apoya en ellos.
+Estado: fase 1 en desarrollo. `rustgrid-server` ya ofrece el transporte `bridge`/`mcp`; la
+integración con RustGrid y las herramientas MCP todavía no están implementadas.
 
 ## Objetivo
 
@@ -94,13 +94,19 @@ args = ["mcp"]
 
 RustGrid mostrará estos comandos listos para copiar.
 
-## Implementación
+## Estado de implementación
 
-- Las herramientas viven en la aplicación y llaman a las mismas acciones que la interfaz; sin SQL ni
-  lógica por motor en la capa MCP.
-- `rustgrid-server` solo transporta mensajes: modos `bridge` y `mcp`, separados del modo `stdio` actual.
-- SDK oficial de Rust (`rmcp`), por confirmar: licencia, versión y aumento de tamaño del instalador.
-- Depende de `camilogato/feature-remote-ssh-server`, `-sql-editor`, `-query-library` y `-workspaces`.
+- `rustgrid-server bridge` crea `~/.rustgrid_server/rustgrid-mcp.sock` con permisos privados,
+  rechaza enlaces simbólicos y sockets activos, y transporta tramas versionadas de hasta 1 MiB.
+- `rustgrid-server mcp` conecta stdio MCP al socket. Si no existe, responde con un error JSON-RPC
+  explicando que RustGrid debe estar abierto. `stdio` conserva su comportamiento anterior.
+- Falta que RustGrid abra el bridge por SSH, publique las herramientas y aplique permisos y
+  aprobaciones. Hasta entonces no hay herramientas MCP utilizables ni el indicador de conexión.
+- Se revisó `rmcp` 3.17.1: licencia Apache-2.0 y MSRV 1.88, compatible con RustGrid. Aún no se
+  integra porque el servidor de herramientas de la aplicación no está implementado; no hay una
+  medición de tamaño del binario de RustGrid.
+- La fase depende de `camilogato/feature-remote-ssh-server`, `-sql-editor`, `-query-library` y
+  `-workspaces`.
 
 | Fase | Entrega |
 |---|---|

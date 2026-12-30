@@ -8311,6 +8311,7 @@ dependencies = [
 name = "rustgrid-server"
 version = "0.1.32"
 dependencies = [
+ "libc",
  "rustgrid-clickhouse",
  "rustgrid-core",
  "rustgrid-mongodb",
@@ -8322,6 +8323,7 @@ dependencies = [
  "rustgrid-remote",
  "rustgrid-sqlite",
  "rustgrid-sqlserver",
+ "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",

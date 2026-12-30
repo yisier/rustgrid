@@ -19,7 +19,9 @@ rustgrid-clickhouse.workspace = true
 rustgrid-redis.workspace = true
 rustgrid-mongodb.workspace = true
 rustgrid-odbc = { workspace = true, optional = true }
-tokio = { workspace = true, features = ["io-std"] }
+tokio = { workspace = true, features = ["net", "io-std", "io-util", "signal"] }
+serde_json.workspace = true
+libc.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
