@@ -78,9 +78,11 @@ never in UI code) and **small install size is a hard requirement**.
   (`rustgrid-odbc/tests/live_dameng*`): `RUSTGRID_DAMENG_*` + `DM_HOME`; MySQL-compatible:
   `RUSTGRID_OCEANBASE_*`, `RUSTGRID_STARROCKS_*`, `RUSTGRID_UDAL_*` (see test files). The
   `*_PASSWORD` variable is the trigger; host/port/user/database defaults live in each test.
-- **This repository is a fork that publishes itself**: every push to `develop` that is not
+- **This repository is a fork that publishes itself**: every merge into `main` that is not
   docs-only runs `release.yml`, which tests, builds and publishes `<workspace version>-fork.<run
-  number>` as the latest release. The app updates only from there (`update.rs`), never from the
+  number>` as the latest release. `develop` integrates the feature branches and publishes nothing:
+  `ci.yml` checks it and every pull request. Merge it into `main` with a merge commit (a squash
+  loses the release notes). A manual `release.yml` run on `develop` only builds the archives. The app updates only from there (`update.rs`), never from the
   original project. The number is written on the runners only (`tools/release/set-version.mjs`).
 - **Never bump the workspace version, tag or publish by hand**: it follows the original project and
   changes only when its releases are merged. It must keep growing, or installed copies stop seeing

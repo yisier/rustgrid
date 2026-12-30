@@ -1,4 +1,4 @@
-# Build and publish RustGrid whenever `develop` receives changes. Installed copies find the new
+# Build and publish RustGrid whenever changes are merged into `main`. Installed copies find the new
 # version through the in-app updater, which reads this repository's latest release only.
 #
 # The version is the workspace version plus this workflow's run number, for example
@@ -56,11 +56,12 @@ name: Release
 
 on:
   push:
-    branches: [develop]
+    branches: [main]
     paths-ignore:
       - "**.md"
       - "site/**"
-  # A manual run on `develop` publishes too; on any other branch it only builds the archives.
+  # A manual run on `main` publishes too; on any other branch (say `develop`) it only builds the
+  # archives, which can be downloaded from the run to try them before the merge.
   workflow_dispatch:
 
 # One at a time and never cut short, so releases come out in order. While one runs, only the newest
@@ -93,31 +94,8 @@ jobs:
           echo "version=$base-fork.${{ github.run_number }}" | tee -a "$GITHUB_OUTPUT"
 
   test:
-    name: Test
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install Linux dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libxkbcommon-dev libxkbcommon-x11-dev \
-            libwayland-dev \
-            libx11-dev libx11-xcb-dev libxcb1-dev \
-            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev \
-            libfontconfig1-dev libfreetype6-dev \
-            libxcursor-dev \
-            pkg-config
-
-      - name: Test
-        run: cargo test --workspace --locked
+    name: Checks
+    uses: ./.github/workflows/ci.yml
 
   # GitHub's release download URL only answers a redirect and that CDN target times out (504) from
   # the runners, while the asset API serves the same file directly, so the binaries are fetched
@@ -443,7 +421,7 @@ jobs:
   release:
     name: Publish release
     needs: [version, test, build, server]
-    if: github.ref == 'refs/heads/develop'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -486,7 +464,9 @@ jobs:
         run: |
           set -euo pipefail
           previous=$(git tag --list 'v*-fork.*' --sort=-version:refname --merged HEAD | sed -n 1p)
-          tools/release/release-notes.sh "$VERSION" "${previous:-origin/main}" > dist/CHANGELOG.md
+          # The first release lists what this fork adds to the last release of the original project.
+          [ -n "$previous" ] || previous=$(git log --grep='^release: ' -n 1 --format=%H)
+          tools/release/release-notes.sh "$VERSION" "$previous" > dist/CHANGELOG.md
           cat dist/CHANGELOG.md
 
       # `gh` uploads to a draft and publishes it once every file is there, so the updater never sees

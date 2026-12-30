@@ -21,6 +21,8 @@ concurrency:
 
 jobs:
   build:
+    # The website belongs to the original project; forks have no Pages site to deploy to.
+    if: github.repository == 'yisier/rustgrid'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
