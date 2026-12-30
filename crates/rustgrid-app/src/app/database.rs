@@ -1021,6 +1021,8 @@ impl AppView {
                         Err(error) => Loadable::Failed(error.to_string()),
                     });
                 }
+                // The editor lists schemas first after `FROM`, and they may arrive after the tables.
+                view.refresh_completion_catalog(cx);
                 cx.notify();
             });
         })
