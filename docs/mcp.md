@@ -80,9 +80,9 @@ el agente lo leyó. No hay herramienta para borrar consultas en la primera versi
 - Agente y RustGrid comparten usuario de Linux. Cualquier proceso de ese usuario puede usar el socket, y
   podría inspeccionar los procesos `rustgrid-server` que reciben credenciales. La aprobación en el
   escritorio protege las operaciones hechas por MCP, no ese acceso directo.
-- Los resultados que lee el agente se envían a su proveedor de IA. Por conexión se podrán bloquear
-  columnas (teléfono, correo, dirección) y enmascarar otras (documento: `…1234`). El control por nombre
-  de columna no es infalible ante alias o expresiones; las vistas sin esos datos son más seguras.
+- Los resultados que lee el agente se envían a su proveedor de IA. RustGrid no filtra ni enmascara
+  columnas: qué datos son sensibles depende de cada empresa. Se controla con los permisos de la cuenta de
+  base de datos, o con vistas, y habilitando agentes solo en las conexiones adecuadas.
 
 ## Registro en los agentes
 
