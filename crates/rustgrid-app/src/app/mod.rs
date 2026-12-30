@@ -2543,7 +2543,8 @@ enum DialogKind {
     NewKey,
     /// The Redis 设置 TTL modal.
     KeyTtl,
-    McpApproval,
+    /// SQL an AI agent wants to run, by approval serial: the next one needs its own dialog.
+    McpApproval(u64),
 }
 
 /// A transient notification queued by a path that has no `Window`, flushed through `Root` on the
