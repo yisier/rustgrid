@@ -113,7 +113,7 @@ pub(crate) fn diagnose(
 
 /// The first word of a statement, after any white space and comments; empty when it starts with
 /// something else.
-fn first_word(statement: &str, mysql: bool) -> Range<usize> {
+pub(super) fn first_word(statement: &str, mysql: bool) -> Range<usize> {
     let mut at = 0;
     loop {
         let rest = &statement[at..];

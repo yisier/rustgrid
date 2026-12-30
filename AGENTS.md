@@ -552,5 +552,6 @@ per-engine table designer; SQL editor (highlight/completion/Beautify/Explain/mul
 saved/group queries, Run/Dump SQL File, result export); users/privileges; routines/view
 designers; PostgreSQL extensions; sequences; `.rgbak` backup/restore; cross-engine sync; spatial
 WKT + geometry panel. Deliberately disabled stubs: unsupported table toolbar
-`Design/New/Delete Table` buttons and query editor `Query Builder`/`Snippets` — leave disabled
-unless asked. Out of scope: engines beyond those listed above.
+`Design/New/Delete Table` buttons and query editor `Query Builder` — leave disabled unless asked.
+Snippets (`app/sql_snippets.rs`) are static templates per `DriverDialect`; the kit has no snippet tab
+stops, so `SqlEditor` selects the first part itself (`accepted`). Out of scope: engines beyond those listed above.

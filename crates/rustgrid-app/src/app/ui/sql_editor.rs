@@ -739,6 +739,15 @@ impl SqlEditor {
             return;
         };
         let text = state.read(cx).value().to_string();
+        let accepted = (self.options.language.as_ref() == "sql")
+            .then(|| {
+                let caret = state.read(cx).cursor();
+                crate::app::sql_snippets::accepted(&self.text, &text, caret, self.dialect)
+            })
+            .flatten();
+        if let Some(part) = accepted {
+            state.update(cx, |state, cx| state.set_selected_range(part, cx));
+        }
         self.text = text.clone();
         self.refresh_highlights(cx);
         self.refresh_run_rows(cx);
@@ -1379,6 +1388,110 @@ mod tests {
             let editor = editor.read(cx);
             assert_eq!(editor.live_text(cx), "SELECT * FROM orders WHERE order_no");
         });
+    }
+
+    #[gpui_kit::test]
+    fn snippets_select_their_first_part_and_undo_in_one_step(cx: &mut TestAppContext) {
+        use crate::app::sql_completion::{
+            CompletionCatalog, CompletionSource, SqlCompletionProvider,
+        };
+        use crate::app::sql_snippets::{SnippetLanguage, snippets};
+
+        cx.update(gpui_kit::init);
+        let dialect = DriverDialect::SqlServer;
+        let source = CompletionSource::new(Arc::new(RwLock::new(CompletionCatalog::default())))
+            .with_scope(None, None, None, false, dialect, false);
+        let provider: Rc<dyn gpui_kit::component::input::CompletionProvider> =
+            Rc::new(SqlCompletionProvider::new(source));
+        let harness = cx.update(|cx| {
+            cx.new(|cx| QueryPageHarness {
+                editor: cx.new(|cx| {
+                    let mut editor = SqlEditor::new(cx)
+                        .options(SqlEditorOptions {
+                            language: "sql".into(),
+                            line_number: false,
+                            ..Default::default()
+                        })
+                        .provider(provider);
+                    editor.set_scope(None, None, None, false, dialect, false, false, cx);
+                    editor
+                }),
+                result_panel: false,
+            })
+        });
+        let (handle, harness) =
+            crate::app::open_test_window(cx, size(px(800.0), px(600.0)), harness);
+        let mut cx = VisualTestContext::from_window(handle, cx);
+        let editor = cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let editor = harness.read(cx).editor.clone();
+            editor.update(cx, |editor, cx| {
+                editor.set_text("SELECT 1;\n", cx);
+                assert!(editor.focus(window, cx));
+            });
+            let _ = window.draw(cx);
+            let inner = editor.read(cx).state.clone().expect("editor state");
+            inner.update(cx, |state, cx| state.set_selected_range(10..10, cx));
+            editor
+        });
+
+        // Accepted from the completion popup.
+        cx.simulate_input("selw");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.update_window(handle, |_, window, cx| window.press("enter", cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            let text = editor.live_text(cx);
+            assert_eq!(
+                text,
+                "SELECT 1;\nSELECT column_name\nFROM schema_name.table_name\nWHERE column_name = value;"
+            );
+            let (start, end) = editor.selected_range(cx);
+            assert_eq!(&text[start..end], "schema_name.table_name");
+        });
+
+        // Chosen from the toolbar menu, over a selection.
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.set_text("SELECT 1;\nXX", cx);
+                editor.flush(window, cx);
+                let inner = editor.state.clone().expect("editor state");
+                inner.update(cx, |state, cx| state.set_selected_range(10..12, cx));
+                let language = SnippetLanguage::Sql(dialect);
+                let first = snippets(language)[0];
+                editor.edit_lines(
+                    move |text, selection| Some(first.insertion(language, text, selection)),
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            let text = editor.live_text(cx);
+            assert_eq!(
+                text,
+                "SELECT 1;\nSELECT TOP (10) *\nFROM schema_name.table_name;"
+            );
+            let (start, end) = editor.selected_range(cx);
+            assert_eq!(&text[start..end], "schema_name.table_name");
+        });
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-z"
+        } else {
+            "ctrl-z"
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(editor.read(cx).live_text(cx), "SELECT 1;\nXX"));
     }
 
     #[gpui_kit::test]

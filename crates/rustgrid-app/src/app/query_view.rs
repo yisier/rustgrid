@@ -98,6 +98,22 @@ impl AppView {
         actions = actions
             .child(toolbar_separator(theme))
             .child(self.query_tool_button(
+                "query-snippets",
+                "icons/snippets.svg",
+                t!("query.snippets").to_string(),
+                theme.text,
+                theme.text,
+                true,
+                cx.listener(move |this, event: &ClickEvent, _window, cx| {
+                    this.context_menu = Some(ContextMenu {
+                        target: ContextTarget::QuerySnippets(query_index),
+                        position: event.position(),
+                    });
+                    cx.notify();
+                }),
+            ))
+            .child(toolbar_separator(theme))
+            .child(self.query_tool_button(
                 "query-export",
                 "icons/export.svg",
                 t!("query.export_results").to_string(),

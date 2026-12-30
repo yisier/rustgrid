@@ -2216,6 +2216,44 @@ impl AppView {
         cx.notify();
     }
 
+    /// Which snippets the query tab at `index` offers; the standard SQL ones without a connection.
+    pub(super) fn snippet_language(&self, index: usize) -> sql_snippets::SnippetLanguage {
+        let Some(connection) = self.queries.get(index).and_then(|tab| tab.connection_index) else {
+            return sql_snippets::SnippetLanguage::Sql(DriverDialect::Generic);
+        };
+        if self.driver_supports(connection, DriverCapability::KeyValue) {
+            sql_snippets::SnippetLanguage::KeyValue
+        } else if self.driver_supports(connection, DriverCapability::Documents) {
+            sql_snippets::SnippetLanguage::Documents
+        } else {
+            sql_snippets::SnippetLanguage::Sql(self.driver_dialect(connection))
+        }
+    }
+
+    /// Put a snippet in place of the selection as one undoable edit and select its first part.
+    pub(super) fn insert_snippet(
+        &mut self,
+        index: usize,
+        snippet: sql_snippets::Snippet,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let language = self.snippet_language(index);
+        if let Some(editor) = self.query_editors.get(index).cloned().flatten() {
+            // Deferred: the menu gives the focus back to where it was as it closes.
+            cx.defer_in(window, move |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.edit_lines(
+                        move |text, selection| Some(snippet.insertion(language, text, selection)),
+                        window,
+                        cx,
+                    );
+                });
+            });
+        }
+        cx.notify();
+    }
+
     /// 美化SQL: beautify the editor's SQL as one undoable edit (Ctrl+Z reverts it). Clicked again
     /// with the formatted text untouched, it restores the text as it was before formatting.
     pub(super) fn format_query(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {

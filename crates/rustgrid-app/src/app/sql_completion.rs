@@ -20,6 +20,8 @@ use lsp_types::{
 use ropey::Rope;
 use rustgrid_core::DriverDialect;
 
+use crate::app::sql_diagnostics::first_word;
+use crate::app::sql_snippets::{self, SnippetLanguage};
 use crate::sql;
 
 /// One column in the catalog: its name, type and comment.
@@ -366,9 +368,14 @@ impl CompletionProvider for SqlCompletionProvider {
         // explicit `text_edit` overrides that range with the real identifier fragment
         // (`prefix_start..offset`).
         let range = replacement_range(text, &context, offset);
+        let starts_statement = starts_statement(&sql_text, &context, dialect);
+        let indent = sql_snippets::indent_at(&sql_text, context.prefix_start).to_string();
         let respond = move |source: &CompletionSource, context: &sql::SqlCompletionContext| {
-            let mut items = build_items(source, context);
+            let mut items = build_items_at(source, context, starts_statement);
             prepare_items(&mut items, range);
+            if starts_statement {
+                expand_snippets(&mut items, dialect, &indent);
+            }
             CompletionResponse::Array(items)
         };
 
@@ -463,6 +470,8 @@ const GROUP_SCOPE: u8 = 5;
 const GROUP_OTHER_TABLES: u8 = 6;
 /// Clause keywords that fit right after a table reference (`FROM t w` -> `WHERE`).
 const GROUP_CLAUSE_KEYWORDS: u8 = 7;
+/// Where a statement starts: whole statements to fill in, right after the everyday keywords.
+const GROUP_SNIPPETS: u8 = 8;
 
 /// What kind of slot the caret is in, which decides how candidate groups are ranked.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -519,7 +528,11 @@ const CLAUSE_KEYWORDS: &[&str] = &[
 /// is expected (`FROM |`), Navicat's order holds.
 fn group_rank(group: u8, position: CompletionPosition) -> u8 {
     match position {
-        CompletionPosition::General => group,
+        CompletionPosition::General => match group {
+            GROUP_SNIPPETS => 2,
+            GROUP_COLUMNS | GROUP_COMMON_KEYWORDS => group,
+            _ => group + 1,
+        },
         CompletionPosition::Column => match group {
             GROUP_COLUMNS => 0,
             GROUP_SCOPE => 1,
@@ -567,9 +580,12 @@ const MAX_QUALIFIED_TABLES: usize = 200;
 ///
 /// Under a selected schema a table/function is offered by its bare name, so the typed fragment
 /// matches and accepting it does not append the schema.
-fn build_items(
+///
+/// `starts_statement` adds the snippets: they are whole statements.
+fn build_items_at(
     source: &CompletionSource,
     context: &sql::SqlCompletionContext,
+    starts_statement: bool,
 ) -> Vec<CompletionItem> {
     if context.suppress {
         return Vec::new();
@@ -897,6 +913,21 @@ fn build_items(
         }
     }
 
+    if starts_statement && !context.prefix.is_empty() {
+        let language = SnippetLanguage::Sql(scope.dialect);
+        for snippet in sql_snippets::snippets(language) {
+            if snippet.is_statement() {
+                let mut item = completion_item(
+                    snippet.trigger,
+                    &snippet.label(language),
+                    CompletionItemKind::SNIPPET,
+                );
+                item.data = Some(snippet.trigger.into());
+                items.push((GROUP_SNIPPETS, item));
+            }
+        }
+    }
+
     let position = if clause_position {
         CompletionPosition::Clause
     } else if column_position {
@@ -1206,6 +1237,40 @@ fn prepare_items(items: &mut [CompletionItem], range: Range) {
     }
 }
 
+/// Whether the fragment being typed is the first word of its statement.
+fn starts_statement(
+    text: &str,
+    context: &sql::SqlCompletionContext,
+    dialect: DriverDialect,
+) -> bool {
+    let mysql = dialect == DriverDialect::Mysql;
+    !context.suppress
+        && context.qualifier.is_empty()
+        && sql::run_statement_ranges(text, mysql, dialect)
+            .into_iter()
+            .any(|range| {
+                let word = first_word(&text[range.clone()], mysql);
+                range.start + word.start == context.prefix_start
+            })
+}
+
+/// Make the snippet items insert their statement instead of their label.
+fn expand_snippets(items: &mut [CompletionItem], dialect: DriverDialect, indent: &str) {
+    let language = SnippetLanguage::Sql(dialect);
+    let snippets = sql_snippets::snippets(language);
+    for item in items {
+        let trigger = item.data.take();
+        let Some(trigger) = trigger.as_ref().and_then(|data| data.as_str()) else {
+            continue;
+        };
+        if let Some(snippet) = snippets.iter().find(|snippet| snippet.trigger == trigger)
+            && let Some(CompletionTextEdit::Edit(edit)) = &mut item.text_edit
+        {
+            edit.new_text = snippet.expand(language, indent).text;
+        }
+    }
+}
+
 /// The muted detail after a column's completion label, matching the compact editor style:
 /// `[type] table  #comment` (for example `[varchar] public.gen_table  #表名称`). The type is
 /// reduced to its base name (`character varying(200)` -> `varchar`, `bigint(20)` -> `bigint`,
@@ -1405,6 +1470,46 @@ fn replacement_range(text: &Rope, context: &sql::SqlCompletionContext, offset: u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn build_items(
+        source: &CompletionSource,
+        context: &sql::SqlCompletionContext,
+    ) -> Vec<CompletionItem> {
+        build_items_at(source, context, false)
+    }
+
+    #[test]
+    fn snippets_are_offered_only_where_a_statement_starts() {
+        let source = empty_catalog_source();
+        let offered = |text: &str| {
+            let dialect = DriverDialect::Mysql;
+            let context = sql::completion_context(text, text.len(), dialect);
+            let start = starts_statement(text, &context, dialect);
+            let items = build_items_at(&source, &context, start);
+            items
+                .iter()
+                .position(|item| item.kind == Some(CompletionItemKind::SNIPPET))
+                .map(|snippet| {
+                    items
+                        .iter()
+                        .position(|item| item.label == "SELECT")
+                        .unwrap()
+                        < snippet
+                })
+        };
+        for text in ["sel", "SELECT 1;\n  sel", "-- nota\nsel"] {
+            assert_eq!(offered(text), Some(true), "{text}");
+        }
+        for text in [
+            "SELECT * FROM sel",
+            "SELECT sel",
+            "SELECT 1 FROM t WHERE sel",
+            "-- sel",
+            "'sel",
+        ] {
+            assert_eq!(offered(text), None, "{text}");
+        }
+    }
 
     #[test]
     fn replacement_range_covers_the_typed_identifier() {
