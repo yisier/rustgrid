@@ -2543,6 +2543,7 @@ enum DialogKind {
     NewKey,
     /// The Redis 设置 TTL modal.
     KeyTtl,
+    McpApproval,
 }
 
 /// A transient notification queued by a path that has no `Window`, flushed through `Root` on the
@@ -2792,6 +2793,7 @@ pub struct AppView {
     session_signature_saved: u64,
     session_save_pending: bool,
     runtime: Arc<Runtime>,
+    mcp: mcp::AgentState,
     connections: Vec<ConnectionNode>,
     grids: Vec<Entity<GridView>>,
     designs: Vec<Entity<design::TableDesignView>>,
@@ -3610,6 +3612,7 @@ mod info_pane;
 mod keymap;
 pub(crate) mod line_edit;
 mod list_ops;
+mod mcp;
 mod object_columns;
 mod objects;
 mod options;
@@ -4005,6 +4008,7 @@ impl AppView {
             session_signature_saved: 0,
             session_save_pending: false,
             runtime,
+            mcp: mcp::AgentState::default(),
             connections,
             grids: Vec::new(),
             designs: Vec::new(),
@@ -6081,6 +6085,7 @@ fn sync_kit_text_color(theme: Theme, cx: &mut App) {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.mcp.start(cx);
         self.track_session(cx);
         // A main tab the current connection cannot use (Users/Functions/Sequences/Backups hidden
         // on engines without them, or a tab needing an open database) must not stay active after

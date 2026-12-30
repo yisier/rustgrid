@@ -306,6 +306,8 @@ impl AppView {
         if index >= self.queries.len() {
             return;
         }
+        self.mcp
+            .remove_query_results(&self.queries[index].id.to_string());
         let active_id = self.active_grid_id(cx);
         let removed = self.queries.remove(index);
         self.remove_query_editor(index);
