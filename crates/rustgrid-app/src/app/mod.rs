@@ -1095,6 +1095,9 @@ struct ExportWizard {
     /// In-memory sources, keyed by the same name as `tables`. A table without an entry is paged
     /// from the server while the export runs.
     snapshots: BTreeMap<String, ExportSnapshot>,
+    /// Preferred field order per table (a grid's display order when the export started there).
+    /// Applied to the server's column list before the field-selection page shows it.
+    field_orders: BTreeMap<String, Vec<String>>,
     /// Several result sets opened from one query tab. When the format is `.xlsx` they are written
     /// into one workbook, one sheet per result, instead of one file each.
     combined: bool,

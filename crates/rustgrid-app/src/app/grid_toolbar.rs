@@ -271,11 +271,7 @@ impl GridView {
         let connection = self.state.connection.clone();
         let database = self.state.database.clone();
         let table = self.state.table.clone();
-        let page = ExportSnapshot {
-            name: table.clone(),
-            columns: self.state.all_columns.clone(),
-            rows: self.state.rows.clone(),
-        };
+        let page = super::export::export_snapshot_from_grid(table.clone(), &self.state);
         let Some(app) = self.app.upgrade() else {
             return;
         };
