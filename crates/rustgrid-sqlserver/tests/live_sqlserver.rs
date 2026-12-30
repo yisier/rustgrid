@@ -86,6 +86,11 @@ async fn schema_script_session_resolves_unqualified_objects_and_keeps_session_st
         .await
         .expect("run unqualified schema-scoped query");
     assert_eq!(results[0].rows[0][0].as_display(), "2");
+    let updated = session
+        .execute("UPDATE rg_script_scope_probe SET value = 3")
+        .await
+        .expect("run schema-scoped DML");
+    assert_eq!(updated.rows_affected, 1);
 
     let results = session
         .execute_many("CREATE TABLE #rg_session_probe (value int); INSERT INTO #rg_session_probe VALUES (9); SELECT value FROM #rg_session_probe")

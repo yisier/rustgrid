@@ -413,7 +413,11 @@ impl Driver for SqlServerDriver {
             server.command_timeout(Some(Duration::from_secs(seconds)));
         }
 
-        let manager = ConnectionManager::new(server, settings.init_sql.clone());
+        let connect_timeout = settings
+            .connect_timeout
+            .filter(|seconds| *seconds > 0)
+            .map(Duration::from_secs);
+        let manager = ConnectionManager::new(server, settings.init_sql.clone(), connect_timeout);
         // `min_idle(1)` makes `build` establish (and therefore validate) one connection up
         // front, so a bad password surfaces from `connect` rather than on first use.
         let mut builder = bb8::Pool::builder()
