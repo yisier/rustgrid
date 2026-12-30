@@ -107,6 +107,10 @@ never in UI code) and **small install size is a hard requirement**.
   their switches are on; options round-trip without migrating `connections.json`. ODBC keeps only
   the plain form (no TLS/tunnel/advanced). `Driver::default_username` seeds new forms
   (`root`/`postgres`/`sa`/empty).
+- **Connection strings** (`rustgrid_config::connection_string`, dialog in
+  `app/connection_string.rs`): parsing never touches the UI and reports what it did not apply in
+  `ignored`; errors must not repeat the pasted text (it holds a password). A new form switches to
+  the string's engine, a saved connection never does. ODBC keeps its own raw field.
 - **Database filter** (`ConnectionOptions::visible_databases`, empty = all): 数据库 page has
   使用自定义数据库列表, search/仅看已选/全选/清空, manual 库名 box (unmatched entries badged
   未在服务端找到), `ConnectionForm::custom_databases` held in memory while off. Tree applies via

@@ -75,6 +75,7 @@ Click a screenshot to view it full size.
   drag-and-drop, per-connection environment colours (red / yellow / green), TLS and SSH / SOCKS5 /
   HTTP tunnels, plus Import Connections (RustGrid, Navicat, DBX) and Export Connections. Passwords
   are encrypted on disk (XChaCha20-Poly1305) and never stored in a profile.
+  *Fill from Connection String* reads a pasted URL, JDBC or `key=value` string into the form.
 - **Databases & schemas** — enumerate databases and create, edit or delete them where the engine
   allows; SQL Server, PostgreSQL and Oracle show their schemas as a tree level.
 - **Tables & views** — searchable object lists with sortable, resizable columns; a paginated data

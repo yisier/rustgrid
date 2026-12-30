@@ -3027,6 +3027,10 @@ pub struct AppView {
     form_engine_select_anchor: Rc<RefCell<Point<Pixels>>>,
     /// The per-layer text inputs of the tunnel/proxy chain, parallel to `form.settings.tunnel`.
     form_tunnel_inputs: Vec<connection_form::TunnelInputs>,
+    /// The dialog that fills the form from a pasted connection string, while it is open.
+    form_connection_string: Option<connection_string::ConnectionStringDialog>,
+    /// What the last connection string filled in, shown under the form's tab bar.
+    form_notice: Option<String>,
     /// The connection window's custom select (TLS mode): whether its menu is open and where its
     /// trigger sits.
     form_select_open: bool,
@@ -3544,6 +3548,7 @@ mod backup;
 mod changelog;
 mod collection;
 mod connection_form;
+mod connection_string;
 mod database;
 mod db_dialog;
 mod design;
@@ -4131,6 +4136,8 @@ impl AppView {
             form_engine_select_open: None,
             form_engine_select_anchor: Rc::new(RefCell::new(Point::default())),
             form_tunnel_inputs: Vec::new(),
+            form_connection_string: None,
+            form_notice: None,
             form_select_open: false,
             form_select_anchor: Rc::new(RefCell::new(Point::default())),
             form_tunnel_select_open: false,

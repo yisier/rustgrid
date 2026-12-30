@@ -225,7 +225,7 @@ impl AppView {
         );
     }
 
-    fn show_form(
+    pub(super) fn show_form(
         &mut self,
         mut form: ConnectionForm,
         _window: &mut Window,
@@ -340,6 +340,7 @@ impl AppView {
         self.form_initial = Some(form.clone());
         self.form_inputs = Some(inputs);
         self.form = Some(form);
+        self.form_notice = None;
         self.cancel_test_attempt();
         self.context_menu = None;
         self.rebuild_form_extra_inputs(cx);

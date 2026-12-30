@@ -1479,7 +1479,7 @@ fn datagrip_driver(fields: &DataGripFields, scheme: &str) -> Option<&'static str
     datagrip_engine_key(&normalize_key(scheme))
 }
 
-fn datagrip_engine_key(key: &str) -> Option<&'static str> {
+pub(crate) fn datagrip_engine_key(key: &str) -> Option<&'static str> {
     if key.is_empty() {
         return None;
     }
@@ -1505,11 +1505,11 @@ fn datagrip_engine_key(key: &str) -> Option<&'static str> {
 }
 
 /// A JDBC URL's authority plus whatever this importer could read from its path/parameters.
-struct JdbcAuthority {
-    host: String,
-    port: Option<u16>,
-    database: Option<String>,
-    params: BTreeMap<String, String>,
+pub(crate) struct JdbcAuthority {
+    pub(crate) host: String,
+    pub(crate) port: Option<u16>,
+    pub(crate) database: Option<String>,
+    pub(crate) params: BTreeMap<String, String>,
 }
 
 /// `host[:port][/database][?key=value&key=value...]`, or just a database name for PostgreSQL.
@@ -1645,7 +1645,7 @@ fn parse_jdbc_semicolon(rest: &str) -> Result<JdbcAuthority, TransferError> {
     })
 }
 
-fn parse_sqlserver_jdbc_properties(
+pub(crate) fn parse_sqlserver_jdbc_properties(
     mut raw: &str,
 ) -> Result<BTreeMap<String, String>, TransferError> {
     let mut params = BTreeMap::new();
@@ -1708,7 +1708,7 @@ fn parse_sqlserver_jdbc_property_value(raw: &str) -> Result<(String, &str), Tran
 }
 
 /// Oracle SID, Easy Connect service, or bare TNS alias (returned in the database slot).
-fn parse_jdbc_oracle(after_at: &str) -> (JdbcAuthority, &'static str) {
+pub(crate) fn parse_jdbc_oracle(after_at: &str) -> (JdbcAuthority, &'static str) {
     if let Some(stripped) = after_at.strip_prefix("//") {
         let (authority, service) = split_once_char(stripped, '/');
         let (host, port) = split_host_port(authority);
@@ -2027,7 +2027,7 @@ fn unresolved_macro(value: &str) -> Option<&str> {
 
 /// Normalize a key/type string: lower-case and drop every non-alphanumeric character, so
 /// `SSH_Host`, `sshHost` and `ssh host` all collapse to `sshhost`.
-fn normalize_key(value: &str) -> String {
+pub(crate) fn normalize_key(value: &str) -> String {
     value
         .chars()
         .filter(|character| character.is_ascii_alphanumeric())

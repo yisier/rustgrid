@@ -1,3 +1,4 @@
+pub mod connection_string;
 mod secrets;
 pub mod transfer;
 

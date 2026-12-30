@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rustgrid_config::connection_string::ParsedConnection;
 use rustgrid_core::{
     AdvancedFields, ConnectionFieldKind, ConnectionFieldLabel, ConnectionFieldSpec,
     ConnectionFormSpec, ConnectionHomePage, ConnectionOptions, ConnectionPage, ConnectionProfile,
@@ -352,6 +353,70 @@ impl ConnectionForm {
     /// Store one engine-specific option field.
     pub fn set_option(&mut self, key: &str, value: String) {
         self.extra.insert(key.to_string(), value);
+    }
+
+    /// Fill in what a connection string says; everything it does not mention keeps its value. The
+    /// driver's spec must be applied already. Returns the parameters that did not make it into the
+    /// form.
+    pub fn apply_connection_string(
+        &mut self,
+        parsed: ParsedConnection,
+        default_port: u16,
+    ) -> Vec<String> {
+        let mut ignored = parsed.ignored;
+        if let Some(host) = parsed.host {
+            self.host = host;
+            // A string without a port means the engine's own, not one typed earlier.
+            self.port = parsed.port.unwrap_or(default_port).to_string();
+        }
+        if let Some(username) = parsed.username {
+            self.username = username;
+        }
+        if let Some(password) = parsed.password {
+            self.password = password;
+        }
+        if let Some(database) = parsed.database {
+            self.database = database;
+        }
+        if let Some(mode) = parsed.tls {
+            if self.pages.contains(&ConnectionPage::Tls) {
+                self.settings.tls.mode = mode;
+            } else {
+                ignored.push("tls".to_string());
+            }
+        }
+        if let Some(ca) = parsed.tls_ca {
+            self.settings.tls.ca = ca;
+        }
+        if let Some(cert) = parsed.tls_cert {
+            self.settings.tls.cert = cert;
+        }
+        if let Some(key) = parsed.tls_key {
+            self.settings.tls.key = key;
+        }
+        if let Some(read_only) = parsed.read_only {
+            self.settings.read_only = read_only;
+        }
+        for (key, value) in parsed.options {
+            // Only what this build's driver offers: Windows authentication, for example, is not a
+            // choice on other systems.
+            let offered = self.option_fields.iter().any(|field| {
+                field.key == key
+                    && match &field.kind {
+                        ConnectionFieldKind::Select(choices) => {
+                            choices.iter().any(|choice| choice.value == value)
+                        }
+                        _ => true,
+                    }
+            });
+            if offered {
+                self.set_option(&key, value);
+            } else {
+                ignored.push(key);
+            }
+        }
+        self.page = ConnectionPage::General;
+        ignored
     }
 
     /// Whether a standard field is required by this engine. Fields the driver lists in
@@ -771,6 +836,71 @@ mod tests {
         form.apply_spec(&MongoDriver::new().descriptor().connection_form);
         assert!(!form.field_required(ConnectionStandardField::Username));
         assert!(form.missing_required().is_empty());
+    }
+
+    fn filled(form: &mut ConnectionForm, text: &str, default_port: u16) -> Vec<String> {
+        let parsed =
+            rustgrid_config::connection_string::parse_connection_string(text, form.driver.as_str())
+                .unwrap();
+        form.apply_connection_string(parsed, default_port)
+    }
+
+    #[test]
+    fn a_connection_string_fills_the_form() {
+        use rustgrid_core::Driver as _;
+
+        let mut form = ConnectionForm::for_driver(DriverId::new("postgresql"), 5432, "postgres");
+        form.apply_spec(
+            &rustgrid_postgresql::PostgresDriver::new()
+                .descriptor()
+                .connection_form,
+        );
+        form.name = "ventas".to_string();
+        let ignored = filled(
+            &mut form,
+            "postgresql://ana:p%40ss@db.local:6543/sales?sslmode=require&pool_size=5",
+            5432,
+        );
+
+        assert_eq!(ignored, vec!["pool_size"]);
+        assert_eq!(form.name, "ventas");
+        assert_eq!(
+            (form.host.as_str(), form.port.as_str()),
+            ("db.local", "6543")
+        );
+        assert_eq!(
+            (form.username.as_str(), form.password.as_str()),
+            ("ana", "p@ss")
+        );
+        assert_eq!(form.database, "sales");
+        assert_eq!(form.settings.tls.mode, TlsMode::Required);
+
+        // Values the text does not mention stay, except the port, which belongs to the host.
+        filled(&mut form, "postgresql://other/", 5432);
+        assert_eq!((form.host.as_str(), form.port.as_str()), ("other", "5432"));
+        assert_eq!(form.username, "ana");
+        assert_eq!(form.settings.tls.mode, TlsMode::Required);
+    }
+
+    /// An option value the driver does not offer is reported instead of being stored unseen.
+    #[test]
+    fn a_connection_string_reports_options_the_engine_lacks() {
+        use rustgrid_core::Driver as _;
+
+        let mut form = ConnectionForm::for_driver(DriverId::new("mongodb"), 27017, "");
+        form.apply_spec(
+            &rustgrid_mongodb::MongoDriver::new()
+                .descriptor()
+                .connection_form,
+        );
+        let ignored = filled(
+            &mut form,
+            "mongodb://h/app?authSource=admin&readPreference=bogus",
+            27017,
+        );
+        assert_eq!(form.option_value("mongodb.auth_source"), "admin");
+        assert_eq!(form.option_value("mongodb.read_preference"), "");
+        assert_eq!(ignored, vec!["mongodb.read_preference"]);
     }
 
     /// TLS / tunnel tabs only appear once their switch on 常规 is on.
