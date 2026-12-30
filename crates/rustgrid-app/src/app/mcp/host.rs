@@ -18,6 +18,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use super::{
     access::runs_without_approval,
     approval::{ApprovalQueue, PendingApproval, RunSnapshot},
+    bridge::BridgeKey,
     runs::{RESPONSE_LIMIT, Runs, clip},
     server::args,
 };
@@ -58,6 +59,8 @@ pub(super) enum Call {
 
 struct HostRequest {
     owner: String,
+    /// The SSH host the agent runs on.
+    scope: Option<BridgeKey>,
     call: Call,
     answer: oneshot::Sender<Answer>,
 }
@@ -72,6 +75,7 @@ pub(super) struct HostClient {
 struct Session {
     tx: mpsc::UnboundedSender<HostRequest>,
     owner: String,
+    scope: Option<BridgeKey>,
     connected: Arc<AtomicUsize>,
 }
 
@@ -80,6 +84,7 @@ impl Drop for Session {
         self.connected.fetch_sub(1, Ordering::Relaxed);
         let _ = self.tx.send(HostRequest {
             owner: std::mem::take(&mut self.owner),
+            scope: None,
             call: Call::Disconnect,
             answer: oneshot::channel().0,
         });
@@ -94,6 +99,7 @@ impl HostClient {
             .tx
             .send(HostRequest {
                 owner: self.session.owner.clone(),
+                scope: self.session.scope.clone(),
                 call,
                 answer,
             })
@@ -135,6 +141,8 @@ pub(crate) struct AgentState {
     /// The tab each agent runs loose SQL in, reused so a session does not fill the tab strip.
     tabs: Vec<(String, u64)>,
     pub(super) bridges: super::bridge::BridgeManager,
+    /// The host of the agent whose call is being handled.
+    scope: Option<BridgeKey>,
 }
 
 #[derive(Clone)]
@@ -145,32 +153,27 @@ pub(super) struct AgentHandle {
 }
 
 impl AgentHandle {
-    fn client(&self) -> HostClient {
+    fn client(&self, scope: Option<BridgeKey>) -> HostClient {
         self.connected.fetch_add(1, Ordering::Relaxed);
         HostClient {
             session: Arc::new(Session {
                 tx: self.tx.clone(),
                 owner: uuid::Uuid::new_v4().to_string(),
+                scope,
                 connected: self.connected.clone(),
             }),
             changed: self.changed.subscribe(),
         }
     }
 
-    pub fn serve_agent<R, W>(&self, runtime: &crate::runtime::Runtime, read: R, write: W)
+    /// Serve one agent until it leaves. It only sees connections of the host it runs on; `None`
+    /// leaves that limit out. Must be called on the runtime.
+    pub fn serve_agent<R, W>(&self, scope: Option<BridgeKey>, read: R, write: W)
     where
         R: tokio::io::AsyncRead + Send + Unpin + 'static,
         W: tokio::io::AsyncWrite + Send + Unpin + 'static,
     {
-        runtime.spawn(super::server::serve_agent(self.client(), read, write));
-    }
-
-    pub fn serve_agent_here<R, W>(&self, read: R, write: W)
-    where
-        R: tokio::io::AsyncRead + Send + Unpin + 'static,
-        W: tokio::io::AsyncWrite + Send + Unpin + 'static,
-    {
-        tokio::spawn(super::server::serve_agent(self.client(), read, write));
+        tokio::spawn(super::server::serve_agent(self.client(scope), read, write));
     }
 }
 
@@ -186,6 +189,7 @@ impl Default for AgentState {
             approvals: ApprovalQueue::default(),
             tabs: Vec::new(),
             bridges: super::bridge::BridgeManager::default(),
+            scope: None,
         }
     }
 }
@@ -202,16 +206,6 @@ impl AgentState {
     /// How many agents are connected.
     pub fn count(&self) -> usize {
         self.connected.load(Ordering::Relaxed)
-    }
-
-    /// Serve one agent until it leaves.
-    #[allow(dead_code)] // Called by the SSH bridge.
-    pub fn serve_agent<R, W>(&self, runtime: &crate::runtime::Runtime, read: R, write: W)
-    where
-        R: tokio::io::AsyncRead + Send + Unpin + 'static,
-        W: tokio::io::AsyncWrite + Send + Unpin + 'static,
-    {
-        self.handle().serve_agent(runtime, read, write);
     }
 
     /// The statement to show the user.
@@ -255,7 +249,9 @@ impl AgentState {
         cx.spawn(async move |this, cx| {
             while let Some(request) = rx.recv().await {
                 let handled = this.update(cx, |app, cx| {
+                    app.mcp.scope = request.scope;
                     app.handle_agent_call(request.owner, request.call, request.answer, cx);
+                    app.mcp.scope = None;
                 });
                 if handled.is_err() {
                     break;
@@ -267,11 +263,21 @@ impl AgentState {
 }
 
 impl AppView {
+    fn agent_may_use(&self, profile: &rustgrid_core::ConnectionProfile) -> bool {
+        let remote = &profile.settings.remote;
+        profile.settings.allow_ai_agents
+            && self
+                .mcp
+                .scope
+                .as_ref()
+                .is_none_or(|host| remote.enabled && BridgeKey::from(remote) == *host)
+    }
+
     /// The connection `id` names, when agents may use it. Every tool resolves connections here.
     fn agent_connection(&self, id: &str) -> Result<usize, String> {
         self.connections
             .iter()
-            .position(|node| node.profile.id == id && node.profile.settings.allow_ai_agents)
+            .position(|node| node.profile.id == id && self.agent_may_use(&node.profile))
             .ok_or_else(|| "Unknown connection. Call list_connections.".to_string())
     }
 
@@ -478,7 +484,7 @@ impl AppView {
             .connections
             .iter()
             .enumerate()
-            .filter(|(_, node)| node.profile.settings.allow_ai_agents)
+            .filter(|(_, node)| self.agent_may_use(&node.profile))
             .map(|(index, node)| {
                 let databases: Vec<&str> = match &node.databases {
                     Loadable::Loaded(databases) => databases
@@ -693,6 +699,7 @@ impl AppView {
                 tokio::time::sleep(APPROVAL_TIMEOUT).await;
                 let _ = tx.send(HostRequest {
                     owner: String::new(),
+                    scope: None,
                     call: Call::ExpireApproval(expired),
                     answer: oneshot::channel().0,
                 });

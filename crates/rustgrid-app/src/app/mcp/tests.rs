@@ -139,8 +139,9 @@ impl Fixture {
     fn agent(&self, cx: &mut TestAppContext) -> Agent {
         let (theirs, ours) = tokio::io::duplex(1024 * 1024);
         let (read, write) = tokio::io::split(theirs);
-        self.app
-            .update(cx, |app, _| app.mcp.serve_agent(&self.runtime, read, write));
+        let handle = self.app.update(cx, |app, _| app.mcp.handle());
+        self.runtime
+            .spawn(async move { handle.serve_agent(None, read, write) });
         let (read, write) = tokio::io::split(ours);
         Agent(self.wait(cx, async move {
             ().serve(AsyncRwTransport::<RoleClient, _, _>::new(read, write))
@@ -468,21 +469,13 @@ fn two_real_agents_share_the_ssh_multiplexer_and_disconnect_independently(cx: &m
     let (mut peer_read, mut peer_write) = tokio::io::split(wire_peer);
     let app_agent = fixture.app.update(cx, |app, _| app.mcp.handle());
     let (cancel_tx, mut cancel_rx) = oneshot::channel();
-    let (events, _event_rx) = mpsc::unbounded_channel();
     let mux = fixture.runtime.spawn(async move {
         super::bridge::run_multiplexer(
-            &super::bridge::BridgeKey {
-                host: "test".into(),
-                port: None,
-                username: String::new(),
-                key_path: String::new(),
-                server_path: String::new(),
-            },
             app_read,
             app_write,
-            1,
-            &events,
+            |_| (),
             &mut cancel_rx,
+            &super::bridge::BridgeKey::from(&remote_host()),
             app_agent,
         )
         .await
@@ -496,19 +489,26 @@ fn two_real_agents_share_the_ssh_multiplexer_and_disconnect_independently(cx: &m
     }
     let (out_tx, mut out_rx) = mpsc::channel::<rustgrid_remote::bridge::Frame>(16);
     let dispatcher = fixture.runtime.spawn(async move {
-        loop {
-            tokio::select! {
-                frame = rustgrid_remote::bridge::read_frame(&mut peer_read) => {
-                    let Some(frame) = frame.unwrap() else { break; };
-                    if frame.payload.is_empty() { routes.remove(&frame.client_id); }
-                    else if let Some(route) = routes.get(&frame.client_id) { let _ = route.send(frame.payload).await; }
-                }
-                frame = out_rx.recv() => {
-                    let Some(frame) = frame else { break; };
-                    rustgrid_remote::bridge::write_frame(&mut peer_write, &frame).await.unwrap();
+        let receive = async {
+            while let Some(frame) = rustgrid_remote::bridge::read_frame(&mut peer_read)
+                .await
+                .unwrap()
+            {
+                if frame.payload.is_empty() {
+                    routes.remove(&frame.client_id);
+                } else if let Some(route) = routes.get(&frame.client_id) {
+                    let _ = route.send(frame.payload).await;
                 }
             }
-        }
+        };
+        let send = async {
+            while let Some(frame) = out_rx.recv().await {
+                rustgrid_remote::bridge::write_frame(&mut peer_write, &frame)
+                    .await
+                    .unwrap();
+            }
+        };
+        tokio::join!(receive, send);
     });
     let mut agents = Vec::new();
     for (id, mut incoming) in route_receivers {
@@ -537,6 +537,12 @@ fn two_real_agents_share_the_ssh_multiplexer_and_disconnect_independently(cx: &m
                 Ok::<_, std::io::Error>(())
             };
             tokio::select! { _ = receive => {}, _ = send => {} }
+            // The real bridge reports whoever leaves.
+            let left = rustgrid_remote::bridge::Frame {
+                client_id: id,
+                payload: Vec::new(),
+            };
+            let _ = out.send(left).await;
         });
         let (agent_read, agent_write) = tokio::io::split(agent_io);
         let agent = fixture.wait(cx, async move {
@@ -566,7 +572,125 @@ fn two_real_agents_share_the_ssh_multiplexer_and_disconnect_independently(cx: &m
         })["workspaces"]
             .is_array()
     );
+    // Agents only reach connections of the host they run on.
+    let peer = agents[0].0.peer().clone();
+    let none = fixture.wait(
+        cx,
+        request(peer.clone(), "list_connections".into(), json!({})),
+    );
+    assert_eq!(none["connections"], json!([]));
+    fixture.app.update(cx, |app, _| {
+        app.connections[0].profile.settings.remote = remote_host();
+    });
+    let one = fixture.wait(
+        cx,
+        request(peer.clone(), "list_connections".into(), json!({})),
+    );
+    assert_eq!(one["connections"][0]["id"], "open");
+
+    // Large answers and requests at the same time arrive whole and in one piece.
+    let calls: Vec<_> = (0..40)
+        .map(|index| {
+            let sql = format!("SELECT '{}' AS a", format!("{index}").repeat(9_000));
+            let args = json!({"connection_id": "open", "sql": sql});
+            fixture
+                .runtime
+                .spawn(request(peer.clone(), "check_query".into(), args))
+        })
+        .collect();
+    for call in calls {
+        let value = fixture.wait(cx, async move { call.await.unwrap() });
+        assert_eq!(value["needs_approval"], false, "{value}");
+    }
+
+    fixture.until(cx, |cx| {
+        fixture.app.update(cx, |app, _| app.mcp.count() == 1)
+    });
     let _ = cancel_tx.send(());
+    let ended = fixture.wait(cx, async move { mux.await.unwrap() });
+    assert_eq!(ended, super::bridge::Exit::Cancelled);
+    fixture.until(cx, |cx| {
+        fixture.app.update(cx, |app, _| app.mcp.count() == 0)
+    });
     dispatcher.abort();
-    mux.abort();
+}
+
+fn remote_host() -> rustgrid_core::RemoteOptions {
+    rustgrid_core::RemoteOptions {
+        enabled: true,
+        host: "test".into(),
+        ..Default::default()
+    }
+}
+
+/// The whole path through a real `ssh`: RustGrid starts the bridge on `RUSTGRID_SSH_HOST` (an alias
+/// that needs no password) and an agent there runs `~/.rustgrid_server/rustgrid-mcp mcp`.
+/// `RUSTGRID_SSH_SERVER` is a `rustgrid-server` already on the host.
+#[gpui_kit::test]
+#[ignore = "needs an SSH host"]
+fn an_agent_on_an_ssh_host_reaches_the_application(cx: &mut TestAppContext) {
+    let (Ok(host), Ok(server)) = (
+        std::env::var("RUSTGRID_SSH_HOST"),
+        std::env::var("RUSTGRID_SSH_SERVER"),
+    ) else {
+        return;
+    };
+    let fixture = fixture(cx);
+    let ready = |fixture: &Fixture, cx: &mut TestAppContext| {
+        fixture.until(cx, |cx| {
+            fixture.app.update(cx, |app, _| {
+                let infos = app.mcp.bridge_infos();
+                assert!(
+                    infos
+                        .iter()
+                        .all(|info| info.phase != super::bridge::BridgePhase::Failed),
+                    "{infos:?}"
+                );
+                infos
+                    .iter()
+                    .any(|info| info.phase == super::bridge::BridgePhase::Ready)
+            })
+        });
+    };
+    fixture.app.update(cx, |app, _| {
+        app.connections[0].profile.settings.remote = rustgrid_core::RemoteOptions {
+            enabled: true,
+            host: host.clone(),
+            server_path: server,
+            ..Default::default()
+        };
+        app.reconcile_mcp_bridges();
+    });
+    ready(&fixture, cx);
+    let mut child = fixture.wait(cx, async move {
+        tokio::process::Command::new("ssh")
+            .args([host.as_str(), "~/.rustgrid_server/rustgrid-mcp mcp"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
+    });
+    let (read, write) = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
+    let agent = Agent(fixture.wait(cx, async move {
+        ().serve(AsyncRwTransport::<RoleClient, _, _>::new(read, write))
+            .await
+            .unwrap()
+    }));
+    assert_eq!(fixture.rows(cx, &agent), json!([]));
+    let run = fixture.ask(cx, &agent, "INSERT INTO t VALUES (1, 'ñandú')");
+    fixture.answer(cx, &run, true);
+    fixture.call(cx, &agent, "read_result", json!({"run_id": run}));
+    assert_eq!(fixture.rows(cx, &agent), json!([[1, "ñandú"]]));
+
+    // Withdrawing the permission closes the bridge and disconnects the agent.
+    fixture.app.update(cx, |app, _| {
+        assert_eq!(app.mcp.count(), 1);
+        app.connections[0].profile.settings.allow_ai_agents = false;
+        app.reconcile_mcp_bridges();
+        assert!(app.mcp.bridge_infos().is_empty());
+    });
+    fixture.until(cx, |cx| {
+        fixture.app.update(cx, |app, _| app.mcp.count() == 0)
+    });
 }

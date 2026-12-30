@@ -247,3 +247,49 @@ fn bridge_routes_two_agent_clients_by_id() {
     assert!(child.wait().unwrap().success());
     std::fs::remove_dir_all(home).unwrap();
 }
+
+/// After a network cut the old bridge may outlive its application, so a new one takes over.
+#[cfg(unix)]
+#[test]
+fn a_new_bridge_replaces_one_that_still_runs() {
+    use std::{
+        io::{BufRead, BufReader, Read},
+        os::unix::net::UnixStream,
+    };
+    let home = std::env::temp_dir().join(format!("rustgrid-mcp-replace-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let start = || {
+        let mut child = server()
+            .arg("bridge")
+            .env("HOME", &home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        stdout.read_line(&mut line).unwrap();
+        assert!(line.starts_with(rustgrid_remote::BANNER_PREFIX), "{line}");
+        (child, stdout)
+    };
+    let (mut old, _old_stdout) = start();
+    let (mut new, _new_stdout) = start();
+    // `wait` would close the input, which ends a bridge normally.
+    let _input = old.stdin.take();
+    assert!(!old.wait().unwrap().success());
+    let mut error = String::new();
+    old.stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut error)
+        .unwrap();
+    assert!(error.contains(rustgrid_remote::bridge::REPLACED), "{error}");
+    let socket = home.join(".rustgrid_server/rustgrid-mcp.sock");
+    UnixStream::connect(&socket).expect("the old bridge must leave the new socket alone");
+    drop(new.stdin.take());
+    assert!(new.wait().unwrap().success());
+    assert!(!socket.exists());
+    std::fs::remove_dir_all(home).unwrap();
+}

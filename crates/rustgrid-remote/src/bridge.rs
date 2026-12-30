@@ -7,6 +7,10 @@ pub const PROTOCOL_VERSION: u8 = 1;
 pub const MAX_FRAME: usize = 1_048_576;
 const HEADER_LEN: usize = 9;
 
+/// What the bridge says on stderr when another application takes its socket over. Reconnecting then
+/// would only take it back, and so on for ever.
+pub const REPLACED: &str = "another RustGrid is now serving the agents on this host";
+
 /// One MCP message belonging to one agent. Empty payloads are disconnect markers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
@@ -14,6 +18,8 @@ pub struct Frame {
     pub payload: Vec<u8>,
 }
 
+/// The next frame, or `None` at the end. Not cancel safe: it must not be a `select!` branch, or
+/// a frame cut in two loses its first half.
 pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Option<Frame>> {
     let mut header = [0; HEADER_LEN];
     match reader.read_exact(&mut header[..1]).await {
