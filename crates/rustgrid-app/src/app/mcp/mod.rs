@@ -6,7 +6,9 @@
 //! `approval` queues the rest, and `runs` keeps what each agent started.
 mod access;
 mod approval;
+mod bridge;
 mod host;
+mod panel;
 mod runs;
 mod server;
 #[cfg(test)]

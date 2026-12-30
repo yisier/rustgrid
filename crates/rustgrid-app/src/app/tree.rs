@@ -433,6 +433,7 @@ impl AppView {
         if let Err(error) = self.config.save_profiles(&profiles) {
             self.warn_persist("connections", error, cx);
         }
+        self.reconcile_mcp_bridges();
     }
 
     pub(super) fn persist_secrets(&mut self, cx: &mut Context<'_, Self>) {
@@ -517,6 +518,7 @@ impl AppView {
                             node.status = ConnectionStatus::Connected(Arc::from(connection));
                             node.expanded = true;
                         }
+                        view.reconcile_mcp_bridges();
                         view.load_databases(index, cx);
                         // Reopen the last session's tables on this connection.
                         view.restore_session_tables(index, cx);
@@ -663,6 +665,7 @@ impl AppView {
             node.databases = Loadable::Idle;
             node.expanded = false;
         }
+        self.reconcile_mcp_bridges();
 
         // The object pane is scoped to one connection's database; a pane left pointing at this now
         // closed connection is stale, so clear it instead of rendering an empty list.

@@ -134,6 +134,44 @@ pub(crate) struct AgentState {
     approvals: ApprovalQueue,
     /// The tab each agent runs loose SQL in, reused so a session does not fill the tab strip.
     tabs: Vec<(String, u64)>,
+    pub(super) bridges: super::bridge::BridgeManager,
+}
+
+#[derive(Clone)]
+pub(super) struct AgentHandle {
+    tx: mpsc::UnboundedSender<HostRequest>,
+    connected: Arc<AtomicUsize>,
+    changed: watch::Sender<()>,
+}
+
+impl AgentHandle {
+    fn client(&self) -> HostClient {
+        self.connected.fetch_add(1, Ordering::Relaxed);
+        HostClient {
+            session: Arc::new(Session {
+                tx: self.tx.clone(),
+                owner: uuid::Uuid::new_v4().to_string(),
+                connected: self.connected.clone(),
+            }),
+            changed: self.changed.subscribe(),
+        }
+    }
+
+    pub fn serve_agent<R, W>(&self, runtime: &crate::runtime::Runtime, read: R, write: W)
+    where
+        R: tokio::io::AsyncRead + Send + Unpin + 'static,
+        W: tokio::io::AsyncWrite + Send + Unpin + 'static,
+    {
+        runtime.spawn(super::server::serve_agent(self.client(), read, write));
+    }
+
+    pub fn serve_agent_here<R, W>(&self, read: R, write: W)
+    where
+        R: tokio::io::AsyncRead + Send + Unpin + 'static,
+        W: tokio::io::AsyncWrite + Send + Unpin + 'static,
+    {
+        tokio::spawn(super::server::serve_agent(self.client(), read, write));
+    }
 }
 
 impl Default for AgentState {
@@ -147,25 +185,21 @@ impl Default for AgentState {
             runs: Runs::default(),
             approvals: ApprovalQueue::default(),
             tabs: Vec::new(),
+            bridges: super::bridge::BridgeManager::default(),
         }
     }
 }
 
 impl AgentState {
-    pub(super) fn client(&self) -> HostClient {
-        self.connected.fetch_add(1, Ordering::Relaxed);
-        HostClient {
-            session: Arc::new(Session {
-                tx: self.tx.clone(),
-                owner: uuid::Uuid::new_v4().to_string(),
-                connected: self.connected.clone(),
-            }),
-            changed: self.changed.subscribe(),
+    pub(super) fn handle(&self) -> AgentHandle {
+        AgentHandle {
+            tx: self.tx.clone(),
+            connected: self.connected.clone(),
+            changed: self.changed.clone(),
         }
     }
 
     /// How many agents are connected.
-    #[allow(dead_code)] // The connection indicator arrives with the SSH bridge.
     pub fn count(&self) -> usize {
         self.connected.load(Ordering::Relaxed)
     }
@@ -177,7 +211,7 @@ impl AgentState {
         R: tokio::io::AsyncRead + Send + Unpin + 'static,
         W: tokio::io::AsyncWrite + Send + Unpin + 'static,
     {
-        runtime.spawn(super::server::serve_agent(self.client(), read, write));
+        self.handle().serve_agent(runtime, read, write);
     }
 
     /// The statement to show the user.
@@ -214,6 +248,7 @@ impl AgentState {
     }
 
     pub fn start(&mut self, cx: &mut Context<'_, AppView>) {
+        self.bridges.start(cx);
         let Some(mut rx) = self.rx.take() else {
             return;
         };

@@ -1,8 +1,7 @@
 # MCP de RustGrid: análisis y propuesta
 
-Estado: fase 1 en desarrollo. El transporte del servidor (`bridge`/`mcp`) y las herramientas de la
-aplicación están implementados. Falta conectarlos por SSH y mostrar en la interfaz el indicador y los
-comandos de instalación.
+Estado: fase 1 implementada. RustGrid conecta por SSH las conexiones remotas habilitadas y muestra
+su estado y los comandos de instalación en la barra inferior.
 
 ## Objetivo
 
@@ -31,8 +30,8 @@ Escritorio                             Servidor RedHat
 2. El agente inicia `rustgrid-server mcp`, que une su entrada y salida estándar con ese socket.
 3. Las peticiones llegan a RustGrid, que las ejecuta con sus conexiones y devuelve el resultado.
 
-No se abren puertos en ningún equipo y no se guardan contraseñas nuevas en el servidor. Para agentes en
-el mismo escritorio se usa el mismo servidor MCP con un canal local.
+No se abren puertos en ningún equipo y no se guardan contraseñas nuevas en el servidor. El canal local
+para agentes en el mismo escritorio queda fuera de esta fase.
 
 **Limitación:** RustGrid debe estar abierto y conectado. Si no lo está, `rustgrid-server mcp` responde
 con un error que lo explica. Funcionar con la aplicación cerrada exigiría guardar en el servidor las
@@ -68,8 +67,9 @@ el agente lo leyó. No hay herramienta para borrar consultas en la primera versi
   por respuesta, con aviso si se recorta. Una llamada espera 30 segundos (máximo 50); si la consulta no
   terminó, el agente recibe un identificador para seguir esperando o cancelarla. Cancelar descarta el
   resultado y detiene las sentencias siguientes; el servidor puede terminar la que estaba en curso.
-- Indicador visible mientras haya un agente conectado, botón para desconectarlo y registro de
-  actividad.
+- Indicador visible en la barra inferior mientras la función está habilitada, panel con estado por
+  servidor SSH, cantidad de agentes y controles para reintentar o desconectar. El panel incluye
+  comandos copiables para Claude Code y Codex.
 - El contenido de las tablas se entrega como datos: puede incluir texto que intente dar órdenes al
   agente. La aprobación de escrituras limita ese riesgo.
 
@@ -107,10 +107,13 @@ RustGrid mostrará estos comandos listos para copiar.
   rechaza enlaces simbólicos y sockets activos, y transporta tramas versionadas de hasta 1 MiB.
 - `rustgrid-server mcp` conecta stdio MCP al socket. Si no existe, responde con un error JSON-RPC
   explicando que RustGrid debe estar abierto. `stdio` conserva su comportamiento anterior.
+- Para conexiones remotas con **Permitir agentes de IA** activado, RustGrid mantiene un bridge SSH
+  por destino remoto compartido. Al cerrar la última conexión del destino, lo cierra; si se pierde,
+  vuelve a intentar con pausas crecientes. Un fallo inicial queda visible y requiere reintento manual.
+- El panel inferior muestra destinos, errores y cantidad de agentes. **Desconectar** cierra el bridge
+  de ese destino. Copia uno de los comandos del panel y úsalo en el servidor donde corre el agente.
 - RustGrid publica las 13 herramientas mediante `rmcp` 3.17.1 (Apache-2.0, MSRV 1.88), con permiso por
   conexión. Las pruebas usan un cliente MCP real contra la aplicación y SQLite.
-- Falta que RustGrid abra el bridge por SSH, el indicador y los comandos de instalación. Hasta entonces
-  un agente no puede conectarse.
 - La fase depende de `camilogato/feature-remote-ssh-server`, `-sql-editor`, `-query-library` y
   `-workspaces`.
 
