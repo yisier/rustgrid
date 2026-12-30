@@ -2205,3 +2205,12 @@ workspace.restart_required: "起動時に workspaces.json を読み込めませ�
 query.diagnostic.syntax: "SQL 構文エラー"
 query.diagnostic.unknown_table: "不明なテーブル"
 query.diagnostic.table_in_schema: "テーブルは別のスキーマにあります。次をお試しください"
+
+form.advanced.allow_ai_agents: "AI エージェントを許可"
+form.advanced.allow_ai_agents_hint: "RustGrid MCP エージェントにこの接続を公開します。"
+mcp.approval.title: "AI エージェントの SQL を承認"
+mcp.approval.connection: "接続"
+mcp.approval.database: "データベース"
+mcp.approval.schema: "スキーマ"
+mcp.approval.approve: "今回のみ承認"
+mcp.approval.reject: "拒否"

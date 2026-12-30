@@ -2205,3 +2205,12 @@ workspace.restart_required: "workspaces.json could not be read when RustGrid sta
 query.diagnostic.syntax: "SQL syntax error"
 query.diagnostic.unknown_table: "Unknown table"
 query.diagnostic.table_in_schema: "Table found in another schema; try"
+
+form.advanced.allow_ai_agents: "Allow AI agents"
+form.advanced.allow_ai_agents_hint: "Expose this connection to RustGrid application MCP agents."
+mcp.approval.title: "Approve SQL from an AI agent"
+mcp.approval.connection: "Connection"
+mcp.approval.database: "Database"
+mcp.approval.schema: "Schema"
+mcp.approval.approve: "Approve once"
+mcp.approval.reject: "Reject"

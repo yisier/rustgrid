@@ -2205,3 +2205,12 @@ workspace.restart_required: "RustGrid 啟動時無法讀取 workspaces.json。�
 query.diagnostic.syntax: "SQL 語法錯誤"
 query.diagnostic.unknown_table: "未知資料表"
 query.diagnostic.table_in_schema: "資料表位於其他結構描述；請試試"
+
+form.advanced.allow_ai_agents: "允許 AI 代理"
+form.advanced.allow_ai_agents_hint: "允許 RustGrid MCP 代理使用此連線。"
+mcp.approval.title: "核准 AI 代理執行 SQL"
+mcp.approval.connection: "連線"
+mcp.approval.database: "資料庫"
+mcp.approval.schema: "結構描述"
+mcp.approval.approve: "僅核准一次"
+mcp.approval.reject: "拒絕"

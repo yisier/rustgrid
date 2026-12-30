@@ -155,6 +155,10 @@ pub struct ConnectionOptions {
     /// Open the session read-only (`SET SESSION transaction_read_only = 1`).
     #[serde(default)]
     pub read_only: bool,
+    /// Allow the RustGrid application MCP endpoint to expose this connection to AI agents.
+    /// Disabled by default; this setting is stored in the connection profile, without credentials.
+    #[serde(default)]
+    pub allow_ai_agents: bool,
     /// The databases to show in the tree; empty means every database.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub visible_databases: Vec<String>,
