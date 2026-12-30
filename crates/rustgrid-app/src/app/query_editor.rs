@@ -599,10 +599,8 @@ impl AppView {
                     );
                 }
             }
-            target.tables = catalog.tables;
-            target.table_comments = catalog.table_comments;
-            target.view_tables = catalog.view_tables;
-            target.functions = catalog.functions;
+            catalog.columns = std::mem::take(&mut target.columns);
+            *target = catalog;
         }
         let queries: Vec<(usize, String)> = self
             .queries
@@ -1087,5 +1085,93 @@ mod tests {
         assert_eq!(format_elapsed(Duration::from_micros(835_400)), "835 ms");
         assert_eq!(format_elapsed(Duration::from_millis(12_450)), "12450 ms");
         assert_eq!(format_elapsed(Duration::from_secs(125)), "2 min 05 s");
+    }
+
+    /// The editor reads a copy of the loaded catalog: every part of it has to arrive, or schemas
+    /// are not offered after `FROM` and unknown tables are not reported.
+    #[gpui_kit::test]
+    fn the_editor_catalog_receives_schemas_and_tables(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        use crate::{
+            app::sql_diagnostics::{Severity, diagnose},
+            runtime::Runtime,
+            session::{ConnectionNode, ConnectionStatus, DatabaseNode},
+        };
+        use rustgrid_config::ConfigStore;
+        use rustgrid_core::{
+            ConnectionProfile, DriverDialect, DriverId, DriverRegistry, ObjectKind, TableInfo,
+        };
+
+        let path = std::env::temp_dir().join(format!(
+            "rustgrid-editor-catalog-{}-{}",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let config = Arc::new(ConfigStore::with_root(&path));
+        let mut registry = DriverRegistry::new();
+        registry.register(Arc::new(rustgrid_postgresql::PostgresDriver::new()));
+        let app = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.new(|cx| AppView::new(Arc::new(registry), config, Arc::new(Runtime::new()), cx))
+        });
+        app.update(cx, |app, cx| {
+            let database = DatabaseNode {
+                name: "appdb".into(),
+                tables: Loadable::Loaded(Rc::new(vec![TableInfo {
+                    name: "ventas.pedidos".into(),
+                    kind: ObjectKind::Table,
+                    updatable: false,
+                }])),
+                table_statuses: Loadable::Idle,
+                routines: Loadable::Idle,
+                sequences: Loadable::Idle,
+                opened: true,
+                expanded: false,
+                categories: Default::default(),
+                expanded_schemas: Default::default(),
+                opened_schemas: Default::default(),
+                schemas: Some(Loadable::Loaded(vec!["public".into(), "ventas".into()])),
+                object_cursor: None,
+                object_pattern: None,
+                namespaces: Loadable::Idle,
+            };
+            app.connections = vec![ConnectionNode {
+                profile: ConnectionProfile {
+                    id: "a".into(),
+                    name: "a".into(),
+                    driver: DriverId::new("postgresql"),
+                    host: String::new(),
+                    port: 0,
+                    username: String::new(),
+                    database: None,
+                    options: Default::default(),
+                    settings: Default::default(),
+                },
+                password: None,
+                password_saved: false,
+                status: ConnectionStatus::Disconnected,
+                databases: Loadable::Loaded(vec![database]),
+                expanded: false,
+            }];
+            app.refresh_completion_catalog(cx);
+
+            let catalog = app.completion_catalog.read().expect("catalog").clone();
+            let key = (0, "appdb".to_string());
+            assert_eq!(catalog.schemas[&key], ["public", "ventas"]);
+            assert_eq!(catalog.tables[&key], ["ventas.pedidos"]);
+            let scope = sql_completion::CompletionScope {
+                connection_index: Some(0),
+                database: Some("appdb".into()),
+                schema: None,
+                supports_schemas: true,
+                dialect: DriverDialect::Postgres,
+                key_value: false,
+            };
+            let sql = "SELECT * FROM ventas.missing;";
+            let found = diagnose(sql, DriverDialect::Postgres, &catalog, &scope, sql.len());
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].severity, Severity::Warning);
+        });
+        let _ = std::fs::remove_dir_all(path);
     }
 }
