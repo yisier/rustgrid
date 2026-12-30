@@ -58,11 +58,13 @@ async fn main() {
                     std::process::exit(1);
                 }
             };
-            if let Err(error) = mcp_transport::mcp_proxy(path).await {
+            let ended = mcp_transport::mcp_proxy(path).await;
+            if let Err(error) = &ended {
                 eprintln!("rustgrid-server: {error}");
-                std::process::exit(1);
             }
-            return;
+            // Leave now: a blocking read of stdin must not keep the agent waiting for an answer
+            // after the application has gone.
+            std::process::exit(i32::from(ended.is_err()));
         }
         Some("--version") => {
             println!("rustgrid-server {}", env!("CARGO_PKG_VERSION"));

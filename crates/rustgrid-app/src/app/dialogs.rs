@@ -180,6 +180,8 @@ impl AppView {
             let lines = sql.lines().count();
             dialog
                 .entrance(DIALOG_ENTRANCE)
+                // It opens on its own: a click meant for the page behind must not reject it.
+                .overlay_closable(false)
                 .title(t!("mcp.approval.title").to_string())
                 .centered()
                 .content(move |content, _window, _cx| {
@@ -188,6 +190,7 @@ impl AppView {
                             .flex()
                             .flex_col()
                             .gap_2()
+                            .text_size(px(12.5))
                             .max_h(px(460.0))
                             .child(format!(
                                 "{}: {}",
@@ -199,12 +202,15 @@ impl AppView {
                                 t!("mcp.approval.database"),
                                 database.clone()
                             ))
-                            .child(format!("{}: {}", t!("mcp.approval.schema"), schema.clone()))
+                            .when(!schema.is_empty(), |content| {
+                                content.child(format!("{}: {schema}", t!("mcp.approval.schema")))
+                            })
                             // A long script scrolls: say so before it is approved unread.
                             .child(format!("{}: {lines}", t!("mcp.approval.lines")))
                             .child(
                                 div()
                                     .id("mcp-approval-sql")
+                                    .font_family("Consolas")
                                     .max_h(px(340.0))
                                     .overflow_y_scroll()
                                     .child(SelectableText::new(
