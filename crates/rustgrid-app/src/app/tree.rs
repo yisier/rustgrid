@@ -362,9 +362,9 @@ impl AppView {
             .get(index)
             .map(|node| node.profile.id.clone());
         self.connections.remove(index);
-        if let Some(id) = removed_id {
-            groups::remove_connection_entry(&mut self.tree_layout, &id);
-            self.database_remarks.remove(&id);
+        if let Some(id) = removed_id.as_deref() {
+            groups::remove_connection_entry(&mut self.tree_layout, id);
+            self.database_remarks.remove(id);
         }
 
         let active_query_id = self
@@ -402,6 +402,18 @@ impl AppView {
             .collect();
         if let Err(error) = self.config.save_profiles(&profiles) {
             self.warn_persist("connections", error, cx);
+        }
+        if let Some(id) = removed_id {
+            match self.config.remove_connection_from_workspaces(&id) {
+                Ok(()) => {
+                    for workspace in &mut self.workspaces.workspaces {
+                        workspace
+                            .connection_ids
+                            .retain(|connection_id| connection_id != &id);
+                    }
+                }
+                Err(error) => self.warn_persist("workspaces", error, cx),
+            }
         }
         self.persist_secrets(cx);
         self.persist_settings();
@@ -2090,7 +2102,7 @@ impl AppView {
                     }
                 }
                 view.completion_generation = view.completion_generation.wrapping_add(1);
-                view.refresh_completion_catalog();
+                view.refresh_completion_catalog(cx);
                 view.notify_object_pane(cx);
                 view.finish_object_refresh(connection_index, database_index, !failed, cx);
                 view.invalidate_info(cx);
@@ -2147,7 +2159,7 @@ impl AppView {
                 }
                 // The completion's table details show these comments; they arrive after the names
                 // did, so the catalog has to be rebuilt now.
-                view.refresh_completion_catalog();
+                view.refresh_completion_catalog(cx);
                 view.notify_object_pane(cx);
                 cx.notify();
             });
@@ -2465,6 +2477,7 @@ impl AppView {
             connection_name,
             connection_id,
             database,
+            schema: None,
             table,
             is_view,
             key_status,

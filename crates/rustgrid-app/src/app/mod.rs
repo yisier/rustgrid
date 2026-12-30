@@ -138,6 +138,7 @@ gpui::actions!(
         RunQuery,
         RunSelectedQuery,
         SaveQuery,
+        SaveQueryAs,
         AcceptCompletion,
         SelectAllOccurrences,
         ToggleComment,
@@ -475,9 +476,12 @@ struct SaveQueryDialog {
     /// The connection-tree group a group query is saved under. When set, the dialog shows the
     /// group instead of the connection/database pickers.
     group_id: Option<u64>,
+    /// The active workspace folder, or `None` for the regular connection/database location.
+    workspace_id: Option<String>,
     database: String,
     /// The schema to file the query under, when the query's run target has one selected.
     schema: Option<String>,
+    overwrite_confirmed: bool,
     error: Option<String>,
 }
 
@@ -634,6 +638,8 @@ struct QueryFileInfo {
     connection_id: String,
     /// The connection-tree group a group query was saved under.
     group_id: Option<u64>,
+    /// The workspace directory a query was saved under.
+    workspace_id: Option<String>,
     /// The database folder holding the file. Empty for a group query.
     database: String,
     /// The schema folder holding the file, when the query was filed under one.
@@ -647,6 +653,9 @@ struct QueryFileInfo {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum QuerySortColumn {
     Name,
+    Connection,
+    Database,
+    Schema,
     Modified,
     Size,
 }
@@ -1957,6 +1966,9 @@ struct TreePane {
     /// Whether the tree is currently filtered by the search box, so groups open and empty
     /// categories are skipped instead of the saved expansion being replayed.
     searching: bool,
+    /// Whether a workspace filters the rendered connection snapshot. Persisted layout is never
+    /// pruned; this only affects rows currently built for the sidebar.
+    workspace_filtering: bool,
     /// The active search query (already folded by [`tree_search_query`]), so group rows can tell
     /// whether their own path matches instead of only surviving as the branch to a match.
     search_query: Option<String>,
@@ -2518,6 +2530,9 @@ enum DialogKind {
     Collection,
     Password,
     SaveQuery,
+    Workspace,
+    WorkspaceManager,
+    WorkspaceDelete,
     Error,
     Confirm,
     /// "Discard unsaved changes?" confirmation guarding a close/navigate action.
@@ -2755,6 +2770,15 @@ const FIELD_FILTER_CHROME_HEIGHT: f32 = 156.0;
 pub struct AppView {
     registry: Arc<DriverRegistry>,
     config: Arc<ConfigStore>,
+    workspaces: rustgrid_config::WorkspacesFile,
+    workspace_config_writable: bool,
+    workspace_dialog: Option<workspaces_view::WorkspaceDialog>,
+    workspace_manager_open: bool,
+    workspace_delete_confirm: Option<workspaces_view::WorkspaceDeleteConfirm>,
+    workspace_name_input: Option<Entity<TextInput>>,
+    workspace_search_input: Option<Entity<TextInput>>,
+    /// The workspace picker above the connection tree's search box.
+    workspace_combo: Entity<ComboBox>,
     /// The last session's tables not yet reopened (their connection is not connected yet), and
     /// its active tab; see `workspace.rs`.
     pending_session_tables: Vec<rustgrid_config::SessionTable>,
@@ -2887,6 +2911,7 @@ pub struct AppView {
     /// The save-query dialog's connection and database pickers.
     save_connection_combo: Option<Entity<ComboBox>>,
     save_database_combo: Option<Entity<ComboBox>>,
+    save_schema_combo: Option<Entity<ComboBox>>,
     /// The last database names seen per connection profile id, so the save dialog can offer
     /// databases without opening the connection.
     database_cache: BTreeMap<String, Vec<String>>,
@@ -2901,6 +2926,7 @@ pub struct AppView {
     /// `ui::SqlEditor` owns the text, undo/redo, multi-cursor and search; `QueryTab::sql` mirrors
     /// it for the run/save/format paths.
     query_editors: Vec<Option<Entity<ui::SqlEditor>>>,
+    query_diagnostic_tasks: Vec<Option<gpui::Task<()>>>,
     /// Read-only SQL preview editors (routine/view ?? tabs), keyed by tab fingerprint.
     preview_editors: std::collections::HashMap<String, Entity<ui::SqlEditor>>,
     /// The diff highlights last applied to each read-only preview (the transfer window's DDL
@@ -3372,6 +3398,10 @@ pub struct AppView {
     /// The remembered list layout per page (详细列表 / 平铺网格), keyed by a stable page id and
     /// persisted in settings so each page keeps its own choice.
     view_modes: BTreeMap<String, String>,
+    /// Optional saved-query root; None follows the active data directory.
+    queries_dir: Option<std::path::PathBuf>,
+    /// The configured query folder could not be read at the last scan.
+    queries_dir_missing: bool,
     /// Remembered expanded databases per connection-profile id, restored when a connection's
     /// database list first loads.
     remembered_db_expansion: BTreeMap<String, Vec<String>>,
@@ -3595,6 +3625,7 @@ mod script;
 mod sequence;
 mod sidebar;
 mod sql_completion;
+mod sql_diagnostics;
 pub(crate) mod sql_lex;
 mod sync;
 mod table_paste;
@@ -3614,6 +3645,7 @@ mod view_view;
 mod widgets;
 mod window_geometry;
 mod workspace;
+mod workspaces_view;
 
 use info_pane::{InfoPane, SidebarHost};
 
@@ -3764,6 +3796,15 @@ impl AppView {
         settings: AppSettings,
         cx: &mut Context<'_, Self>,
     ) -> Self {
+        let (workspaces, workspace_config_writable, workspace_load_error) =
+            match config.load_workspaces() {
+                Ok(file) => (file, true, None),
+                Err(error) => (
+                    rustgrid_config::WorkspacesFile::default(),
+                    false,
+                    Some(error.to_string()),
+                ),
+            };
         let secrets = config.load_secrets().unwrap_or_default();
         let data_dir = config.root().display().to_string();
         // 启动时恢复 owns every bit of restored tree state — the open connections/databases as well
@@ -4062,6 +4103,7 @@ impl AppView {
             key_ttl_input: None,
             save_connection_combo: None,
             save_database_combo: None,
+            save_schema_combo: None,
             database_cache,
             save_query_focus_pending: false,
             query_focus: cx.focus_handle(),
@@ -4069,6 +4111,7 @@ impl AppView {
             query_focus_attempts: 0,
             grid_focus_pending: false,
             query_editors: Vec::new(),
+            query_diagnostic_tasks: Vec::new(),
             preview_editors: std::collections::HashMap::new(),
             preview_decorations: std::collections::HashMap::new(),
             completion_catalog: Arc::new(std::sync::RwLock::new(
@@ -4271,7 +4314,15 @@ impl AppView {
                 })
             },
             delete_confirm: None,
-            error_dialog: None,
+            error_dialog: workspace_load_error,
+            workspace_combo: workspaces_view::workspace_combo(&workspaces, app.clone(), cx),
+            workspaces,
+            workspace_config_writable,
+            workspace_dialog: None,
+            workspace_manager_open: false,
+            workspace_delete_confirm: None,
+            workspace_name_input: None,
+            workspace_search_input: None,
             busy: None,
             grid_clipboard: Rc::new(RefCell::new(GridClipboard::default())),
             pending_toasts: Vec::new(),
@@ -4389,6 +4440,11 @@ impl AppView {
             info_open: settings.show_info_pane,
             form_open: false,
             view_modes: settings.view_modes.clone(),
+            queries_dir_missing: settings
+                .queries_dir
+                .as_ref()
+                .is_some_and(|path| std::fs::read_dir(path).is_err()),
+            queries_dir: settings.queries_dir.clone(),
             remembered_db_expansion,
             info_loaded_for: None,
             info_refresh: false,
@@ -4793,6 +4849,7 @@ impl AppView {
             language: self.language,
             show_info_pane: self.info_open,
             view_modes: self.view_modes.clone(),
+            queries_dir: self.queries_dir.clone(),
             editor_font_family: self.editor_font_family.clone(),
             editor_font_size: self.editor_font_size,
             nav_font_family: self.nav_font_family.clone(),
@@ -5090,7 +5147,11 @@ impl AppView {
         self.view_modes
             .get(page)
             .map(|value| ViewMode::from_id(value))
-            .unwrap_or_default()
+            .unwrap_or(match page {
+                // Where a query is filed matters as much as its name, so its columns show first.
+                VIEW_PAGE_QUERIES => ViewMode::Detail,
+                _ => ViewMode::default(),
+            })
     }
 
     /// A page's list layout, using `default` until the user picks one explicitly. Key-value
@@ -5647,6 +5708,8 @@ impl AppView {
             self.query_schema_combo.as_ref(),
             self.save_connection_combo.as_ref(),
             self.save_database_combo.as_ref(),
+            self.save_schema_combo.as_ref(),
+            Some(&self.workspace_combo),
             self.language_combo.as_ref(),
             self.theme_combo.as_ref(),
             self.update_source_combo.as_ref(),

@@ -36,7 +36,7 @@ impl AppView {
             database.schemas = None;
         }
         self.completion_generation = self.completion_generation.wrapping_add(1);
-        self.refresh_completion_catalog();
+        self.refresh_completion_catalog(cx);
         if let Some(pane) = self.object_pane.as_ref() {
             let matches = {
                 let pane = pane.read(cx);
@@ -1021,6 +1021,8 @@ impl AppView {
                         Err(error) => Loadable::Failed(error.to_string()),
                     });
                 }
+                // The editor lists schemas first after `FROM`, and they may arrive after the tables.
+                view.refresh_completion_catalog(cx);
                 cx.notify();
             });
         })

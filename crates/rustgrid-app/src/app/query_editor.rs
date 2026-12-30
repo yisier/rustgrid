@@ -53,6 +53,9 @@ impl AppView {
         if self.query_editors.len() <= index {
             self.query_editors.resize_with(index + 1, || None);
         }
+        if self.query_diagnostic_tasks.len() <= index {
+            self.query_diagnostic_tasks.resize_with(index + 1, || None);
+        }
         if let Some(editor) = self.query_editors[index].clone() {
             // Keep the completion scope in step with the tab's connection/database/schema.
             editor.update(cx, |editor, cx| {
@@ -135,9 +138,10 @@ impl AppView {
         });
         editor.update(cx, |editor, cx| {
             editor.set_run_enabled(runnable, cx);
-            editor.set_text(sql, cx);
+            editor.set_text(&sql, cx);
         });
         self.query_editors[index] = Some(editor.clone());
+        self.on_query_editor_changed(index, &sql, cx);
         Some(editor)
     }
 
@@ -164,13 +168,25 @@ impl AppView {
     }
 
     /// Mirror an edit from the wrapped editor into the tab, so run/save/format read current text.
-    fn on_query_editor_changed(&mut self, index: usize, text: &str, cx: &mut Context<'_, Self>) {
-        let connection_index = self.queries.get(index).and_then(|tab| tab.connection_index);
-        let database = self.queries.get(index).and_then(|tab| tab.database.clone());
-        let schema = self.queries.get(index).and_then(|tab| tab.schema.clone());
-        if let Some(tab) = self.queries.get_mut(index) {
+    pub(super) fn on_query_editor_changed(
+        &mut self,
+        index: usize,
+        text: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let (connection_index, database, schema, generation) = {
+            let Some(tab) = self.queries.get_mut(index) else {
+                return;
+            };
             tab.sql = text.to_string();
-        }
+            tab.diagnostic_generation = tab.diagnostic_generation.wrapping_add(1);
+            (
+                tab.connection_index,
+                tab.database.clone(),
+                tab.schema.clone(),
+                tab.diagnostic_generation,
+            )
+        };
         // Warm the completion catalog's columns for every table the statement now references, so
         // `alias.`/`table.` completion has types and comments ready.
         if let Some(connection_index) = connection_index {
@@ -194,6 +210,104 @@ impl AppView {
                         self.ensure_query_columns(cx, connection_index, &database, &table);
                     }
                 }
+                let text_snapshot = text.to_string();
+                let editor = self
+                    .query_editors
+                    .get(index)
+                    .and_then(Option::as_ref)
+                    .cloned();
+                let diagnostic_task = cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(300))
+                        .await;
+                    let snapshot = this
+                        .update(cx, |app, _cx| {
+                            let tab = app.queries.get(index)?;
+                            if tab.diagnostic_generation != generation || tab.sql != text_snapshot {
+                                return None;
+                            }
+                            let connection = tab.connection_index;
+                            let current_scope = sql_completion::CompletionScope {
+                                connection_index: connection,
+                                database: tab.database.clone(),
+                                schema: tab.schema.clone(),
+                                supports_schemas: connection.is_some_and(|connection| {
+                                    app.driver_supports(connection, DriverCapability::Schemas)
+                                }),
+                                dialect: connection
+                                    .map(|connection| app.driver_dialect(connection))
+                                    .unwrap_or_default(),
+                                key_value: connection.is_some_and(|connection| {
+                                    app.driver_supports(connection, DriverCapability::KeyValue)
+                                }),
+                            };
+                            let documents = connection.is_some_and(|connection| {
+                                app.driver_supports(connection, DriverCapability::Documents)
+                            });
+                            let catalog = app.completion_catalog.read().ok()?.clone();
+                            Some((tab.caret, current_scope, catalog, documents))
+                        })
+                        .ok()
+                        .flatten();
+                    let Some((caret, scope_snapshot, catalog_snapshot, documents)) = snapshot
+                    else {
+                        return;
+                    };
+                    let diagnostics = if documents || scope_snapshot.key_value {
+                        Vec::new()
+                    } else {
+                        let text_for_parse = text_snapshot.clone();
+                        let dialect = scope_snapshot.dialect;
+                        cx.background_executor()
+                            .spawn(async move {
+                                crate::app::sql_diagnostics::diagnose(
+                                    &text_for_parse,
+                                    dialect,
+                                    &catalog_snapshot,
+                                    &scope_snapshot,
+                                    caret,
+                                )
+                            })
+                            .await
+                    };
+                    let _ = this.update(cx, |app, cx| {
+                        if app.queries.get(index).is_some_and(|tab| {
+                            tab.diagnostic_generation == generation && tab.sql == text_snapshot
+                        }) && let Some(editor) = editor
+                        {
+                            editor
+                                .update(cx, |editor, cx| editor.set_diagnostics(&diagnostics, cx));
+                        }
+                    });
+                });
+                if self.query_diagnostic_tasks.len() <= index {
+                    self.query_diagnostic_tasks.resize_with(index + 1, || None);
+                }
+                self.query_diagnostic_tasks[index] = Some(diagnostic_task);
+            } else {
+                if let Some(task) = self.query_diagnostic_tasks.get_mut(index) {
+                    task.take();
+                }
+                if let Some(editor) = self
+                    .query_editors
+                    .get(index)
+                    .and_then(Option::as_ref)
+                    .cloned()
+                {
+                    editor.update(cx, |editor, cx| editor.set_diagnostics(&[], cx));
+                }
+            }
+        } else {
+            if let Some(task) = self.query_diagnostic_tasks.get_mut(index) {
+                task.take();
+            }
+            if let Some(editor) = self
+                .query_editors
+                .get(index)
+                .and_then(Option::as_ref)
+                .cloned()
+            {
+                editor.update(cx, |editor, cx| editor.set_diagnostics(&[], cx));
             }
         }
         cx.notify();
@@ -203,6 +317,9 @@ impl AppView {
     pub(super) fn remove_query_editor(&mut self, index: usize) {
         if index < self.query_editors.len() {
             self.query_editors.remove(index);
+        }
+        if index < self.query_diagnostic_tasks.len() {
+            self.query_diagnostic_tasks.remove(index);
         }
     }
 
@@ -259,6 +376,21 @@ impl AppView {
                     this.save_view(cx);
                 } else {
                     this.begin_save_query(window, cx);
+                }
+            }))
+            .on_action(cx.listener(move |this, _: &SaveQueryAs, window, cx| {
+                this.activate_query(index, cx);
+                let (is_routine, is_view) = this
+                    .queries
+                    .get(index)
+                    .map(|tab| (tab.routine.is_some(), tab.view.is_some()))
+                    .unwrap_or((false, false));
+                if is_routine {
+                    this.save_routine(cx);
+                } else if is_view {
+                    this.save_view(cx);
+                } else {
+                    this.begin_save_query_as(window, cx);
                 }
             }))
             .on_action(cx.listener(move |this, _: &RunQuery, _window, cx| {
@@ -350,7 +482,7 @@ impl AppView {
                 let applied = decorations.clone();
                 editor.update(cx, |editor, cx| {
                     if text_changed {
-                        editor.set_text(sql, cx);
+                        editor.set_text(&sql, cx);
                     }
                     editor.set_decorations(applied, cx);
                 });
@@ -378,7 +510,7 @@ impl AppView {
         });
         let applied = decorations.clone();
         editor.update(cx, |editor, cx| {
-            editor.set_text(sql, cx);
+            editor.set_text(&sql, cx);
             editor.set_decorations(applied, cx);
         });
         self.preview_decorations
@@ -388,11 +520,23 @@ impl AppView {
     }
 
     /// Refresh the shared completion catalog from every loaded connection catalog.
-    pub(super) fn refresh_completion_catalog(&self) {
+    pub(super) fn refresh_completion_catalog(&mut self, cx: &mut Context<'_, Self>) {
         let mut catalog = sql_completion::CompletionCatalog::default();
         for (connection_index, node) in self.connections.iter().enumerate() {
             if let Loadable::Loaded(databases) = &node.databases {
                 for database in databases {
+                    if let (Some(Loadable::Loaded(_)), Loadable::Loaded(_)) =
+                        (&database.schemas, &database.tables)
+                    {
+                        catalog
+                            .loaded_databases
+                            .insert((connection_index, database.name.clone()));
+                    }
+                    if let Some(Loadable::Loaded(schemas)) = &database.schemas {
+                        catalog
+                            .schemas
+                            .insert((connection_index, database.name.clone()), schemas.clone());
+                    }
                     if let Loadable::Loaded(tables) = &database.tables {
                         let names: Vec<String> =
                             tables.iter().map(|table| table.name.clone()).collect();
@@ -470,10 +614,20 @@ impl AppView {
                     );
                 }
             }
-            target.tables = catalog.tables;
-            target.table_comments = catalog.table_comments;
-            target.view_tables = catalog.view_tables;
-            target.functions = catalog.functions;
+            catalog.columns = std::mem::take(&mut target.columns);
+            *target = catalog;
+        }
+        let queries: Vec<(usize, String)> = self
+            .queries
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| {
+                tab.routine.is_none() && tab.view.is_none() && tab.sequence.is_none()
+            })
+            .map(|(index, tab)| (index, tab.sql.clone()))
+            .collect();
+        for (index, text) in queries {
+            self.on_query_editor_changed(index, &text, cx);
         }
     }
 
@@ -946,5 +1100,93 @@ mod tests {
         assert_eq!(format_elapsed(Duration::from_micros(835_400)), "835 ms");
         assert_eq!(format_elapsed(Duration::from_millis(12_450)), "12450 ms");
         assert_eq!(format_elapsed(Duration::from_secs(125)), "2 min 05 s");
+    }
+
+    /// The editor reads a copy of the loaded catalog: every part of it has to arrive, or schemas
+    /// are not offered after `FROM` and unknown tables are not reported.
+    #[gpui_kit::test]
+    fn the_editor_catalog_receives_schemas_and_tables(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        use crate::{
+            app::sql_diagnostics::{Severity, diagnose},
+            runtime::Runtime,
+            session::{ConnectionNode, ConnectionStatus, DatabaseNode},
+        };
+        use rustgrid_config::ConfigStore;
+        use rustgrid_core::{
+            ConnectionProfile, DriverDialect, DriverId, DriverRegistry, ObjectKind, TableInfo,
+        };
+
+        let path = std::env::temp_dir().join(format!(
+            "rustgrid-editor-catalog-{}-{}",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let config = Arc::new(ConfigStore::with_root(&path));
+        let mut registry = DriverRegistry::new();
+        registry.register(Arc::new(rustgrid_postgresql::PostgresDriver::new()));
+        let app = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.new(|cx| AppView::new(Arc::new(registry), config, Arc::new(Runtime::new()), cx))
+        });
+        app.update(cx, |app, cx| {
+            let database = DatabaseNode {
+                name: "appdb".into(),
+                tables: Loadable::Loaded(Rc::new(vec![TableInfo {
+                    name: "ventas.pedidos".into(),
+                    kind: ObjectKind::Table,
+                    updatable: false,
+                }])),
+                table_statuses: Loadable::Idle,
+                routines: Loadable::Idle,
+                sequences: Loadable::Idle,
+                opened: true,
+                expanded: false,
+                categories: Default::default(),
+                expanded_schemas: Default::default(),
+                opened_schemas: Default::default(),
+                schemas: Some(Loadable::Loaded(vec!["public".into(), "ventas".into()])),
+                object_cursor: None,
+                object_pattern: None,
+                namespaces: Loadable::Idle,
+            };
+            app.connections = vec![ConnectionNode {
+                profile: ConnectionProfile {
+                    id: "a".into(),
+                    name: "a".into(),
+                    driver: DriverId::new("postgresql"),
+                    host: String::new(),
+                    port: 0,
+                    username: String::new(),
+                    database: None,
+                    options: Default::default(),
+                    settings: Default::default(),
+                },
+                password: None,
+                password_saved: false,
+                status: ConnectionStatus::Disconnected,
+                databases: Loadable::Loaded(vec![database]),
+                expanded: false,
+            }];
+            app.refresh_completion_catalog(cx);
+
+            let catalog = app.completion_catalog.read().expect("catalog").clone();
+            let key = (0, "appdb".to_string());
+            assert_eq!(catalog.schemas[&key], ["public", "ventas"]);
+            assert_eq!(catalog.tables[&key], ["ventas.pedidos"]);
+            let scope = sql_completion::CompletionScope {
+                connection_index: Some(0),
+                database: Some("appdb".into()),
+                schema: None,
+                supports_schemas: true,
+                dialect: DriverDialect::Postgres,
+                key_value: false,
+            };
+            let sql = "SELECT * FROM ventas.missing;";
+            let found = diagnose(sql, DriverDialect::Postgres, &catalog, &scope, sql.len());
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].severity, Severity::Warning);
+        });
+        let _ = std::fs::remove_dir_all(path);
     }
 }

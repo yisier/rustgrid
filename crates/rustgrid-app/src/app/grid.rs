@@ -827,6 +827,7 @@ impl GridView {
         };
         let connection = self.state.connection.clone();
         let database = self.state.database.clone();
+        let schema = self.state.schema.clone();
         let table = self.state.table.clone();
         let editable = self.state.editable;
         self.state.loading = true;
@@ -855,11 +856,30 @@ impl GridView {
         cx.spawn(async move |this, cx| {
             let query_database = (!database.is_empty()).then(|| database.clone());
             let query_connection = connection.clone();
+            let query_schema = schema.clone();
             let result = match runtime
                 .spawn(async move {
-                    query_connection
-                        .execute_query(query_database.as_deref(), &sql)
-                        .await
+                    if let Some(mut session) = query_connection
+                        .script_session_for(query_database.as_deref(), query_schema.as_deref())
+                        .await?
+                    {
+                        let mut results = session.execute_many(&sql).await?;
+                        Ok(results
+                            .drain(..)
+                            .find(|result| result.has_result_set)
+                            .unwrap_or_else(|| QueryResult {
+                                statement: sql.trim().to_string(),
+                                columns: Vec::new(),
+                                rows: Vec::new(),
+                                rows_affected: 0,
+                                has_result_set: false,
+                                last_insert_id: None,
+                            }))
+                    } else {
+                        query_connection
+                            .execute_query(query_database.as_deref(), &sql)
+                            .await
+                    }
                 })
                 .await
             {
@@ -874,7 +894,10 @@ impl GridView {
             let catalog_columns = if editable && !table.is_empty() {
                 let column_connection = connection.clone();
                 let column_database = database.clone();
-                let column_table = table.clone();
+                let column_table = match schema.as_deref() {
+                    Some(schema) if !table.contains('.') => format!("{schema}.{table}"),
+                    _ => table.clone(),
+                };
                 match runtime
                     .spawn(async move {
                         column_connection

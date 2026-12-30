@@ -1960,6 +1960,7 @@ mod tests {
             connection_name: "test".to_string(),
             connection_id: "test".to_string(),
             database: "main".to_string(),
+            schema: None,
             table: "events".to_string(),
             is_view: false,
             key_status: None,

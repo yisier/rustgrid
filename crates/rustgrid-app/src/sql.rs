@@ -16,8 +16,8 @@ pub fn sqlparser_dialect(dialect: DriverDialect) -> Box<dyn Dialect> {
         DriverDialect::Mysql => Box::new(MySqlDialect {}),
         DriverDialect::Postgres => Box::new(PostgreSqlDialect {}),
         DriverDialect::Oracle => Box::new(OracleDialect {}),
-        DriverDialect::SqlServer
-        | DriverDialect::Sqlite
+        DriverDialect::SqlServer => Box::new(MsSqlDialect {}),
+        DriverDialect::Sqlite
         | DriverDialect::ClickHouse
         | DriverDialect::Db2
         | DriverDialect::Generic => Box::new(GenericDialect {}),

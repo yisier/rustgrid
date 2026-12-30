@@ -21,6 +21,7 @@ never in UI code) and **small install size is a hard requirement**.
   scripts). **No sqlx / GPUI / OS deps.**
 - `crates/rustgrid-config` — OS config dir + migrations: `connections.json`, `settings.json`,
   `queries.json`, `backups.json`, `transfers.json`, `databases.json`, `session.json`,
+  `workspaces.json` (versioned workspace registry),
   `data-dir.json`, encrypted `secrets.json` + `secret.key` (XChaCha20-Poly1305 keyed by profile
   id; passwords never in profile). `transfer.rs` imports/exports connections (`.rgc` with groups,
   Navicat `.ncx`, DBX `.json`, DataGrip clipboard/`dataSources.xml`). `RUSTGRID_CONFIG_DIR`
@@ -175,7 +176,9 @@ never in UI code) and **small install size is a hard requirement**.
   MySQL, unclosed `/*` to end, DDL rewrite, MySQL script split with `DELIMITER`). Completion
   sets explicit `CompletionTextEdit::Edit` on every item anchored at
   `SqlCompletionContext::prefix_start..caret` (gpui otherwise replaces after the trigger
-  keystroke).
+  keystroke). Schema-aware SQL completion keeps object names schema-qualified; local parser
+  diagnostics are advisory, debounced, and never block execution. Unknown-object warnings require
+  a fully loaded schema/table catalog and never trigger their own database query.
 - **Config**: always `rustgrid_config::ConfigStore`; bump the matching `*_VERSION` and extend
   `migrate()` on schema changes. Secrets only in encrypted `secrets.json`/`secret.key`. Keymap
   overrides, grid field layouts, colours/remarks, group tree, UI state live in `settings.json`.
@@ -347,9 +350,23 @@ never in UI code) and **small install size is a hard requirement**.
   per repaint -> IME lag); repaint only first/last staged change + blur. Clicking a grid cell
   focuses its field (grid bumps `cell_click_serial` only on selection move; pane consumes one
   serial + `scroll_to_item`). Temporal fields reuse the picker.
+- **Saved query library**: `Queries` always lists the indexed `.sql` files. No tree selection shows
+  every query; connection selection includes that connection and its group's files; database
+  selection includes every schema; schema selection includes its files and database-level files.
+  The query root is `AppSettings::queries_dir` (`None` means `<data dir>/queries`); all query,
+  workspace and group file paths use `ConfigStore::queries_dir`. Folder changes never move files;
+  optional copy skips existing files. Unavailable configured folders stay configured and block saves.
+- **Workspaces** (`app/workspaces_view.rs`, `workspaces.json`): each lists connection profile ids and
+  owns `_workspaces/<id>/*.sql`. An active workspace filters the tree snapshot and the query list;
+  the saved tree layout is never pruned (dragging is off). `ConfigStore` writes script entries
+  straight to the file, so `persist_workspaces` takes `scripts` from disk before saving. Switching
+  notifies `SidebarHost`: its handlers must be plain closures, not `cx.listener` (double borrow
+  aborts). An unreadable file is reported and never overwritten.
 - **Query tabs**: query grids are normal `GridState`s in `AppView::grids` with `sql = Some` and
   `show_toolbar = false`; `QueryTab::grid_id` links back; paging is client-side
-  (`page_size = rows.len()`); reload re-runs stored SQL. `Connection::execute_query` returns
+  (`page_size = rows.len()`); reload re-runs stored SQL. A query tab's selected schema must carry through
+  reruns, catalog metadata lookup, and result-grid writes; SQL Server qualifies only catalog-confirmed
+  unqualified relation names in its pinned schema session. `Connection::execute_query` returns
   metadata only: re-attach catalog `primary_key`/`data_type` on first run **and every reload**
   (`run_query` + `reload_query`) or edits degrade to all-column keys (1292). Editable only when
   `sqlparser` infers one table (`sql::infer_single_table`). Result grids use compact result

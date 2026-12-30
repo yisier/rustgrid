@@ -62,6 +62,58 @@ async fn scratch_database() -> (Box<dyn Connection>, String) {
 /// at all (the default `仅登录时加密` is covered by every other test).
 #[tokio::test]
 #[ignore = "requires a live SQL Server (RUSTGRID_SQLSERVER_*)"]
+async fn schema_script_session_resolves_unqualified_objects_and_keeps_session_state() {
+    let (connection, database) = scratch_database().await;
+    let setup = "IF SCHEMA_ID(N'rg_script_scope') IS NULL EXEC(N'CREATE SCHEMA [rg_script_scope]'); \
+        DROP TABLE IF EXISTS [dbo].[rg_script_scope_probe]; \
+        DROP TABLE IF EXISTS [rg_script_scope].[rg_script_scope_probe]; \
+        CREATE TABLE [dbo].[rg_script_scope_probe] (value int NOT NULL); \
+        CREATE TABLE [rg_script_scope].[rg_script_scope_probe] (value int NOT NULL); \
+        INSERT INTO [dbo].[rg_script_scope_probe] VALUES (1); \
+        INSERT INTO [rg_script_scope].[rg_script_scope_probe] VALUES (2);";
+    connection
+        .execute_query_many(Some(&database), setup)
+        .await
+        .expect("create isolated schema and probe tables");
+
+    let mut session = connection
+        .script_session_for(Some(&database), Some("rg_script_scope"))
+        .await
+        .expect("open schema session")
+        .expect("SQL Server pins schema sessions");
+    let results = session
+        .execute_many("SELECT value FROM rg_script_scope_probe")
+        .await
+        .expect("run unqualified schema-scoped query");
+    assert_eq!(results[0].rows[0][0].as_display(), "2");
+    let updated = session
+        .execute("UPDATE rg_script_scope_probe SET value = 3")
+        .await
+        .expect("run schema-scoped DML");
+    assert_eq!(updated.rows_affected, 1);
+
+    let results = session
+        .execute_many("CREATE TABLE #rg_session_probe (value int); INSERT INTO #rg_session_probe VALUES (9); SELECT value FROM #rg_session_probe")
+        .await
+        .expect("keep temporary table on the pinned session");
+    let result = results
+        .iter()
+        .find(|result| result.has_result_set)
+        .expect("temporary table result");
+    assert_eq!(result.rows[0][0].as_display(), "9");
+    drop(session);
+
+    connection
+        .execute_query_many(
+            Some(&database),
+            "DROP TABLE IF EXISTS [dbo].[rg_script_scope_probe]; DROP TABLE IF EXISTS [rg_script_scope].[rg_script_scope_probe]; DROP SCHEMA [rg_script_scope];",
+        )
+        .await
+        .expect("clean up schema session fixtures");
+}
+
+#[tokio::test]
+#[ignore = "requires a live SQL Server (RUSTGRID_SQLSERVER_*)"]
 async fn connects_with_the_login_handshake_disabled() {
     let mut config = config("master");
     config
@@ -873,4 +925,86 @@ async fn sequences_round_trip() {
         .execute_query(Some(&database), &format!("DROP SEQUENCE IF EXISTS {name}"))
         .await;
     connection.close().await.expect("close");
+}
+
+/// The selected schema applies to the shapes people write, and leaves alone what is not its own.
+#[tokio::test]
+#[ignore = "requires a live SQL Server (RUSTGRID_SQLSERVER_*)"]
+async fn a_selected_schema_covers_everyday_queries() {
+    let (connection, database) = scratch_database().await;
+    connection
+        .execute_query_many(
+            Some(&database),
+            "IF SCHEMA_ID(N'rg_ventas') IS NULL EXEC(N'CREATE SCHEMA [rg_ventas]'); \
+             DROP SYNONYM IF EXISTS [rg_ventas].[rg_alias]; \
+             DROP VIEW IF EXISTS [rg_ventas].[rg_vista]; \
+             DROP TABLE IF EXISTS [rg_ventas].[rg_pedidos]; \
+             DROP TABLE IF EXISTS [rg_ventas].[rg_clientes]; \
+             DROP TABLE IF EXISTS [dbo].[rg_solo_dbo]; \
+             CREATE TABLE [rg_ventas].[rg_clientes] (id int PRIMARY KEY, nombre nvarchar(50)); \
+             CREATE TABLE [rg_ventas].[rg_pedidos] (id int PRIMARY KEY, cliente int, total int); \
+             CREATE TABLE [dbo].[rg_solo_dbo] (id int); \
+             EXEC(N'CREATE VIEW [rg_ventas].[rg_vista] AS SELECT id FROM [rg_ventas].[rg_pedidos]'); \
+             CREATE SYNONYM [rg_ventas].[rg_alias] FOR [rg_ventas].[rg_pedidos]; \
+             INSERT INTO [rg_ventas].[rg_clientes] VALUES (1, N'Ñandú'); \
+             INSERT INTO [rg_ventas].[rg_pedidos] VALUES (10, 1, 5), (11, 1, 7); \
+             INSERT INTO [dbo].[rg_solo_dbo] VALUES (42);",
+        )
+        .await
+        .expect("create the probe objects");
+    for (sql, expected) in [
+        ("SELECT TOP 1 * FROM rg_pedidos ORDER BY id DESC", "11"),
+        (
+            "SELECT TOP (1) p.total FROM [rg_pedidos] AS p WITH (NOLOCK) ORDER BY p.id",
+            "5",
+        ),
+        (
+            "SELECT c.nombre FROM RG_PEDIDOS p\n JOIN rg_clientes c ON c.id = p.cliente -- rg_pedidos\n WHERE p.id = 10",
+            "Ñandú",
+        ),
+        (
+            "WITH t AS (SELECT total FROM rg_pedidos) SELECT SUM(total) FROM t",
+            "12",
+        ),
+        (
+            "SELECT COUNT(*) FROM rg_clientes c WHERE EXISTS (SELECT 1 FROM rg_pedidos p WHERE p.cliente = c.id)",
+            "1",
+        ),
+        ("SELECT COUNT(*) FROM rg_vista", "2"),
+        ("SELECT COUNT(*) FROM rg_alias", "2"),
+        ("SELECT id FROM rg_solo_dbo", "42"),
+        ("SELECT COUNT(*) FROM rg_ventas.rg_pedidos", "2"),
+        (
+            "DECLARE @n int = 10; SELECT total FROM rg_pedidos WHERE id = @n",
+            "5",
+        ),
+        (
+            "SELECT rg_pedidos.total FROM rg_pedidos WHERE rg_pedidos.id = 11",
+            "7",
+        ),
+    ] {
+        let mut session = connection
+            .script_session_for(Some(&database), Some("rg_ventas"))
+            .await
+            .expect("open schema session")
+            .expect("SQL Server pins schema sessions");
+        let results = session
+            .execute_many(sql)
+            .await
+            .unwrap_or_else(|error| panic!("{sql}: {error}"));
+        let result = results
+            .iter()
+            .find(|result| result.has_result_set)
+            .unwrap_or_else(|| panic!("{sql}: no result set"));
+        assert_eq!(result.rows[0][0].as_display(), expected, "{sql}");
+    }
+    connection
+        .execute_query_many(
+            Some(&database),
+            "DROP SYNONYM [rg_ventas].[rg_alias]; DROP VIEW [rg_ventas].[rg_vista]; \
+             DROP TABLE [rg_ventas].[rg_pedidos]; DROP TABLE [rg_ventas].[rg_clientes]; \
+             DROP TABLE [dbo].[rg_solo_dbo]; DROP SCHEMA [rg_ventas];",
+        )
+        .await
+        .expect("drop the probe objects");
 }

@@ -769,6 +769,8 @@ pub struct QueryTab {
     /// Bumped on every run and on stop. A late result whose generation no longer matches the
     /// tab's is discarded, so "Stop" is not silently overwritten by the query finishing.
     pub run_generation: u64,
+    /// Invalidates debounced local diagnostics when text or the editor scope changes.
+    pub diagnostic_generation: u64,
     /// One entry per statement the last run executed, in order. A lightweight summary (not the
     /// rows), so the 信息 tab can report each statement without duplicating the grid's data.
     pub results: Vec<QueryResultSummary>,
@@ -823,6 +825,7 @@ impl QueryTab {
             selecting: false,
             running: false,
             run_generation: 0,
+            diagnostic_generation: 0,
             results: Vec::new(),
             result_grids: Vec::new(),
             active_result: 0,
@@ -893,6 +896,8 @@ pub struct QueryResultPlan {
     pub editable: bool,
     /// The database the grid's edits should target (the statement's schema, else the query's).
     pub database: String,
+    /// Toolbar-selected schema used when rerunning the query result.
+    pub schema: Option<String>,
     /// The single table inferred from the statement, empty when it is not editable.
     pub table: String,
 }
@@ -1209,6 +1214,8 @@ pub struct GridState {
     /// columns are not a table's (a query result), so no field layout is applied to it.
     pub connection_id: String,
     pub database: String,
+    /// Schema selected for a query-result grid; used to rerun it and refresh catalog metadata.
+    pub schema: Option<String>,
     pub table: String,
     pub is_view: bool,
     /// The key-value object's overview (type / TTL / memory), when this grid shows a key. `None`

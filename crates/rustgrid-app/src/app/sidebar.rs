@@ -368,6 +368,14 @@ fn snapshot_connections(app: &AppView, search: Option<&str>) -> Vec<TreeConnecti
     app.connections
         .iter()
         .enumerate()
+        .filter(|(_, node)| {
+            app.active_workspace().is_none_or(|workspace| {
+                workspace
+                    .connection_ids
+                    .iter()
+                    .any(|id| id == &node.profile.id)
+            })
+        })
         .filter_map(|(index, node)| {
             let status = match &node.status {
                 ConnectionStatus::Connected(_) => TreeStatus::Connected,
@@ -891,6 +899,7 @@ impl TreePane {
             typeahead: String::new(),
             typeahead_at: None,
             searching: false,
+            workspace_filtering: false,
             search_query: None,
             search_expansion: BTreeMap::new(),
             nav_generation: 0,
@@ -3422,6 +3431,112 @@ impl TreePane {
             .child(name)
     }
 
+    fn render_workspace_script(
+        &self,
+        index: usize,
+        name: &str,
+        key: &str,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let row_id = format!("workspace-query-{index}");
+        let selected = self.selected.as_deref() == Some(row_id.as_str())
+            || self
+                .app
+                .upgrade()
+                .is_some_and(|app| app.read(cx).query_selection.contains(key));
+        let click_row_id = row_id.clone();
+        let click_key = key.to_string();
+        let app = self.app.clone();
+        let click_app = self.app.clone();
+        let index_for_open = index;
+        let menu_app = self.app.clone();
+        let key_for_menu = key.to_string();
+        let menu_row_id = row_id.clone();
+        self.nav_row(
+            div()
+                .id(SharedString::from(row_id))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .w_full()
+                .h(px(22.0))
+                .pl(px(18.0))
+                .pr_2()
+                .rounded_sm()
+                .cursor_pointer()
+                .when(selected, |style| {
+                    style
+                        .bg(rgb(theme.tree_active_bg))
+                        .text_color(rgb(theme.tree_active_text))
+                })
+                .when(!selected, |style| {
+                    style.hover(|style| style.bg(rgb(theme.tree_hover_bg)))
+                })
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.commit_pending_rename(cx);
+                    this.selected_table = None;
+                    this.selected = Some(click_row_id.clone());
+                    window.focus(&this.focus, cx);
+                    let click_count = event.click_count();
+                    let modifiers = event.modifiers();
+                    let key = click_key.clone();
+                    let app = click_app.clone();
+                    cx.defer(move |cx| {
+                        let _ = app.update(cx, |app, cx| {
+                            app.main_tab = MainTab::Queries;
+                            app.hit_query(&key, click_count, modifiers, cx);
+                            if app.click_opens(click_count, modifiers) {
+                                app.open_saved_query(index_for_open, cx);
+                            }
+                            cx.notify();
+                        });
+                    });
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.selected_table = None;
+                        this.selected = Some(menu_row_id.clone());
+                        window.focus(&this.focus, cx);
+                        let key = key_for_menu.clone();
+                        let position = event.position;
+                        let app = menu_app.clone();
+                        cx.defer(move |cx| {
+                            let _ = app.update(cx, |app, cx| {
+                                app.main_tab = MainTab::Queries;
+                                app.hit_query(&key, 1, Modifiers::default(), cx);
+                                app.context_menu = Some(ContextMenu {
+                                    target: ContextTarget::QueryFile { index },
+                                    position,
+                                });
+                                cx.notify();
+                            });
+                        });
+                    }),
+                )
+                .child(chevron_spacer())
+                .child(tree_icon("icons/queries.svg", theme.icon_queries))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(name.to_string()),
+                ),
+            NavRow::new(format!("workspace-query-{index}"), name).opens(Rc::new(
+                move |_, _, cx| {
+                    if let Some(app) = app.upgrade() {
+                        app.update(cx, |app, cx| app.open_saved_query(index, cx));
+                    }
+                },
+            )),
+        )
+    }
+
     /// One backup file or saved configuration leaf under the connection tree's Backups category.
     /// It shares its selection and context menu with the Backup main tab's list, so Ctrl/Shift
     /// clicks and the right-click actions operate on the same rows.
@@ -3621,15 +3736,17 @@ impl TreePane {
         // A group takes part in the filtered tree when its own name/path matches, when its parent
         // group matched (immediate children of a match stay visible), or when a connection/nested
         // group below it survived — the branch on the way to a match.
-        if self.searching
+        if (self.searching || self.workspace_filtering)
             && !parent_matched
             && !matched
-            && !group_in_search(
-                group,
-                &|id| connections.iter().any(|conn| conn.id == id),
-                query.unwrap_or_default(),
-                parent_path,
-            )
+            && !group_has_visible_connection(group, connections)
+            && !(self.searching
+                && group_in_search(
+                    group,
+                    &|id| connections.iter().any(|conn| conn.id == id),
+                    query.unwrap_or_default(),
+                    parent_path,
+                ))
         {
             return div().into_any_element();
         }
@@ -3816,6 +3933,22 @@ impl TreePane {
     }
 }
 
+/// The connections the tree draws, for tests of what filters them.
+#[cfg(test)]
+pub(super) fn visible_connection_ids(app: &AppView) -> Vec<String> {
+    snapshot_connections(app, None)
+        .into_iter()
+        .map(|connection| connection.id)
+        .collect()
+}
+
+fn group_has_visible_connection(group: &ConnectionGroup, connections: &[TreeConnection]) -> bool {
+    group.children.iter().any(|entry| match entry {
+        GroupEntry::Connection(id) => connections.iter().any(|connection| &connection.id == id),
+        GroupEntry::Group(child) => group_has_visible_connection(child, connections),
+    })
+}
+
 impl Render for TreePane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let (
@@ -3831,6 +3964,9 @@ impl Render for TreePane {
             tree_selection,
             search_query,
             search_expansion,
+            workspace_filtering,
+            workspace_scripts,
+            workspace_name,
         ) = {
             let Some(app) = self.app.upgrade() else {
                 return div().into_any_element();
@@ -3852,10 +3988,28 @@ impl Render for TreePane {
                 app.tree_selection.items(),
                 search_query,
                 app.tree_search_expansion.clone(),
+                app.active_workspace().is_some(),
+                app.active_workspace()
+                    .map(|workspace| {
+                        app.query_files
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, file)| {
+                                file.workspace_id.as_deref() == Some(workspace.id.as_str())
+                            })
+                            .map(|(index, file)| {
+                                (index, file.name.clone(), query::query_file_key(file))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default(),
+                app.active_workspace()
+                    .map(|workspace| workspace.name.clone()),
             )
         };
         self.theme = theme;
         self.searching = search_query.is_some();
+        self.workspace_filtering = workspace_filtering;
         self.search_query = search_query;
         self.search_expansion = search_expansion;
         self.rename_row = rename;
@@ -3881,6 +4035,28 @@ impl Render for TreePane {
         self.nav_depth.set(0);
 
         let mut list = div().flex().flex_col().w_full();
+        if let Some(name) = workspace_name {
+            list = list.child(
+                div()
+                    .w_full()
+                    .px_2()
+                    .pt_2()
+                    .pb_1()
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme.text_muted))
+                    .child(t!("workspace.scripts_section", name = name).to_string()),
+            );
+            for (index, name, key) in workspace_scripts {
+                if self
+                    .search_query
+                    .as_deref()
+                    .is_some_and(|query| !tree_search_matches(query, &name))
+                {
+                    continue;
+                }
+                list = list.child(self.render_workspace_script(index, &name, &key, cx));
+            }
+        }
         if layout.is_empty() && !self.searching {
             list = list.child(
                 div()
@@ -3888,6 +4064,15 @@ impl Render for TreePane {
                     .p_2()
                     .text_color(rgb(theme.text_muted))
                     .child(t!("sidebar.no_connections").to_string()),
+            );
+        }
+        if self.workspace_filtering && connections.is_empty() {
+            list = list.child(
+                div()
+                    .w_full()
+                    .p_2()
+                    .text_color(rgb(theme.text_muted))
+                    .child(t!("workspace.no_connections").to_string()),
             );
         }
         for entry in &layout {

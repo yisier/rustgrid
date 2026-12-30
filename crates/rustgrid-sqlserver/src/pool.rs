@@ -2,6 +2,8 @@
 //! and drives one request at a time, so every operation checks out a pooled client.
 
 use bb8::ManageConnection;
+use std::time::Duration;
+
 use tiberius::{Client, Config, EncryptionLevel};
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
@@ -15,11 +17,20 @@ pub(crate) struct ConnectionManager {
     config: Config,
     /// SQL run on every new pooled connection (session initialization).
     init_sql: String,
+    connect_timeout: Option<Duration>,
 }
 
 impl ConnectionManager {
-    pub(crate) fn new(config: Config, init_sql: String) -> Self {
-        Self { config, init_sql }
+    pub(crate) fn new(config: Config, init_sql: String, connect_timeout: Option<Duration>) -> Self {
+        Self {
+            config,
+            init_sql,
+            connect_timeout,
+        }
+    }
+
+    pub(crate) fn connect_timeout(&self) -> Option<Duration> {
+        self.connect_timeout
     }
 }
 
@@ -119,5 +130,17 @@ mod tests {
         ] {
             assert_eq!(encryption_level(mode, true), encryption_level(mode, false));
         }
+    }
+}
+
+#[cfg(test)]
+mod connection_manager_tests {
+    use super::*;
+
+    #[test]
+    fn stores_the_profile_connect_timeout_for_direct_sessions() {
+        let timeout = Duration::from_secs(7);
+        let manager = ConnectionManager::new(Config::new(), String::new(), Some(timeout));
+        assert_eq!(manager.connect_timeout(), Some(timeout));
     }
 }

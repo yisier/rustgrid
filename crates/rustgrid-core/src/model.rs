@@ -77,6 +77,9 @@ pub struct SavedQuery {
     /// `None` for a normal single-connection query.
     #[serde(default)]
     pub group_id: Option<u64>,
+    /// The workspace folder this query belongs to, when saved under `_workspaces/`.
+    #[serde(default)]
+    pub workspace_id: Option<String>,
     /// The database the query is filed under. Empty when the connection has no database, or for
     /// a group query.
     #[serde(default)]
