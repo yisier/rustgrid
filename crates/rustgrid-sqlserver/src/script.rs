@@ -174,6 +174,9 @@ fn is_ddl(sql: &str) -> bool {
 /// Qualify one-part relation identifiers in their original SQL text. A parse failure leaves the
 /// input intact; inserts are based on sqlparser's identifier spans, preserving every other byte.
 pub(crate) fn rewrite_relations(sql: &str, schema: &str, objects: &HashSet<String>) -> String {
+    if is_module_definition(sql) {
+        return sql.to_string();
+    }
     let dialect = MsSqlDialect {};
     let Ok(mut statements) = Parser::parse_sql(&dialect, sql) else {
         return sql.to_string();
@@ -203,6 +206,35 @@ pub(crate) fn rewrite_relations(sql: &str, schema: &str, objects: &HashSet<Strin
         rewritten.insert_str(offset, &qualifier);
     }
     rewritten
+}
+
+fn is_module_definition(sql: &str) -> bool {
+    let dialect = MsSqlDialect {};
+    let Ok(tokens) = sqlparser::tokenizer::Tokenizer::new(&dialect, sql).tokenize() else {
+        return false;
+    };
+    let words: Vec<String> = tokens
+        .iter()
+        .filter_map(|token| match token {
+            sqlparser::tokenizer::Token::Word(word) => Some(word.value.to_ascii_uppercase()),
+            _ => None,
+        })
+        .take(5)
+        .collect();
+    if !matches!(words.first().map(String::as_str), Some("CREATE" | "ALTER")) {
+        return false;
+    }
+    let mut index = 1;
+    if words.get(index).is_some_and(|word| word == "OR") {
+        index += 1;
+        if words.get(index).is_some_and(|word| word == "ALTER") {
+            index += 1;
+        }
+    }
+    matches!(
+        words.get(index).map(String::as_str),
+        Some("VIEW" | "PROC" | "PROCEDURE" | "FUNCTION" | "TRIGGER")
+    )
 }
 
 fn push_ident_edit(
@@ -344,6 +376,18 @@ mod tests {
             (
                 "CREATE TABLE NewObject (Id int)",
                 "CREATE TABLE NewObject (Id int)",
+            ),
+            (
+                "CREATE VIEW v AS SELECT * FROM Matriz",
+                "CREATE VIEW v AS SELECT * FROM Matriz",
+            ),
+            (
+                "CREATE OR ALTER PROCEDURE p AS SELECT * FROM Matriz",
+                "CREATE OR ALTER PROCEDURE p AS SELECT * FROM Matriz",
+            ),
+            (
+                "ALTER TABLE Matriz ADD Name varchar(10)",
+                "ALTER TABLE [CyD].Matriz ADD Name varchar(10)",
             ),
             ("DROP TABLE Matriz", "DROP TABLE [CyD].Matriz"),
             (

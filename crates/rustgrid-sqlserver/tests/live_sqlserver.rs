@@ -62,6 +62,53 @@ async fn scratch_database() -> (Box<dyn Connection>, String) {
 /// at all (the default `仅登录时加密` is covered by every other test).
 #[tokio::test]
 #[ignore = "requires a live SQL Server (RUSTGRID_SQLSERVER_*)"]
+async fn schema_script_session_resolves_unqualified_objects_and_keeps_session_state() {
+    let (connection, database) = scratch_database().await;
+    let setup = "IF SCHEMA_ID(N'rg_script_scope') IS NULL EXEC(N'CREATE SCHEMA [rg_script_scope]'); \
+        DROP TABLE IF EXISTS [dbo].[rg_script_scope_probe]; \
+        DROP TABLE IF EXISTS [rg_script_scope].[rg_script_scope_probe]; \
+        CREATE TABLE [dbo].[rg_script_scope_probe] (value int NOT NULL); \
+        CREATE TABLE [rg_script_scope].[rg_script_scope_probe] (value int NOT NULL); \
+        INSERT INTO [dbo].[rg_script_scope_probe] VALUES (1); \
+        INSERT INTO [rg_script_scope].[rg_script_scope_probe] VALUES (2);";
+    connection
+        .execute_query_many(Some(&database), setup)
+        .await
+        .expect("create isolated schema and probe tables");
+
+    let mut session = connection
+        .script_session_for(Some(&database), Some("rg_script_scope"))
+        .await
+        .expect("open schema session")
+        .expect("SQL Server pins schema sessions");
+    let results = session
+        .execute_many("SELECT value FROM rg_script_scope_probe")
+        .await
+        .expect("run unqualified schema-scoped query");
+    assert_eq!(results[0].rows[0][0].as_display(), "2");
+
+    let results = session
+        .execute_many("CREATE TABLE #rg_session_probe (value int); INSERT INTO #rg_session_probe VALUES (9); SELECT value FROM #rg_session_probe")
+        .await
+        .expect("keep temporary table on the pinned session");
+    let result = results
+        .iter()
+        .find(|result| result.has_result_set)
+        .expect("temporary table result");
+    assert_eq!(result.rows[0][0].as_display(), "9");
+    drop(session);
+
+    connection
+        .execute_query_many(
+            Some(&database),
+            "DROP TABLE IF EXISTS [dbo].[rg_script_scope_probe]; DROP TABLE IF EXISTS [rg_script_scope].[rg_script_scope_probe]; DROP SCHEMA [rg_script_scope];",
+        )
+        .await
+        .expect("clean up schema session fixtures");
+}
+
+#[tokio::test]
+#[ignore = "requires a live SQL Server (RUSTGRID_SQLSERVER_*)"]
 async fn connects_with_the_login_handshake_disabled() {
     let mut config = config("master");
     config
