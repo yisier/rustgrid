@@ -118,15 +118,6 @@ fn theme_from_value(value: &str) -> ThemeSetting {
     }
 }
 
-/// The 关于 page's update sources: the GitHub release page and its CNB mirror. Both serve the same
-/// manifest.
-fn update_source_options() -> Vec<ComboOption> {
-    vec![
-        ComboOption::new(UpdateSource::Github.value(), "GitHub"),
-        ComboOption::new(UpdateSource::Cnb.value(), "CNB"),
-    ]
-}
-
 fn font_option_value(family: &str) -> String {
     if family.is_empty() {
         DEFAULT_FONT_VALUE.to_string()
@@ -432,7 +423,6 @@ impl AppView {
         self.options_restore_session = self.restore_session;
         self.options_single_click_open = self.single_click_open;
         self.options_stop_on_error = self.stop_on_error;
-        self.options_update_source = self.update_source;
         self.options_data_dir = self.config.root().display().to_string();
         self.options_data_dir_error = None;
         self.options_data_dir_moving = false;
@@ -448,8 +438,6 @@ impl AppView {
         self.options_font_families = cx.text_system().all_font_names();
         self.ensure_editor_combos(cx);
         self.sync_editor_combos(cx);
-        self.ensure_update_source_combo(cx);
-        self.sync_update_source_combo(cx);
         self.ensure_data_dir_input(cx);
         self.set_options_data_dir(self.options_data_dir.clone(), cx);
         let weak = cx.weak_entity();
@@ -505,12 +493,6 @@ impl AppView {
         if self.options_data_dir_moving {
             return;
         }
-        // A 更新源 pick is only saved by 应用 / 确定. Closing without applying discards it, so the
-        // check it started must not keep describing the discarded host: re-check the saved source.
-        if self.options_update_source != self.update_source {
-            self.options_update_source = self.update_source;
-            self.start_update_check(false, true, cx);
-        }
         self.options_window = None;
         window.remove_window();
         cx.notify();
@@ -563,50 +545,6 @@ impl AppView {
                 }))
         });
         self.theme_combo = Some(combo);
-    }
-
-    /// Build the 关于 page's 更新源 dropdown on the first Options open, mirroring
-    /// `ensure_language_combo`. The choice is staged like every other Options setting and only
-    /// persisted on 确定, but picking another source re-checks at once so the status line describes
-    /// the host now selected instead of the previous check's.
-    fn ensure_update_source_combo(&mut self, cx: &mut Context<'_, Self>) {
-        if self.update_source_combo.is_some() {
-            return;
-        }
-        let theme = self.theme;
-        let weak = cx.weak_entity();
-        let selected = self.options_update_source.value();
-        let combo = cx.new(|cx| {
-            ComboBox::new(theme, update_source_options(), selected, 160.0, cx)
-                .field_width(120.0)
-                .height(28.0)
-                .text_size(12.5)
-                // Only GitHub and CNB: a search box over two rows is one click of friction.
-                .searchable(false)
-                .on_select(Rc::new(move |value, _window, cx| {
-                    let _ = weak.update(cx, |app, cx| {
-                        let source = UpdateSource::from_value(value);
-                        if app.options_update_source != source {
-                            app.options_update_source = source;
-                            // The dropdown sits right above the status; a switch must not leave
-                            // the previous source's "up to date" line claiming to be this one's.
-                            app.start_update_check(true, true, cx);
-                        }
-                        cx.notify();
-                    });
-                }))
-        });
-        self.update_source_combo = Some(combo);
-    }
-
-    /// Point the 更新源 dropdown at the staged value; the entity outlives 取消, so a reopened
-    /// Options window must not show the discarded choice.
-    pub(super) fn sync_update_source_combo(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(combo) = self.update_source_combo.clone() else {
-            return;
-        };
-        let selected = self.options_update_source.value().to_string();
-        combo.update(cx, |combo, cx| combo.set_selected(selected, cx));
     }
 
     /// Build the 快捷键 page's search box on the first open; its text filters the command list by
@@ -1067,7 +1005,6 @@ impl AppView {
         self.restore_session = self.options_restore_session;
         self.single_click_open = self.options_single_click_open;
         self.stop_on_error = self.options_stop_on_error;
-        self.update_source = self.options_update_source;
         // The 编辑器 settings reach the editors that are already open, not only the next one: the
         // font is rendered from the wrapper's options every frame, and 显示行号 / 自动换行 are
         // pushed into each editor's state here.
@@ -1271,16 +1208,19 @@ impl AppView {
                         .child(options_section_label(self.options_section)),
                 ),
             )
-            .child(self.win_button(
-                "options-reset-page",
-                t!("options.reset_page").to_string(),
-                ButtonKind::Normal,
-                cx.listener(|this, _event, _window, cx| {
-                    let section = this.options_section;
-                    this.reset_options_page(section, cx);
-                    cx.notify();
-                }),
-            ));
+            // 关于 has nothing to reset.
+            .when(self.options_section != OptionsSection::About, |header| {
+                header.child(self.win_button(
+                    "options-reset-page",
+                    t!("options.reset_page").to_string(),
+                    ButtonKind::Normal,
+                    cx.listener(|this, _event, _window, cx| {
+                        let section = this.options_section;
+                        this.reset_options_page(section, cx);
+                        cx.notify();
+                    }),
+                ))
+            });
 
         let column = div()
             .flex()
@@ -2452,7 +2392,6 @@ impl AppView {
     fn options_changed(&self) -> bool {
         self.options_language != self.language
             || self.options_theme != self.theme_setting
-            || self.options_update_source != self.update_source
             || self.options_editor_font_family != self.editor_font_family
             || self.options_editor_font_size != self.editor_font_size
             || self.options_nav_font_family != self.nav_font_family
@@ -2532,10 +2471,7 @@ impl AppView {
                 self.options_shortcuts.clear();
                 self.recording_shortcut = None;
             }
-            OptionsSection::About => {
-                self.options_update_source = UpdateSource::default();
-                self.sync_update_source_combo(cx);
-            }
+            OptionsSection::About => {}
         }
     }
 

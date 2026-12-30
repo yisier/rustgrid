@@ -1,69 +1,52 @@
-//! Update detection and self-upgrade from a static release manifest served by GitHub Releases or
-//! its CNB mirror (see `.github/workflows/release.yml`).
+//! Update detection and self-upgrade from the static release manifest this fork publishes on its own
+//! GitHub Releases (see `.github/workflows/release.yml`).
 //!
 //! [`self_update`]'s **manifest** backend drives the whole flow: read `latest.json`, compare its
 //! semver against this build's `CARGO_PKG_VERSION`, download the portable archive for the running
-//! target, verify its sha256 and replace the running executable in place. 选项 → 关于 picks the
-//! source (更新源: GitHub / CNB); the chosen host is tried first and the other one second, so a
-//! mirror outage never hides an update. GitHub's rate-limited REST API is only a fallback for
-//! releases published before the manifest existed. Detection runs once shortly after launch; a newer
-//! release surfaces an update button in the titlebar, and 关于 offers the same check plus a manual
-//! install.
+//! target, verify its sha256 and replace the running executable in place. Detection runs once shortly
+//! after launch; a newer release surfaces an update button in the titlebar, and 关于 offers the same
+//! check plus a manual install.
 //!
 //! The asset names produced by the release workflow must contain the running platform tag (see
 //! [`PLATFORM`]), otherwise `self_update` cannot pick the right download. The macOS archives carry an
 //! app bundle rather than a bare executable, so installing one picks between `self_update`'s two
 //! layouts — see [`configure_macos_layout`].
 
-use super::options::{section_label, setting_row, settings_card};
+use super::options::{section_label, settings_card};
 use super::toolbar::{GITHUB_URL, open_in_browser};
 use super::*;
 use gpui_kit::base::SelectableText;
 use std::io::Read as _;
 use std::time::Duration;
 
-/// The GitHub repository whose Releases are checked.
-const REPO_OWNER: &str = "yisier";
-const REPO_NAME: &str = "rustgrid";
-
-/// The CNB mirror of the release page.
-const CNB_REPO: &str = "yisier1/rustgrid";
-
-/// Stable manifest URLs. `releases/latest/download/<file>` is a plain redirect to the newest
-/// release's asset — not the REST API, so checking never consumes GitHub's 60/hour quota and both
-/// sources can be tried in any order.
-const GITHUB_MANIFEST: &str =
-    "https://github.com/yisier/rustgrid/releases/latest/download/latest.json";
-const CNB_MANIFEST: &str =
-    "https://cnb.cool/yisier1/rustgrid/-/releases/latest/download/latest.json";
-
-/// How long a manifest fetch may take before the next source is tried.
-const UPDATE_SOURCE_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// The manifest URLs to try: the chosen source first, the other one as a fallback, so a mirror
-/// outage or a missed upload never hides an update.
-fn manifest_urls(source: UpdateSource) -> [&'static str; 2] {
-    match source {
-        UpdateSource::Github => [GITHUB_MANIFEST, CNB_MANIFEST],
-        UpdateSource::Cnb => [CNB_MANIFEST, GITHUB_MANIFEST],
-    }
+/// The newest release's assets. `releases/latest/download/<file>` is a plain redirect — not the REST
+/// API, so checking never consumes GitHub's 60/hour quota. Only this fork's releases are ever read:
+/// a build of the original project would replace the fork's features.
+macro_rules! latest_asset {
+    ($file:literal) => {
+        concat!(
+            "https://github.com/CamiloGato/rustgrid/releases/latest/download/",
+            $file
+        )
+    };
 }
+const MANIFEST: &str = latest_asset!("latest.json");
+/// The release's own notes, in the changelog's format.
+const RELEASE_NOTES: &str = latest_asset!("CHANGELOG.md");
 
-/// The changelog URLs for one file, in the same order as [`manifest_urls`]. Both are plain file
-/// reads of the repository's default branch (`Sync to CNB` mirrors the branches and tags), so the
-/// notes need no extra release assets.
-fn changelog_urls(source: UpdateSource, file: &str) -> [String; 2] {
-    let github = format!("https://raw.githubusercontent.com/{REPO_OWNER}/{REPO_NAME}/main/{file}");
-    let cnb = format!("https://cnb.cool/{CNB_REPO}/-/git/raw/main/{file}");
-    match source {
-        UpdateSource::Github => [github, cnb],
-        UpdateSource::Cnb => [cnb, github],
-    }
-}
+/// How long a manifest fetch may take.
+const UPDATE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The executable's base name. `self_update` appends the platform suffix (`.exe` on Windows) and
 /// uses the result both to select the asset and to find the binary inside the archive.
 const BIN_NAME: &str = "RustGrid";
+
+/// The remote servers an installation can carry beside the executable (see `docs/remote-ssh.md`).
+#[cfg(not(target_os = "macos"))]
+const SERVER_NAMES: [&str; 2] = [
+    "rustgrid-server-linux-x86_64",
+    "rustgrid-server-linux-aarch64",
+];
 
 /// The macOS app bundle inside the macOS archives (see `packaging/macos`).
 #[cfg(target_os = "macos")]
@@ -99,22 +82,10 @@ pub(super) const PLATFORM: &str = if cfg!(target_os = "windows") {
 /// macOS releases ship `RustGrid.app` (see `packaging/macos`), while the Windows/Linux archives hold
 /// the bare executable at their root. Running from inside a bundle, the **whole bundle** is swapped
 /// through `self_update`'s bundle mode, so the Info.plist and the icon are replaced together with
-/// the binary instead of going stale against it. An install that predates the bundle — a bare
-/// `RustGrid` file, i.e. anyone updating from an older release layout — has no `.app` to swap, so it
-/// extracts the executable from inside the archive instead; the update still lands, the install just
-/// stays bundle-less.
+/// the binary instead of going stale against it. A bare `RustGrid` file has no `.app` to swap, so it
+/// extracts the executable from inside the archive instead.
 #[cfg(target_os = "macos")]
-fn configure_macos_layout(builder: &mut self_update::backends::github::UpdateBuilder) {
-    if running_from_app_bundle() {
-        builder.bundle_path_in_archive(APP_BUNDLE);
-    } else {
-        builder.bin_path_in_archive(format!("{APP_BUNDLE}/Contents/MacOS/{BIN_NAME}"));
-    }
-}
-
-/// [`configure_macos_layout`] for the manifest backend, which installs the same way.
-#[cfg(target_os = "macos")]
-fn configure_macos_layout_manifest(builder: &mut self_update::backends::manifest::UpdateBuilder) {
+fn configure_macos_layout(builder: &mut self_update::backends::manifest::UpdateBuilder) {
     if running_from_app_bundle() {
         builder.bundle_path_in_archive(APP_BUNDLE);
     } else {
@@ -167,146 +138,41 @@ impl UpdateStatus {
     }
 }
 
-/// Blocking: ask the chosen source for the newest release and return its version and notes when it
-/// is strictly newer than the running build. Runs on the tokio blocking pool via
+/// Blocking: the newest release's version and notes when it is strictly newer than the running
+/// build, or `None` when this build is current. Runs on the tokio blocking pool via
 /// `Runtime::spawn_blocking`.
-///
-/// The sources serve the same static `latest.json` manifest (see [`manifest_urls`]); the REST API
-/// path only covers releases published before the manifest existed, because it is rate limited.
-fn check_latest(
-    source: UpdateSource,
-    language: LanguageSetting,
-) -> Result<Option<(String, Option<String>)>, String> {
-    let mut errors = Vec::new();
-    for url in manifest_urls(source) {
-        match check_manifest(url, source, language) {
-            Ok(found) => return Ok(found),
-            Err(error) => errors.push(error),
-        }
-    }
-    match check_github_api(language) {
-        Ok(found) => Ok(found),
-        Err(error) => {
-            errors.push(error);
-            Err(errors.join("; "))
-        }
-    }
-}
-
-/// One source's manifest: the newest release as it should be shown, or `None` when this build is
-/// current.
-fn check_manifest(
-    url: &str,
-    source: UpdateSource,
-    language: LanguageSetting,
-) -> Result<Option<(String, Option<String>)>, String> {
+fn check_latest(language: LanguageSetting) -> Result<Option<(String, Option<String>)>, String> {
     let updater = self_update::backends::manifest::Update::configure()
-        .manifest_url(url)
+        .manifest_url(MANIFEST)
         .bin_name(BIN_NAME)
         .target(PLATFORM)
         .current_version(APP_VERSION)
-        .timeout(UPDATE_SOURCE_TIMEOUT)
+        .timeout(UPDATE_TIMEOUT)
         .build()
-        .map_err(|error| format!("{url}: {error}"))?;
+        .map_err(|error| error.to_string())?;
     let releases = updater
         .get_latest_release()
-        .map_err(|error| format!("{url}: {error}"))?;
+        .map_err(|error| error.to_string())?;
     if !releases
         .is_update_available()
         .map_err(|error| error.to_string())?
     {
         return Ok(None);
     }
-    let release = releases
-        .latest()
-        .cloned()
-        .ok_or_else(|| format!("{url}: the manifest lists no newer release"))?;
+    let Some(release) = releases.latest() else {
+        return Ok(None);
+    };
     let version = release.version().to_string();
-    // The notes are read from the changelog for the UI's language (see `release_notes`), so 关于 can
-    // show what installing would bring without a second check.
-    let notes = release_notes(&release, language, source);
+    // Read now, so 关于 can show what installing would bring without a second check.
+    let notes = changelog::version_notes(&version, language, fetch_release_file);
     Ok(Some((version, notes)))
 }
 
-/// The REST fallback for releases published before `latest.json` existed. Unauthenticated GitHub
-/// allows ~60 requests/hour per egress IP, so this is only reached when both manifests are missing.
-fn check_github_api(language: LanguageSetting) -> Result<Option<(String, Option<String>)>, String> {
-    let updater = self_update::backends::github::Update::configure()
-        .repo_owner(REPO_OWNER)
-        .repo_name(REPO_NAME)
-        .bin_name(BIN_NAME)
-        .target(PLATFORM)
-        .current_version(APP_VERSION)
-        .build()
-        .map_err(|error| error.to_string())?;
-    let release = updater
-        .is_update_available()
-        .map_err(|error| error.to_string())?;
-    Ok(release.map(|release| {
-        let version = release.version().to_string();
-        let notes = release_notes(&release, language, UpdateSource::Github);
-        (version, notes)
-    }))
-}
-
-/// The newer release's notes as 关于 should show them: the release's section out of the repository
-/// changelog for the UI's language, falling back to English when that language has no changelog of
-/// its own (see [`changelog::version_notes`]).
-///
-/// The release body itself is not a changelog any more — the release workflow publishes links to
-/// the per-language files (see `.github/workflows/release.yml`), which keeps the body small as
-/// languages are added. A hand-written release body (an older release, or a repository fetch that
-/// failed) is still shown; the workflow's link-only body is not.
-fn release_notes(
-    release: &self_update::Release,
-    language: LanguageSetting,
-    source: UpdateSource,
-) -> Option<String> {
-    release_notes_with(release, language, |file| {
-        // A lagging mirror serves its previous release's changelog, which does not document this
-        // version yet; require the section so the reader falls through to the other source instead.
-        fetch_repo_file_for(file, source, Some(release.version()))
-    })
-}
-
-/// [`release_notes`] with the file reader injected, so the body fallback can be tested offline.
-fn release_notes_with(
-    release: &self_update::Release,
-    language: LanguageSetting,
-    fetch: impl Fn(&str) -> Option<String>,
-) -> Option<String> {
-    changelog::version_notes(release.version(), language, fetch).or_else(|| {
-        release
-            .body()
-            .map(str::trim)
-            .filter(|body| !body.is_empty() && !changelog::is_changelog_links(body))
-            .map(str::to_string)
-    })
-}
-
-/// Blocking: a file's text from the chosen source, then the other source, then GitHub's contents
-/// API as a last resort.
-///
-/// Both sources serve the changelogs as plain repository files, so the normal paths consume no API
-/// quota and need no release assets. Only failures that leave the panel without notes return
-/// `None`.
-pub(super) fn fetch_repo_file(file: &str, source: UpdateSource) -> Option<String> {
-    fetch_repo_file_for(file, source, None)
-}
-
-/// [`fetch_repo_file`] with an optional version the file must document; a mirror that lags one
-/// release still serves the previous changelog, so the version check moves on to the next source.
-fn fetch_repo_file_for(file: &str, source: UpdateSource, version: Option<&str>) -> Option<String> {
-    for url in changelog_urls(source, file) {
-        let Some(text) = fetch_text(&url).filter(|text| !text.trim().is_empty()) else {
-            continue;
-        };
-        if version.is_some_and(|version| changelog::version_section(&text, version).is_none()) {
-            continue;
-        }
-        return Some(text);
-    }
-    fetch_contents_api(file)
+/// Blocking: a changelog file published with the newest release. Only the English one is.
+fn fetch_release_file(file: &str) -> Option<String> {
+    (file == changelog::ENGLISH_CHANGELOG)
+        .then(|| fetch_text(RELEASE_NOTES))
+        .flatten()
 }
 
 /// A plain text file over HTTPS, with the User-Agent GitHub requires.
@@ -326,30 +192,7 @@ fn fetch_text(url: &str) -> Option<String> {
     Some(text)
 }
 
-/// The pre-manifest release path: a file's text through GitHub's contents API.
-///
-/// `Accept: application/vnd.github.raw` makes the endpoint answer with the file itself rather than
-/// its base64 JSON envelope, and leaving `?ref` off resolves to the repository's default branch,
-/// whose changelog documents every released version — including one released before the tag carried
-/// a changelog at all. Unauthenticated requests share a ~60/hour quota, so this is only a fallback.
-fn fetch_contents_api(file: &str) -> Option<String> {
-    use self_update::http_client::{HttpClient, UreqClient, header};
-    let url = format!("https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/contents/{file}");
-    // GitHub rejects a request without a User-Agent, and the media type must be asked for by name.
-    let mut headers = self_update::http_client::HeaderMap::new();
-    headers.insert(
-        header::USER_AGENT,
-        format!("{BIN_NAME}/{APP_VERSION}").parse().ok()?,
-    );
-    headers.insert(header::ACCEPT, "application/vnd.github.raw".parse().ok()?);
-    let client = UreqClient::default();
-    let response = client
-        .get(&url, &headers, Some(Duration::from_secs(20)))
-        .ok()?;
-    let mut text = String::new();
-    response.body().read_to_string(&mut text).ok()?;
-    Some(text)
-}
+type Progress = tokio::sync::mpsc::UnboundedSender<(u64, Option<u64>)>;
 
 /// Blocking: download and install the newest release, returning the installed version. The caller
 /// relaunches the process afterwards.
@@ -358,42 +201,70 @@ fn fetch_contents_api(file: &str) -> Option<String> {
 /// `(bytes_downloaded_so_far, total_bytes)` so the UI can show a live progress bar; `total_bytes`
 /// is `None` when the server sends no `Content-Length` (the bar then runs indeterminate). The
 /// callback is `Fn` and the sender is `Send + Sync`, so it can be moved into `self_update`.
-fn install_latest(
-    source: UpdateSource,
-    progress: tokio::sync::mpsc::UnboundedSender<(u64, Option<u64>)>,
-) -> Result<String, String> {
-    let mut errors = Vec::new();
-    for url in manifest_urls(source) {
-        match install_manifest(url, progress.clone()) {
-            Ok(version) => return Ok(version),
-            // A failed attempt stops before the running binary is replaced, so the next source is
-            // safe to try: this is how a mirror with a missing or half-uploaded asset falls back to
-            // the canonical GitHub release.
-            Err(error) => errors.push(format!("{url}: {error}")),
-        }
+fn install_latest(progress: Progress) -> Result<String, String> {
+    // A macOS bundle carries its servers and is replaced as a whole.
+    #[cfg(not(target_os = "macos"))]
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .as_deref()
+        .and_then(std::path::Path::parent)
+    {
+        install_servers(dir, MANIFEST, APP_VERSION, &progress)?;
     }
-    match install_github_api(progress) {
-        Ok(version) => Ok(version),
-        Err(error) => {
-            errors.push(error);
-            Err(errors.join("; "))
-        }
-    }
+    let mut builder = update_builder(MANIFEST, APP_VERSION, progress);
+    builder.bin_name(BIN_NAME).target(PLATFORM);
+    // Only the install path cares about the archive's shape: detection just matches the asset name.
+    #[cfg(target_os = "macos")]
+    configure_macos_layout(&mut builder);
+
+    let updater = builder.build().map_err(|error| error.to_string())?;
+    let status = updater.update().map_err(|error| error.to_string())?;
+    Ok(status.version().to_string())
 }
 
-/// Install the newest release from one static manifest.
-fn install_manifest(
-    url: &str,
-    progress: tokio::sync::mpsc::UnboundedSender<(u64, Option<u64>)>,
-) -> Result<String, String> {
+/// Replace the `rustgrid-server-linux-*` files kept in `dir` with the newest release's: a remote
+/// connection needs the server and the app to be the same version. Files that are not there are not
+/// added. This runs before the app is replaced, so a failure leaves the update to be retried.
+#[cfg(not(target_os = "macos"))]
+fn install_servers(
+    dir: &std::path::Path,
+    manifest: &str,
+    current: &str,
+    progress: &Progress,
+) -> Result<(), String> {
+    for name in SERVER_NAMES {
+        let path = dir.join(name);
+        if !path.is_file() {
+            continue;
+        }
+        let mut builder = update_builder(manifest, current, progress.clone());
+        builder
+            .bin_name(name)
+            .target(name)
+            .bin_install_path(&path)
+            // The download is "extracted" into its own folder: under the asset's name it would be
+            // copied onto itself and end up empty.
+            .bin_path_in_archive("server");
+        builder
+            .build()
+            .and_then(|updater| updater.update())
+            .map_err(|error| format!("{name}: {error}"))?;
+    }
+    Ok(())
+}
+
+/// The options every download of an update shares.
+fn update_builder(
+    manifest: &str,
+    current: &str,
+    progress: Progress,
+) -> self_update::backends::manifest::UpdateBuilder {
     let mut builder = self_update::backends::manifest::Update::configure();
     builder
-        .manifest_url(url)
-        .bin_name(BIN_NAME)
-        .target(PLATFORM)
-        .current_version(APP_VERSION)
-        // The manifest carries a sha256 per archive: a truncated mirror download fails here instead
-        // of being installed.
+        .manifest_url(manifest)
+        .current_version(current)
+        // The manifest carries a sha256 per asset: a truncated download fails here instead of being
+        // installed.
         .verify_release_digest(true)
         // Non-interactive: never print to stdio or block on stdin (this is a GUI process).
         .no_confirm(true)
@@ -403,39 +274,7 @@ fn install_manifest(
             // A closed receiver (the About window / app is gone) just drops the sample.
             let _ = progress.send((downloaded, total));
         });
-    // Only the install path cares about the archive's shape: detection just matches the asset name.
-    #[cfg(target_os = "macos")]
-    configure_macos_layout_manifest(&mut builder);
-
-    let updater = builder.build().map_err(|error| error.to_string())?;
-    let status = updater.update().map_err(|error| error.to_string())?;
-    Ok(status.version().to_string())
-}
-
-/// The pre-manifest install path: GitHub Releases through the REST API. Only reached when neither
-/// manifest exists, because the API is rate limited (~60 requests/hour per egress IP).
-fn install_github_api(
-    progress: tokio::sync::mpsc::UnboundedSender<(u64, Option<u64>)>,
-) -> Result<String, String> {
-    let mut builder = self_update::backends::github::Update::configure();
     builder
-        .repo_owner(REPO_OWNER)
-        .repo_name(REPO_NAME)
-        .bin_name(BIN_NAME)
-        .target(PLATFORM)
-        .current_version(APP_VERSION)
-        .no_confirm(true)
-        .show_output(false)
-        .show_download_progress(false)
-        .progress_callback(move |downloaded, total| {
-            let _ = progress.send((downloaded, total));
-        });
-    #[cfg(target_os = "macos")]
-    configure_macos_layout(&mut builder);
-
-    let updater = builder.build().map_err(|error| error.to_string())?;
-    let status = updater.update().map_err(|error| error.to_string())?;
-    Ok(status.version().to_string())
 }
 
 /// Human-readable byte count for the download progress caption (e.g. `12.3 MB`).
@@ -476,58 +315,21 @@ fn spawn_relaunched_process() {
 }
 
 impl AppView {
-    /// The source the next check or install uses.
-    ///
-    /// While 选项 is open the 更新源 dropdown's visible choice wins, so 检查更新 (and 更新) already
-    /// ask CNB the moment it is picked instead of waiting for 应用 / 确定; outside that window the
-    /// saved setting is the only truth (the startup check, the titlebar button).
-    fn active_update_source(&self) -> UpdateSource {
-        if self.options_window.is_some() {
-            self.options_update_source
-        } else {
-            self.update_source
-        }
-    }
-
     /// Start a background update check. Deliberately does not notify: the startup call runs during
     /// `render` (where a frame is already in progress) and the completion callback notifies.
     ///
     /// `manual` (the 关于 button) reports failures in the UI; the quiet startup check swallows them
     /// (a missing network or a repository with no releases yet must not raise a red flag on launch).
     pub(super) fn check_for_updates(&mut self, manual: bool, cx: &mut Context<'_, Self>) {
-        self.start_update_check(manual, false, cx);
-    }
-
-    /// [`check_for_updates`], with `replace` letting a new check supersede one already in flight.
-    /// That is what the 更新源 dropdown does: the running check asked the previous host, so its
-    /// result is stale and `update_check_serial` makes the handler ignore it when it lands.
-    pub(super) fn start_update_check(
-        &mut self,
-        manual: bool,
-        replace: bool,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if matches!(
-            self.update_status,
-            UpdateStatus::Downloading | UpdateStatus::Installed
-        ) || (!replace && matches!(self.update_status, UpdateStatus::Checking))
-        {
+        if self.update_status.is_busy() || matches!(self.update_status, UpdateStatus::Installed) {
             return;
         }
         self.update_status = UpdateStatus::Checking;
-        self.update_check_serial = self.update_check_serial.wrapping_add(1);
-        let serial = self.update_check_serial;
         let runtime = self.runtime.clone();
         let language = self.language;
-        let source = self.active_update_source();
         cx.spawn(async move |this, cx| {
-            let result = runtime
-                .spawn_blocking(move || check_latest(source, language))
-                .await;
+            let result = runtime.spawn_blocking(move || check_latest(language)).await;
             let _ = this.update(cx, move |app, cx| {
-                if app.update_check_serial != serial {
-                    return;
-                }
                 match result {
                     Ok(Ok(Some((version, notes)))) => {
                         app.update_version = Some(version);
@@ -563,15 +365,12 @@ impl AppView {
             return;
         };
         let language = self.language;
-        let source = self.active_update_source();
         let runtime = self.runtime.clone();
         let fetch_version = version.clone();
         cx.spawn(async move |this, cx| {
             let fetched = runtime
                 .spawn_blocking(move || {
-                    changelog::version_notes(&fetch_version, language, |file| {
-                        fetch_repo_file(file, source)
-                    })
+                    changelog::version_notes(&fetch_version, language, fetch_release_file)
                 })
                 .await;
             let _ = this.update(cx, move |app, cx| {
@@ -612,7 +411,6 @@ impl AppView {
         self.update_progress = None;
         cx.notify();
         let runtime = self.runtime.clone();
-        let source = self.active_update_source();
         let (progress_tx, mut progress_rx) =
             tokio::sync::mpsc::unbounded_channel::<(u64, Option<u64>)>();
 
@@ -629,7 +427,7 @@ impl AppView {
 
         cx.spawn(async move |this, cx| {
             let result = runtime
-                .spawn_blocking(move || install_latest(source, progress_tx))
+                .spawn_blocking(move || install_latest(progress_tx))
                 .await;
             match result {
                 Ok(Ok(version)) => {
@@ -855,11 +653,6 @@ impl AppView {
             status = status.child(div().w_full().max_w(px(360.0)).child(progress));
         }
 
-        let source = match self.update_source_combo.clone() {
-            Some(combo) => combo.into_any_element(),
-            None => div().into_any_element(),
-        };
-
         div()
             .flex()
             .flex_col()
@@ -929,27 +722,18 @@ impl AppView {
             )
             .child(section_label(theme, t!("about.update").to_string()))
             .child(
-                settings_card(theme)
-                    .child(setting_row(
-                        "about-source",
-                        theme,
-                        t!("about.update_source").to_string(),
-                        None,
-                        source,
-                        true,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_3()
-                            .w_full()
-                            .px(px(14.0))
-                            .py(px(11.0))
-                            .child(status)
-                            .child(actions),
-                    ),
+                settings_card(theme).child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_3()
+                        .w_full()
+                        .px(px(14.0))
+                        .py(px(11.0))
+                        .child(status)
+                        .child(actions),
+                ),
             )
             // The newer release's changelog — and only while there is one to describe (see
             // `changelog_panel`).
@@ -995,7 +779,7 @@ impl AppView {
                 div()
                     .text_size(px(12.0))
                     .text_color(rgb(theme.text_muted))
-                    .child("github.com/yisier/rustgrid"),
+                    .child(GITHUB_URL.trim_start_matches("https://")),
             )
             .child(div().flex_1())
             .child(
@@ -1171,150 +955,120 @@ impl AppView {
 mod tests {
     use super::*;
 
-    /// A release as GitHub hands one to `check_latest`: a version and its body.
-    fn release(body: &str) -> self_update::Release {
-        let mut builder = self_update::Release::builder();
-        builder
-            .name("v0.0.11")
-            .version("0.0.11")
-            .date("2026-10-15")
-            .body(body);
-        builder.build().expect("0.0.11 is a release")
-    }
-
     #[test]
-    fn a_link_only_release_body_is_not_shown_as_notes() {
-        // The release job now publishes only links to the changelogs (see release.yml); 关于 must
-        // not render them as notes. A hand-written body still says something worth reading when no
-        // changelog documents the version (the injected reader finds nothing here).
-        let links = format!(
-            "{}\n### Changelog\n\n- [English](https://example.com/CHANGELOG.md)\n",
-            changelog::CHANGELOG_LINKS_MARKER
-        );
-        assert_eq!(
-            release_notes_with(&release(&links), LanguageSetting::En, |_| None),
-            None
-        );
-
-        let hand_written = "## What's Changed\n\n* fix a thing\n";
-        assert_eq!(
-            release_notes_with(&release(hand_written), LanguageSetting::En, |_| None).as_deref(),
-            Some(hand_written.trim())
-        );
-    }
-
-    #[test]
-    fn an_update_source_tries_the_chosen_host_first() {
-        // The 关于 choice only reorders the two hosts: whichever one is unreachable or still
-        // uploading, the other still answers, so a mirror problem never hides an update.
-        assert_eq!(
-            manifest_urls(UpdateSource::Cnb),
-            [CNB_MANIFEST, GITHUB_MANIFEST]
-        );
-        assert_eq!(
-            manifest_urls(UpdateSource::Github),
-            [GITHUB_MANIFEST, CNB_MANIFEST]
-        );
-        let cnb = changelog_urls(UpdateSource::Cnb, "CHANGELOG_zh.md");
-        // The notes are plain repository files on both hosts (see "Release notes without the API"),
-        // not release assets: `Sync to CNB` mirrors the branches too.
-        assert_eq!(
-            cnb[0],
-            "https://cnb.cool/yisier1/rustgrid/-/git/raw/main/CHANGELOG_zh.md"
-        );
-        assert_eq!(
-            cnb[1],
-            "https://raw.githubusercontent.com/yisier/rustgrid/main/CHANGELOG_zh.md"
-        );
-    }
-
-    #[test]
-    #[ignore = "network: reads the live GitHub and CNB release manifests"]
-    fn the_live_manifests_are_readable() {
-        // Both sources serve the same schema-1 manifest, which is the path every new release goes
-        // through. One host being unreachable is exactly what the
-        // fallback is for, so at least one must answer; a fetched release must be newer than this
-        // build (`None` just means it already is the newest).
-        let mut answered = 0;
-        let mut errors = Vec::new();
-        for (name, url, source) in [
-            ("GitHub", GITHUB_MANIFEST, UpdateSource::Github),
-            ("CNB", CNB_MANIFEST, UpdateSource::Cnb),
-        ] {
-            match check_manifest(url, source, LanguageSetting::En) {
-                Ok(found) => {
-                    answered += 1;
-                    if let Some((version, _)) = found {
-                        assert_ne!(
-                            version, APP_VERSION,
-                            "{name}: an offered release must be newer than this build"
-                        );
-                    }
-                }
-                Err(error) => errors.push(format!("{name}: {error}")),
-            }
+    fn updates_only_come_from_the_fork() {
+        for url in [MANIFEST, RELEASE_NOTES] {
+            assert!(url.starts_with(&format!("{GITHUB_URL}/releases/latest/download/")));
         }
-        assert!(
-            answered > 0,
-            "no update manifest was readable: {}",
-            errors.join("; ")
+        assert!(GITHUB_URL.ends_with("/CamiloGato/rustgrid"));
+    }
+
+    /// `release.yml` numbers the builds of one version: each must be offered to the one before it,
+    /// and so must the first build of the next version.
+    #[test]
+    fn every_published_build_is_newer_than_the_previous_one() {
+        let versions = [
+            "0.1.33-fork.9",
+            "0.1.33-fork.10",
+            "0.1.34-fork.11",
+            "0.2.0-fork.12",
+        ];
+        for pair in versions.windows(2) {
+            assert!(self_update::version::bump_is_greater(pair[0], pair[1]).unwrap());
+        }
+    }
+
+    /// Serves fixed files over HTTP on this machine until the test ends.
+    #[cfg(not(target_os = "macos"))]
+    fn serve(files: Vec<(String, Vec<u8>)>, listener: std::net::TcpListener) {
+        use std::io::{BufRead as _, Write as _};
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = String::new();
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                reader.read_line(&mut request).unwrap();
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap() > 2 {
+                    line.clear();
+                }
+                let path = request.split(' ').nth(1).unwrap_or_default();
+                let body = files.iter().find(|(name, _)| name == path);
+                let status = if body.is_some() {
+                    "200 OK"
+                } else {
+                    "404 Not Found"
+                };
+                let body = body.map(|(_, body)| body.as_slice()).unwrap_or_default();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(body);
+            }
+        });
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_servers_beside_the_app_are_updated_with_it() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustgrid-update-servers-{}-{}",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let [installed, absent] = SERVER_NAMES;
+        std::fs::write(dir.join(installed), "old").unwrap();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let manifest = |digest: &str| {
+            let assets = [installed, absent].map(|name| {
+                format!(
+                    r#"{{"name": "{name}", "url": "{base}/{name}", "digest": "sha256:{digest}"}}"#
+                )
+            });
+            format!(
+                r#"{{"schema": 1, "releases": [{{"version": "0.1.33-fork.2", "assets": [
+                    {{"name": "RustGrid-0.1.33-fork.2-linux-x64.tar.gz", "url": "{base}/none"}}, {}]}}]}}"#,
+                assets.join(",")
+            )
+            .into_bytes()
+        };
+        serve(
+            vec![
+                // sha256 of "hello"
+                (
+                    "/good.json".into(),
+                    manifest("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"),
+                ),
+                ("/bad.json".into(), manifest(&"0".repeat(64))),
+                (format!("/{installed}"), b"hello".to_vec()),
+            ],
+            listener,
         );
+        let (progress, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let install = |file: &str, current: &str| {
+            install_servers(&dir, &format!("{base}/{file}"), current, &progress)
+        };
+        let content = || std::fs::read_to_string(dir.join(installed)).unwrap();
+
+        assert!(install("bad.json", "0.1.33-fork.1").is_err());
+        assert_eq!(content(), "old", "a damaged download is not installed");
+        install("good.json", "0.1.33-fork.1").unwrap();
+        assert_eq!(content(), "hello");
+        assert!(!dir.join(absent).exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn the_release_manifest_parses_like_the_ci_script_writes_it() {
-        // `tools/release/make-manifest.mjs` writes this schema-1 document; both sources only differ
-        // in the asset URL prefix. Parsing it here keeps the script and the app from drifting.
-        let manifest = r#"{
-          "schema": 1,
-          "releases": [{
-            "version": "0.1.19",
-            "date": "2026-11-28T00:00:00Z",
-            "assets": [
-              {"name": "RustGrid-0.1.19-windows-x64.zip",
-               "url": "https://cnb.cool/yisier1/rustgrid/-/releases/download/v0.1.19/RustGrid-0.1.19-windows-x64.zip",
-               "digest": "sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"},
-              {"name": "RustGrid-0.1.19-linux-x64.tar.gz",
-               "url": "https://cnb.cool/yisier1/rustgrid/-/releases/download/v0.1.19/RustGrid-0.1.19-linux-x64.tar.gz",
-               "digest": "sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"}
-            ]
-          }]
-        }"#;
-        let releases = self_update::backends::manifest::parse_manifest(
-            manifest,
-            "https://example.net/latest.json",
-        )
-        .expect("the CI manifest parses");
-        assert_eq!(releases.len(), 1);
-        assert_eq!(releases[0].version(), "0.1.19");
-        assert_eq!(releases[0].assets().len(), 2);
-        assert!(releases[0].assets()[0].digest().is_some());
-    }
-
-    #[test]
-    #[ignore = "network: fetches the repository's changelogs from the GitHub API"]
-    fn a_release_reads_its_notes_from_the_repository_changelog() {
-        // Every release reads the version's section from the changelog in the UI language, English
-        // standing in where a language has no translated file yet — regardless of what the release
-        // body says. 0.0.11 predates the link-only bodies and carries only GitHub's auto-generated
-        // line.
-        let release = release(
-            "**Full Changelog**: https://github.com/yisier/rustgrid/compare/v0.0.10...v0.0.11",
-        );
-        for language in [
-            LanguageSetting::En,
-            LanguageSetting::ZhCn,
-            LanguageSetting::ZhTw,
-            LanguageSetting::Ja,
-            LanguageSetting::Ko,
-            LanguageSetting::Ru,
-        ] {
-            let notes = release_notes(&release, language, UpdateSource::Github)
-                .unwrap_or_else(|| panic!("{language:?}: the repository documents 0.0.11"));
-            assert!(
-                notes.starts_with("## [0.0.11]"),
-                "{language:?}: 关于 must show 0.0.11's entry, got {notes}"
-            );
+    #[ignore = "network: reads the live release"]
+    fn the_live_release_is_readable() {
+        if let Some((version, notes)) = check_latest(LanguageSetting::En).unwrap() {
+            assert_ne!(version, APP_VERSION);
+            assert!(notes.unwrap().starts_with(&format!("## [{version}]")));
         }
     }
 }

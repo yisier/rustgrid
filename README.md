@@ -119,7 +119,7 @@ Click a screenshot to view it full size.
 ## Install
 
 Download the portable archive for your platform from
-[GitHub Releases](https://github.com/yisier/rustgrid/releases) or the
+[GitHub Releases](https://github.com/CamiloGato/rustgrid/releases) or the
 [website](https://rustgrid.dev/guide/install.html).
 
 On Windows, [Scoop](https://scoop.sh/) installs RustGrid and keeps it updated:

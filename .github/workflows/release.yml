@@ -1,4 +1,9 @@
-# Build and publish the portable RustGrid release archives when a `v*` tag is pushed.
+# Build and publish RustGrid whenever `develop` receives changes. Installed copies find the new
+# version through the in-app updater, which reads this repository's latest release only.
+#
+# The version is the workspace version plus this workflow's run number, for example
+# `0.1.33-fork.7`. It always grows, so nobody has to bump anything; it is written into `Cargo.toml`
+# on the runners and never committed. Nothing is published unless the tests and every build pass.
 #
 # Produces six archives, one per platform/arch (the names MUST contain the `platform` tag the app
 # looks for in `crates/rustgrid-app/src/app/update.rs`):
@@ -12,8 +17,8 @@
 #
 # It also publishes two standalone headless servers (`rustgrid-server-linux-x86_64` and
 # `rustgrid-server-linux-aarch64`, built by the `server` job) for remote connections, see
-# `docs/remote-ssh.md`. They do not match the archive name pattern, so `tools/release/make-manifest.mjs`
-# leaves them out of the updater manifest.
+# `docs/remote-ssh.md`. The updater manifest lists them too, because the app updates the copies that
+# sit beside it.
 #
 # Both macOS archives are built on the arm64 runner (macOS 15); `macos-x64` cross-compiles
 # `x86_64-apple-darwin` there because GitHub retired its Intel `macos-13` image, and the successor
@@ -31,10 +36,7 @@
 # Every archive also carries both `rustgrid-server-linux-*` binaries beside the app (at the root on
 # Windows and Linux, in `RustGrid.app/Contents/MacOS/` on macOS, before signing), because the app
 # looks for them next to its own executable. The server binaries are static musl ELF files and are
-# deliberately not UPX-packed: some hardened hosts refuse packed executables. The updater only
-# extracts the app executable (or swaps the bundle on macOS), so on Windows and Linux the server
-# copies beside an installed app stay at the version they were installed with until the archive is
-# extracted again.
+# deliberately not UPX-packed: some hardened hosts refuse packed executables.
 #
 # The macOS bundle is ad-hoc signed only (no Developer ID, no notarization), so Gatekeeper still
 # shows "unidentified developer" on first launch of a quarantined download; users dismiss it with
@@ -49,26 +51,74 @@
 # macOS is deliberately left as built: UPX refuses Mach-O without `--force-macos`, and its author
 # states that forced-packed binaries do not run on macOS 13+ (this app targets macOS 12+, but most
 # users are on newer releases). Linux keeps the packed ELF inside the portable tarball; unpack it
-# with `upx -d RustGrid` if a security scanner objects. The tag's version must equal the workspace `Cargo.toml` version,
-# otherwise the release job fails — the app reports its own `CARGO_PKG_VERSION` to the updater,
-# so a mismatch would make it miss or mis-install updates.
+# with `upx -d RustGrid` if a security scanner objects.
 name: Release
 
 on:
   push:
-    tags:
-      - "v*"
-  # Allow a manual run from the Actions tab (builds the archives without publishing a release).
+    branches: [develop]
+    paths-ignore:
+      - "**.md"
+      - "site/**"
+  # A manual run on `develop` publishes too; on any other branch it only builds the archives.
   workflow_dispatch:
 
+# One at a time and never cut short, so releases come out in order. While one runs, only the newest
+# push waits.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
   UPX_VERSION: "5.3.0"
 
 jobs:
+  version:
+    name: Choose the version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: |
+          set -euo pipefail
+          base=$(sed -n '/^\[workspace.package\]/,/^\[/p' Cargo.toml \
+            | sed -nE 's/^version = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p')
+          test -n "$base"
+          echo "version=$base-fork.${{ github.run_number }}" | tee -a "$GITHUB_OUTPUT"
+
+  test:
+    name: Test
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev \
+            libfontconfig1-dev libfreetype6-dev \
+            libxcursor-dev \
+            pkg-config
+
+      - name: Test
+        run: cargo test --workspace --locked
+
   # GitHub's release download URL only answers a redirect and that CDN target times out (504) from
   # the runners, while the asset API serves the same file directly, so the binaries are fetched
   # through `api.github.com/.../releases/assets/{id}`. One x64 job does it for every platform: the
@@ -113,7 +163,10 @@ jobs:
   # binary natively. Unlike the app, it is not UPX-packed (see the header note).
   server:
     name: Build server ${{ matrix.arch }}
+    needs: version
     runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     strategy:
       fail-fast: false
       matrix:
@@ -126,6 +179,10 @@ jobs:
             arch: aarch64
     steps:
       - uses: actions/checkout@v4
+
+      - name: Set the version
+        shell: bash
+        run: node tools/release/set-version.mjs "$VERSION"
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -169,8 +226,10 @@ jobs:
 
   build:
     name: Build ${{ matrix.target }}
-    needs: [fetch-upx, server]
+    needs: [version, fetch-upx, server]
     runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     strategy:
       fail-fast: false
       matrix:
@@ -197,6 +256,10 @@ jobs:
             platform: linux-arm64
     steps:
       - uses: actions/checkout@v4
+
+      - name: Set the version
+        shell: bash
+        run: node tools/release/set-version.mjs "$VERSION"
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -326,7 +389,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $ver = $env:GITHUB_REF_NAME -replace '^v', ''
+          $ver = $env:VERSION
           $name = "RustGrid-$ver-${{ matrix.platform }}.zip"
           Compress-Archive -Path "target/${{ matrix.target }}/release/RustGrid.exe", `
             "server-bin/rustgrid-server-linux-x86_64", "server-bin/rustgrid-server-linux-aarch64" `
@@ -336,7 +399,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           set -eu
-          ver="${GITHUB_REF_NAME#v}"
+          ver="$VERSION"
           name="RustGrid-${ver}-${{ matrix.platform }}.tar.gz"
           app="dist/RustGrid.app"
           rm -rf dist
@@ -364,7 +427,7 @@ jobs:
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
-          ver="${GITHUB_REF_NAME#v}"
+          ver="$VERSION"
           name="RustGrid-${ver}-${{ matrix.platform }}.tar.gz"
           tar -czf "$name" -C "target/${{ matrix.target }}/release" RustGrid \
             -C "$PWD/server-bin" rustgrid-server-linux-x86_64 rustgrid-server-linux-aarch64
@@ -379,24 +442,19 @@ jobs:
 
   release:
     name: Publish release
-    needs: [build, server]
-    # Only publish for version tags; a manual run just produces the downloadable artifacts.
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [version, test, build, server]
+    if: github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: v${{ needs.version.outputs.version }}
     steps:
+      # The notes list the commits since the previous release.
       - uses: actions/checkout@v4
-
-      # Fail early when the tag and the workspace version disagree (they feed the updater).
-      - name: Check version matches the tag
-        run: |
-          tag="${GITHUB_REF_NAME#v}"
-          cargo_version=$(sed -n '/^\[workspace.package\]/,/^\[/p' Cargo.toml \
-            | grep -m1 '^version' | sed -E 's/.*"([^"]+)".*/\1/')
-          echo "tag=$tag cargo=$cargo_version"
-          if [ "$tag" != "$cargo_version" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match the workspace version $cargo_version"
-            exit 1
-          fi
+        with:
+          fetch-depth: 0
 
       - name: Download archives
         uses: actions/download-artifact@v4
@@ -405,8 +463,6 @@ jobs:
           path: dist
           merge-multiple: true
 
-      # The standalone servers are published as assets beside the archives. They do not match the
-      # archive pattern in `tools/release/make-manifest.mjs`, so the updater manifest ignores them.
       - name: Download server binaries
         uses: actions/download-artifact@v4
         with:
@@ -415,110 +471,32 @@ jobs:
           merge-multiple: true
 
       # The updater reads this static manifest instead of GitHub's rate-limited REST API (see
-      # `crates/rustgrid-app/src/app/update.rs`). It is the only extra
-      # asset beside the six archives: 关于's 更新日志 is read from the changelogs in the repository
-      # (both sources serve them as plain files), so the release page stays a download list.
-      # `sync-cnb.yml` re-mints the same manifest with CNB asset URLs for the mirror.
+      # `crates/rustgrid-app/src/app/update.rs`).
       - name: Build the updater manifest
         run: |
-          set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
           node tools/release/make-manifest.mjs \
             --dir dist \
-            --tag "${GITHUB_REF_NAME}" \
-            --version "$version" \
-            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/" \
+            --tag "$TAG" \
+            --version "$VERSION" \
+            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/$TAG/" \
             --out dist/latest.json
 
-      # The release body only links to the per-language changelogs: the app reads the notes from the
-      # file matching the UI language (see `crates/rustgrid-app/src/app/changelog.rs`), so adding a
-      # language never grows the body. The English and Chinese files must still document this
-      # version — English is every language's fallback, and the repository's rule is that both carry
-      # every version. Any other CHANGELOG_*.md is linked as it appears.
-      - name: Build the release notes from the changelog links
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          section() {
-            awk -v want="## [$version]" '
-              index($0, want) == 1 { inside = 1 }
-              inside && /^## \[/ && index($0, want) != 1 { exit }
-              inside { print }
-            ' "$1"
-          }
-          for file in CHANGELOG.md CHANGELOG_zh.md; do
-            if [ -z "$(section "$file")" ]; then
-              echo "::error::$file has no section for $version — add it before tagging"
-              exit 1
-            fi
-          done
-          declare -A labels=(
-            ["CHANGELOG.md"]="English"
-            ["CHANGELOG_zh.md"]="简体中文"
-            ["CHANGELOG_ru.md"]="Русский"
-          )
-          {
-            echo "<!-- rustgrid:changelog -->"
-            echo "### Changelog"
-            echo
-            for file in CHANGELOG.md CHANGELOG_*.md; do
-              [ -f "$file" ] || continue
-              label="${labels[$file]:-${file#CHANGELOG_}}"
-              label="${label%.md}"
-              echo "- [$label](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/${file})"
-            done
-          } > release-notes.md
-          cat release-notes.md
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/*
-          body_path: release-notes.md
-          draft: false
-          prerelease: false
-
-  # Mirror the release (and the Git branches/tags) to CNB, which is the update source for users who
-  # cannot reach GitHub reliably. A failure here leaves the CNB mirror behind but never unpublishes
-  # the GitHub release — clients fall back to the GitHub manifest — and `Sync to CNB` can be
-  # dispatched again for the same tag.
-  mirror-cnb:
-    name: Mirror to CNB
-    needs: release
-    if: startsWith(github.ref, 'refs/tags/v') && github.repository == 'yisier/rustgrid'
-    uses: ./.github/workflows/sync-cnb.yml
-    with:
-      tag: ${{ github.ref_name }}
-    secrets:
-      CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
-
-  # Ask the Scoop bucket and Homebrew tap to refresh their manifests right away. Both
-  # repositories also poll for new releases on a schedule, so this job only saves the wait
-  # when the optional `DISTRIBUTION_TOKEN` secret is configured: a PAT (or fine-grained token)
-  # that can dispatch workflows on `yisier/scoop-rustgrid` and `yisier/homebrew-rustgrid`
-  # (Actions: write on those repositories). Without the secret the job skips with a warning,
-  # just like the CNB mirror above, and the scheduled runs catch up.
-  update-package-managers:
-    name: Update Scoop and Homebrew manifests
-    needs: release
-    if: startsWith(github.ref, 'refs/tags/v') && github.repository == 'yisier/rustgrid'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Dispatch manifest updates
-        env:
-          TOKEN: ${{ secrets.DISTRIBUTION_TOKEN }}
+      # Options → About shows this file (see `crates/rustgrid-app/src/app/changelog.rs`).
+      - name: Write the release notes
         run: |
           set -euo pipefail
-          if [ -z "${TOKEN:-}" ]; then
-            echo "::warning::DISTRIBUTION_TOKEN is not configured; the Scoop bucket and Homebrew tap will pick the release up on their next scheduled run."
-            exit 0
-          fi
-          for repo in yisier/scoop-rustgrid yisier/homebrew-rustgrid; do
-            curl -fsS -X POST \
-              -H "Authorization: Bearer ${TOKEN}" \
-              -H "Accept: application/vnd.github+json" \
-              -H "X-GitHub-Api-Version: 2022-11-28" \
-              "https://api.github.com/repos/${repo}/actions/workflows/update.yml/dispatches" \
-              -d '{"ref":"main"}'
-            echo "Dispatched update.yml on ${repo}"
-          done
+          previous=$(git tag --list 'v*-fork.*' --sort=-version:refname --merged HEAD | sed -n 1p)
+          tools/release/release-notes.sh "$VERSION" "${previous:-origin/main}" > dist/CHANGELOG.md
+          cat dist/CHANGELOG.md
 
+      # `gh` uploads to a draft and publishes it once every file is there, so the updater never sees
+      # half a release.
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" dist/* \
+            --target "$GITHUB_SHA" \
+            --title "RustGrid $VERSION" \
+            --notes-file dist/CHANGELOG.md \
+            --latest

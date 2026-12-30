@@ -177,7 +177,6 @@ hex = "0.4"
 # in-place replacement and relaunch. Uses ureq (blocking, rustls) instead of the default reqwest
 # client to keep the dependency tree small.
 self_update = { version = "1.3", default-features = false, features = [
-    "github",
     "manifest",
     "checksums",
     "ureq",
