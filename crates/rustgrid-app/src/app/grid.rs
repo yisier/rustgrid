@@ -114,19 +114,19 @@ impl AppView {
         if index >= self.grids.len() {
             return;
         }
+        let was_active = self.active_grid == Some(index);
         self.grids.remove(index);
-        match self.active_grid {
-            Some(active) if active == index => {
-                self.active_grid = if self.grids.is_empty() {
-                    None
-                } else {
-                    Some(index.min(self.grids.len() - 1))
-                };
-            }
-            Some(active) if active > index => self.active_grid = Some(active - 1),
-            _ => {}
+        if was_active {
+            // Closing the front tab returns to the Objects page (the main page behind the content
+            // tabs) instead of activating another open tab.
+            self.active_grid = None;
+            self.active_query = None;
+            self.active_design = None;
+        } else if let Some(active) = self.active_grid
+            && active > index
+        {
+            self.active_grid = Some(active - 1);
         }
-        self.settle_after_tab_closed(cx);
         cx.notify();
     }
 
@@ -2958,5 +2958,146 @@ mod tests {
         fold_written_edits(&mut rows, &[1, 0], &edits);
         assert_eq!(rows[0][0].as_display(), "NULL");
         assert_eq!(rows[0][1].as_display(), "new");
+    }
+
+    /// Closing the shown table tab returns to the Objects page (the main page behind the content
+    /// tabs) instead of activating the neighbouring table tab.
+    #[gpui_kit::test]
+    fn closing_the_active_grid_returns_to_the_objects_page(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        use rustgrid_core::{ConnectionConfig, Driver as _, DriverId};
+
+        let db_path = std::env::temp_dir().join(format!(
+            "rustgrid-grid-close-tab-{}-{}.db",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let _ = std::fs::remove_file(&db_path);
+        std::fs::File::create(&db_path).expect("create test database file");
+        let config_path = std::env::temp_dir().join(format!(
+            "rustgrid-grid-close-tab-config-{}-{}",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let config = ConnectionConfig {
+            driver: DriverId::new("sqlite"),
+            host: String::new(),
+            port: 0,
+            username: String::new(),
+            password: None,
+            database: Some(db_path.to_string_lossy().into_owned()),
+            options: Default::default(),
+            settings: Default::default(),
+        };
+        let tokio = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let connection: Arc<dyn Connection> = Arc::from(
+            tokio
+                .block_on(async {
+                    rustgrid_sqlite::SqliteDriver::new()
+                        .connect(&config)
+                        .await
+                        .map_err(|error| error.to_string())
+                })
+                .expect("connect sqlite"),
+        );
+        let app = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.new(|cx| {
+                AppView::new(
+                    Arc::new(DriverRegistry::new()),
+                    Arc::new(ConfigStore::with_root(&config_path)),
+                    Arc::new(Runtime::new()),
+                    cx,
+                )
+            })
+        });
+        let make_state = |id: u64| GridState {
+            id,
+            connection: connection.clone(),
+            dialect: DriverDialect::Sqlite,
+            connection_name: "test".to_string(),
+            connection_id: "test".to_string(),
+            database: "main".to_string(),
+            table: format!("t{id}"),
+            is_view: false,
+            key_status: None,
+            documents: false,
+            document_json: None,
+            document_key: None,
+            document_loading: false,
+            document_error: None,
+            document_edits: BTreeMap::new(),
+            page_index: 0,
+            page_size: 1000,
+            loading: false,
+            error: None,
+            columns: Vec::new(),
+            all_columns: Vec::new(),
+            field_layout: GridFieldLayout::default(),
+            column_order: Vec::new(),
+            visible_columns: 0,
+            frozen_columns: Vec::new(),
+            rows: Arc::new(Vec::new()),
+            column_widths: Vec::new(),
+            manual_column_widths: false,
+            total_rows: None,
+            selection: None,
+            edits: BTreeMap::new(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            sql: None,
+            show_toolbar: true,
+            show_footer: true,
+            editable: true,
+            sort_rules: Vec::new(),
+            sort_open: false,
+            sort_draft: Vec::new(),
+            filters: Vec::new(),
+            filter_open: false,
+            filter_draft: Vec::new(),
+            elapsed: None,
+        };
+        let make_grid = |cx: &mut gpui::TestAppContext, id: u64| {
+            cx.update(|cx| {
+                cx.new(|cx| {
+                    GridView::new(
+                        make_state(id),
+                        app.downgrade(),
+                        Arc::new(Runtime::new()),
+                        Theme::light(),
+                        Rc::new(RefCell::new(GridClipboard {
+                            block: None,
+                            text: None,
+                        })),
+                        cx,
+                    )
+                })
+            })
+        };
+        let first = make_grid(cx, 1);
+        let second = make_grid(cx, 2);
+        app.update(cx, |app, cx| {
+            app.grids.push(first);
+            app.grids.push(second);
+            app.active_grid = Some(1);
+            assert!(matches!(app.current_tab(cx), Some(TabTarget::Grid(1))));
+
+            app.close_grid(1, cx);
+            assert_eq!(app.grids.len(), 1, "the other grid tab stays open");
+            assert_eq!(app.active_grid, None);
+            assert_eq!(app.active_query, None);
+            assert_eq!(app.active_design, None);
+            assert!(app.current_tab(cx).is_none(), "the Objects page is active");
+
+            // Closing a background grid tab while on the Objects page stays on the page.
+            app.close_grid(0, cx);
+            assert!(app.grids.is_empty());
+            assert!(app.current_tab(cx).is_none());
+        });
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_dir_all(&config_path);
     }
 }

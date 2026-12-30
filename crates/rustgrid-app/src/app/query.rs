@@ -299,6 +299,7 @@ impl AppView {
         if index >= self.queries.len() {
             return;
         }
+        let closing_active = self.active_query == Some(index);
         let active_id = self.active_grid_id(cx);
         let removed = self.queries.remove(index);
         self.remove_query_editor(index);
@@ -326,34 +327,36 @@ impl AppView {
                 self.grids.remove(position);
             }
         }
-        match self.active_query {
-            Some(active) if active == index => {
-                self.active_query = if self.queries.is_empty() {
-                    None
-                } else {
-                    Some(index.min(self.queries.len() - 1))
-                };
+        if closing_active {
+            // Closing the front tab returns to the Objects page instead of activating another tab.
+            self.active_query = None;
+            self.active_design = None;
+            self.active_grid = None;
+        } else {
+            if let Some(active) = self.active_query
+                && active > index
+            {
+                self.active_query = Some(active - 1);
             }
-            Some(active) if active > index => self.active_query = Some(active - 1),
-            _ => {}
-        }
-        self.active_grid = self
-            .active_query
-            .and_then(|active| self.queries.get(active))
-            .and_then(|tab| tab.grid_id)
-            .and_then(|id| {
-                self.grids
-                    .iter()
-                    .position(|grid| grid.read(cx).state.id == id)
-            })
-            .or_else(|| {
-                active_id.and_then(|id| {
+            // Keep the grid shown with the surviving active tab (or the standalone grid page) in
+            // place as the array shifts.
+            self.active_grid = self
+                .active_query
+                .and_then(|active| self.queries.get(active))
+                .and_then(|tab| tab.grid_id)
+                .and_then(|id| {
                     self.grids
                         .iter()
                         .position(|grid| grid.read(cx).state.id == id)
                 })
-            });
-        self.settle_after_tab_closed(cx);
+                .or_else(|| {
+                    active_id.and_then(|id| {
+                        self.grids
+                            .iter()
+                            .position(|grid| grid.read(cx).state.id == id)
+                    })
+                });
+        }
         cx.notify();
     }
 
@@ -3690,17 +3693,14 @@ impl AppView {
         }
     }
 
-    /// After a tab closed: when nothing sensible is shown any more, show the last remaining tab, or
-    /// (with no tabs left) the current database's tables instead of an empty pane.
+    /// After tabs were closed without a destination (for example a database closed its tabs):
+    /// when no content tab is shown any more, fall back to the Objects page instead of opening
+    /// another tab.
     pub(super) fn settle_after_tab_closed(&mut self, cx: &mut Context<'_, Self>) {
         if self.current_tab(cx).is_some() {
             return;
         }
-        if let Some(last) = self.tab_order(cx).last().copied() {
-            self.show_tab(Some(last), cx);
-        } else {
-            self.show_tab(None, cx);
-        }
+        self.show_tab(None, cx);
     }
 }
 
@@ -4093,6 +4093,45 @@ mod tests {
             assert_eq!(app.active_query, None, "the gutter run must be ignored");
             assert!(app.queries[0].result_error.is_none());
             assert!(app.queries[0].results.is_empty());
+        });
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    /// Closing the shown tab returns to the Objects page (the main page behind the content tabs),
+    /// leaving any other open tabs untouched, instead of activating a neighbouring tab.
+    #[gpui_kit::test]
+    fn closing_the_active_tab_returns_to_the_objects_page(cx: &mut gpui::TestAppContext) {
+        let path = std::env::temp_dir().join(format!(
+            "rustgrid-query-close-tab-{}-{}",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let config = Arc::new(ConfigStore::with_root(&path));
+        let registry = DriverRegistry::new();
+        let app = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.new(|cx| AppView::new(Arc::new(registry), config, Arc::new(Runtime::new()), cx))
+        });
+        app.update(cx, |app, cx| {
+            app.open_query_with(None, None, None, cx);
+            app.open_query_with(None, None, None, cx);
+            assert_eq!(app.active_query, Some(1));
+
+            // Closing the active query tab shows the Objects page; the other query stays open.
+            app.close_active_tab(cx);
+            assert_eq!(app.queries.len(), 1);
+            assert_eq!(app.active_query, None);
+            assert_eq!(app.active_grid, None);
+            assert_eq!(app.active_design, None);
+            assert!(app.current_tab(cx).is_none(), "the Objects page is active");
+
+            // Closing a background tab leaves the active tab in place.
+            app.activate_query(0, cx);
+            app.open_query_with(None, None, None, cx);
+            app.close_query_now(0, cx);
+            assert_eq!(app.queries.len(), 1);
+            assert_eq!(app.active_query, Some(0));
+            assert!(matches!(app.current_tab(cx), Some(TabTarget::Query(0))));
         });
         let _ = std::fs::remove_dir_all(path);
     }
