@@ -35,6 +35,7 @@ never in UI code) and **small install size is a hard requirement**.
   `rustgrid-clickhouse` (HTTP client), `rustgrid-redis` (redis-rs, RESP2), `rustgrid-mongodb`
   (official driver), `rustgrid-odbc` (default app feature `driver-odbc`, runtime ODBC manager),
   `rustgrid-tunnel` (shared SSH/SOCKS5/HTTP used by network drivers).
+- Application MCP (phase 1 in progress): `rustgrid-server bridge`/`mcp` carry framed requests over a private Unix socket; the app-side MCP handler, AI permissions, approvals and result tools are still pending.
 - `rustgrid-remote` + `rustgrid-server` — run a connection's driver on a Linux host over SSH
   (`docs/remote-ssh.md`): protocol, `Connection` proxy, server loop; the headless binary is a
   static musl build without ODBC.

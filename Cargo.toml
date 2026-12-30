@@ -95,6 +95,7 @@ mongodb = { version = "3.10", default-features = false, features = [
     "compat-3-3-0",
 ] }
 libloading = "0.8"
+libc = "0.2"
 bb8 = { version = "0.9", default-features = false }
 tokio-util = { version = "0.7", features = ["compat"] }
 uuid = { version = "1", default-features = false }
