@@ -927,9 +927,6 @@ impl AppView {
                             if remote_on && form.page == ConnectionPage::Remote {
                                 form.page = ConnectionPage::General;
                             }
-                            if !remote_on {
-                                form.page = ConnectionPage::Remote;
-                            }
                         }
                         this.form_remote_errors = false;
                         this.rebuild_remote_inputs(cx);

@@ -19,9 +19,10 @@ driver runs on the host, so it reaches databases that only that host can see.
 
 ## Set up a connection
 
-1. Open the connection form and select the tab **Remote Server**.
-2. Turn on **Run on a remote server (SSH)**.
-3. Enter the SSH host, user and authentication details, then the database settings as usual.
+1. Open the connection form and turn on **Run on a remote server (SSH)** on the first page.
+2. Enter the database settings as usual, as seen from the remote host.
+3. Open the **Remote Server** tab that appeared and enter the SSH host, user and authentication
+   details.
 4. Connect. On first use the program is copied to the remote host (see below).
 
 ## Authentication
