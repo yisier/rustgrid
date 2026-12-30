@@ -21,6 +21,7 @@ never in UI code) and **small install size is a hard requirement**.
   scripts). **No sqlx / GPUI / OS deps.**
 - `crates/rustgrid-config` — OS config dir + migrations: `connections.json`, `settings.json`,
   `queries.json`, `backups.json`, `transfers.json`, `databases.json`, `session.json`,
+  `workspaces.json` (versioned workspace registry),
   `data-dir.json`, encrypted `secrets.json` + `secret.key` (XChaCha20-Poly1305 keyed by profile
   id; passwords never in profile). `transfer.rs` imports/exports connections (`.rgc` with groups,
   Navicat `.ncx`, DBX `.json`, DataGrip clipboard/`dataSources.xml`). `RUSTGRID_CONFIG_DIR`
@@ -356,8 +357,13 @@ never in UI code) and **small install size is a hard requirement**.
   selection includes every schema; schema selection includes its files and database-level files.
   The query root is `AppSettings::queries_dir` (`None` means `<data dir>/queries`); all query,
   workspace and group file paths use `ConfigStore::queries_dir`. Folder changes never move files;
-  optional copy skips existing files. `_workspaces/` shares the root but is not indexed as library
-  queries. Unavailable configured folders stay configured and block saves.
+  optional copy skips existing files. Unavailable configured folders stay configured and block saves.
+- **Workspaces** (`app/workspaces_view.rs`, `workspaces.json`): each lists connection profile ids and
+  owns `_workspaces/<id>/*.sql`. An active workspace filters the tree snapshot and the query list;
+  the saved tree layout is never pruned (dragging is off). `ConfigStore` writes script entries
+  straight to the file, so `persist_workspaces` takes `scripts` from disk before saving. Switching
+  notifies `SidebarHost`: its handlers must be plain closures, not `cx.listener` (double borrow
+  aborts). An unreadable file is reported and never overwritten.
 - **Query tabs**: query grids are normal `GridState`s in `AppView::grids` with `sql = Some` and
   `show_toolbar = false`; `QueryTab::grid_id` links back; paging is client-side
   (`page_size = rows.len()`); reload re-runs stored SQL. `Connection::execute_query` returns

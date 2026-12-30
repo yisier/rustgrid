@@ -25,6 +25,13 @@ struct GroupQueryOutcome {
 
 impl AppView {
     pub(super) fn default_query_connection(&self, cx: &Context<'_, Self>) -> Option<usize> {
+        if let Some(workspace) = self.active_workspace() {
+            return workspace.connection_ids.iter().find_map(|id| {
+                self.connections
+                    .iter()
+                    .position(|node| &node.profile.id == id)
+            });
+        }
         // A database picked in the connection tree wins, even before its connection is connected.
         if let Some((connection_index, _)) = self.tree_selected_database(cx) {
             return Some(connection_index);
@@ -2350,18 +2357,49 @@ impl AppView {
         let (connection_index, database, schema) = if group_id.is_some() {
             (None, String::new(), None)
         } else {
-            let connection_index = tab_connection.or_else(|| self.default_query_connection(cx));
+            let workspace = self.active_workspace();
+            let workspace_connection = workspace.and_then(|workspace| {
+                workspace.connection_ids.iter().find_map(|id| {
+                    self.connections
+                        .iter()
+                        .position(|node| &node.profile.id == id)
+                })
+            });
+            let connection_index = if let Some(workspace) = workspace {
+                tab_connection
+                    .filter(|index| {
+                        self.connections.get(*index).is_some_and(|node| {
+                            workspace
+                                .connection_ids
+                                .iter()
+                                .any(|id| id == &node.profile.id)
+                        })
+                    })
+                    .or(workspace_connection)
+            } else {
+                tab_connection
+            }
+            .or_else(|| self.default_query_connection(cx));
+            let keep_tab_context = tab_connection == connection_index;
             let database = tab_database
+                .filter(|_| keep_tab_context)
                 .or_else(|| connection_index.and_then(|i| self.default_query_database(i, cx)))
                 .unwrap_or_default();
             // File the query under the schema its run target already selected, falling back to the
             // schema the tree/object pane currently points at for this database.
-            let schema = tab_schema.or_else(|| {
+            let schema = tab_schema.filter(|_| keep_tab_context).or_else(|| {
                 connection_index
                     .and_then(|index| self.default_query_schema(cx, index, Some(database.as_str())))
             });
             (connection_index, database, schema)
         };
+        let workspace_id = group_id
+            .is_none()
+            .then(|| {
+                self.active_workspace()
+                    .map(|workspace| workspace.id.clone())
+            })
+            .flatten();
 
         let theme = self.theme;
         let weak = cx.weak_entity();
@@ -2400,6 +2438,7 @@ impl AppView {
             name,
             connection_index,
             group_id,
+            workspace_id,
             database,
             schema,
             overwrite_confirmed: false,
@@ -2425,6 +2464,19 @@ impl AppView {
         if let Some(tab) = self.queries.get_mut(index) {
             tab.saved_path = Some(path);
         }
+    }
+
+    pub(super) fn set_save_query_workspace(
+        &mut self,
+        workspace_id: Option<String>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(dialog) = self.save_query_dialog.as_mut() {
+            dialog.workspace_id = workspace_id;
+            dialog.overwrite_confirmed = false;
+            dialog.error = None;
+        }
+        cx.notify();
     }
 
     /// Overwrite the `.sql` file an already-saved tab is bound to, without prompting. The file keeps
@@ -2738,6 +2790,7 @@ impl AppView {
         let name = dialog.name.trim().to_string();
         let tab_index = dialog.tab_index;
         let connection_index = dialog.connection_index;
+        let workspace_id = dialog.workspace_id.clone();
         let database = dialog.database.clone();
         let schema = dialog.schema.clone();
 
@@ -2747,6 +2800,8 @@ impl AppView {
         }
         let destination = if let Some(group_id) = dialog.group_id {
             Some(self.config.group_query_file_path(group_id, &name))
+        } else if let Some(workspace_id) = dialog.workspace_id.as_deref() {
+            Some(self.config.workspace_query_file_path(workspace_id, &name))
         } else {
             connection_index
                 .and_then(|index| self.connections.get(index))
@@ -2785,6 +2840,7 @@ impl AppView {
                 sql,
                 connection_id: String::new(),
                 group_id: Some(group_id),
+                workspace_id: None,
                 database: String::new(),
                 schema: None,
             };
@@ -2815,15 +2871,16 @@ impl AppView {
             cx.notify();
             return;
         }
-        let Some(connection_id) = connection_index
+        let connection_id = connection_index
             .and_then(|index| self.connections.get(index))
             .map(|node| node.profile.id.clone())
-        else {
+            .unwrap_or_default();
+        if workspace_id.is_none() && connection_id.is_empty() {
             self.save_query_error(t!("query.no_location").to_string(), cx);
             return;
-        };
+        }
         // A saved query always belongs to a database, so the location is not complete without one.
-        if database.is_empty() {
+        if workspace_id.is_none() && database.is_empty() {
             self.save_query_error(t!("query.no_database").to_string(), cx);
             return;
         }
@@ -2837,6 +2894,7 @@ impl AppView {
             sql,
             connection_id,
             group_id: None,
+            workspace_id,
             database: database.clone(),
             schema: schema.clone(),
         };
@@ -2858,7 +2916,7 @@ impl AppView {
         }
 
         if let Some(tab) = self.queries.get_mut(tab_index) {
-            tab.name = Some(name);
+            tab.name = Some(name.clone());
             // Bind the tab to the file it was just written to, so the next Save overwrites this
             // exact file instead of re-asking for a name and location.
             tab.saved_path = Some(saved_path);
@@ -3034,13 +3092,26 @@ impl AppView {
                 .group(group_id)
                 .map_or_else(|| format!("#{group_id}"), |group| group.name.clone());
         }
-        self.connections
+        let connection = self
+            .connections
             .iter()
             .find(|node| node.profile.id == file.connection_id)
             .map_or_else(
                 || file.connection_id.clone(),
                 |node| node.profile.name.clone(),
-            )
+            );
+        // Among every query, a workspace's script is told apart from the regular file it may be a
+        // copy of.
+        let workspace = file
+            .workspace_id
+            .as_deref()
+            .filter(|id| self.workspaces.active_workspace_id.as_deref() != Some(*id))
+            .and_then(|id| self.workspaces.workspaces.iter().find(|item| item.id == id));
+        match workspace {
+            Some(workspace) if connection.is_empty() => workspace.name.clone(),
+            Some(workspace) => format!("{connection} · {}", workspace.name),
+            None => connection,
+        }
     }
 
     /// The scope the Queries tab is filtered to, taken from the connection tree's selection:
@@ -3085,6 +3156,15 @@ impl AppView {
     /// A selected group shows the queries saved for that group; a member connection shows its
     /// group's queries when no database scope is active.
     pub(super) fn visible_query_files(&self, cx: &App) -> Vec<usize> {
+        if let Some(workspace) = self.active_workspace() {
+            return self
+                .query_files
+                .iter()
+                .enumerate()
+                .filter(|(_, file)| file.workspace_id.as_deref() == Some(workspace.id.as_str()))
+                .map(|(index, _)| index)
+                .collect();
+        }
         if let Some(group_id) = self.single_selected_group(cx) {
             return self
                 .query_files
@@ -3210,6 +3290,7 @@ impl AppView {
         let name = file.name.clone();
         let saved_path = file.path.clone();
         let schema = file.schema.clone();
+        let workspace_id = file.workspace_id.clone();
         let Ok(sql) = std::fs::read_to_string(&file.path) else {
             self.error_dialog = Some(t!("query.read_failed", name = name).to_string());
             cx.notify();
@@ -3243,10 +3324,24 @@ impl AppView {
             cx.notify();
             return;
         }
-        let connection_index = self
+        let mut connection_index = self
             .connections
             .iter()
             .position(|node| node.profile.id == connection_id);
+        if let Some(workspace_id) = workspace_id.as_deref()
+            && !connection_id.is_empty()
+            && !self.workspaces.workspaces.iter().any(|workspace| {
+                workspace.id == workspace_id
+                    && workspace
+                        .connection_ids
+                        .iter()
+                        .any(|id| id == &connection_id)
+            })
+        {
+            connection_index = None;
+        }
+        let workspace_unbound =
+            workspace_id.is_some() && !connection_id.is_empty() && connection_index.is_none();
         let database_option = (!database.is_empty()).then_some(database);
 
         let existing = self.queries.iter().position(|tab| {
@@ -3257,6 +3352,9 @@ impl AppView {
         });
         if let Some(existing) = existing {
             self.activate_query(existing, cx);
+            if workspace_unbound {
+                self.error_dialog = Some(t!("workspace.script_unbound", name = name).to_string());
+            }
             return;
         }
 
@@ -3266,7 +3364,7 @@ impl AppView {
         {
             tab.sql = sql;
             tab.baseline = tab.sql.clone();
-            tab.name = Some(name);
+            tab.name = Some(name.clone());
             tab.saved_path = Some(saved_path);
             tab.caret = tab.sql.len();
             tab.anchor = tab.caret;
@@ -3283,6 +3381,9 @@ impl AppView {
             )
         {
             self.connect(connection_index, cx);
+        }
+        if workspace_unbound {
+            self.error_dialog = Some(t!("workspace.script_unbound", name = name).to_string());
         }
         cx.notify();
     }
@@ -3352,6 +3453,7 @@ impl AppView {
                 sql: String::new(),
                 connection_id: file.connection_id.clone(),
                 group_id: file.group_id,
+                workspace_id: file.workspace_id.clone(),
                 database: file.database.clone(),
                 schema: file.schema.clone(),
             };
@@ -3373,6 +3475,7 @@ impl AppView {
             sql: String::new(),
             connection_id: file.connection_id.clone(),
             group_id: file.group_id,
+            workspace_id: file.workspace_id.clone(),
             database: file.database.clone(),
             schema: file.schema.clone(),
         };
@@ -3393,6 +3496,54 @@ impl AppView {
             name: file.name.clone(),
             path: file.path.clone(),
         });
+    }
+
+    pub(super) fn add_query_file_to_workspace(
+        &mut self,
+        index: usize,
+        workspace_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(file) = self.query_files.get(index) else {
+            return;
+        };
+        let path = file.path.clone();
+        let old_name = file.name.clone();
+        let connection_id = file.connection_id.clone();
+        let database = file.database.clone();
+        let schema = file.schema.clone();
+        let sql = match std::fs::read_to_string(&path) {
+            Ok(sql) => sql,
+            Err(error) => {
+                self.error_dialog = Some(error.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        let mut name = old_name.clone();
+        let mut suffix = 2;
+        while self
+            .config
+            .workspace_query_file_path(workspace_id, &name)
+            .exists()
+        {
+            name = format!("{} ({suffix})", old_name);
+            suffix += 1;
+        }
+        let query = SavedQuery {
+            name,
+            sql,
+            connection_id,
+            group_id: None,
+            workspace_id: Some(workspace_id.to_string()),
+            database,
+            schema,
+        };
+        match self.config.save_query_file(&query) {
+            Ok(_) => self.refresh_query_files(cx),
+            Err(error) => self.error_dialog = Some(error.to_string()),
+        }
+        cx.notify();
     }
 
     /// Paste the copied query file into the current scope: a group's folder when a group is
@@ -3538,9 +3689,13 @@ impl AppView {
         let old_path = file.path.clone();
         let connection_id = file.connection_id.clone();
         let group_id = file.group_id;
+        let workspace_id = file.workspace_id.clone();
         let database = file.database.clone();
         let schema = file.schema.clone();
-        let new_path = if let Some(group_id) = group_id {
+        let new_path = if let Some(workspace_id) = workspace_id.as_deref() {
+            self.config
+                .workspace_query_file_path(workspace_id, &new_name)
+        } else if let Some(group_id) = group_id {
             self.config.group_query_file_path(group_id, &new_name)
         } else {
             self.config
@@ -3551,8 +3706,33 @@ impl AppView {
             cx.notify();
             return;
         }
-        match std::fs::rename(&old_path, &new_path) {
+        let rename_result = if workspace_id.is_some() {
+            // `rename` replaces an existing destination on Unix. A hard link creates the target
+            // only when absent, so a concurrent save can never be silently overwritten.
+            match std::fs::hard_link(&old_path, &new_path) {
+                Ok(()) => std::fs::remove_file(&old_path),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(error),
+                // No hard links on this volume (exFAT, some network shares). The destination was
+                // checked just above.
+                Err(_) => std::fs::rename(&old_path, &new_path),
+            }
+        } else {
+            std::fs::rename(&old_path, &new_path)
+        };
+        match rename_result {
             Ok(()) => {
+                if let Some(workspace_id) = workspace_id.as_deref()
+                    && let Err(error) = self.config.rename_workspace_script(
+                        workspace_id,
+                        &edit.old_name,
+                        new_path
+                            .file_stem()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or(&new_name),
+                    )
+                {
+                    self.error_dialog = Some(error.to_string());
+                }
                 self.refresh_query_files(cx);
                 if let Some(index) = self
                     .query_files
@@ -3638,6 +3818,7 @@ mod query_scope_tests {
             name: String::new(),
             connection_id: "conn".into(),
             group_id: None,
+            workspace_id: None,
             database: "db".into(),
             schema: schema.map(str::to_string),
             size: 0,
@@ -3699,6 +3880,7 @@ const SAVE_DIALOG_COMBO_WIDTH: f32 = 380.0;
 /// `<connection>/<database>/<schema>/`; a group query lives under `_groups/<group_id>/`.
 pub(super) fn scan_query_files(config: &ConfigStore) -> Vec<QueryFileInfo> {
     let root = config.queries_dir();
+    let workspace_file = config.load_workspaces().ok();
     let mut files = Vec::new();
     let Ok(connections) = std::fs::read_dir(&root) else {
         return files;
@@ -3708,11 +3890,6 @@ pub(super) fn scan_query_files(config: &ConfigStore) -> Vec<QueryFileInfo> {
             continue;
         }
         let connection_id = connection.file_name().to_string_lossy().into_owned();
-        // Workspace documents have their own owner and UI; they share the root only so they can
-        // move with the query library folder, and must not appear as a fake connection here.
-        if connection_id == "_workspaces" {
-            continue;
-        }
         // Group queries live under `_groups/<group_id>/<name>.sql`, not under a connection's
         // `<database>/[schema]/` folders.
         if connection_id == "_groups" {
@@ -3727,6 +3904,23 @@ pub(super) fn scan_query_files(config: &ConfigStore) -> Vec<QueryFileInfo> {
                     continue;
                 };
                 scan_query_dir(&group.path(), "", "", None, Some(group_id), &mut files);
+            }
+            continue;
+        }
+        // `_workspaces` is a reserved query directory, not a connection id. Hand-added files
+        // have no connection metadata but remain visible as workspace scripts.
+        if connection_id == "_workspaces" {
+            let Ok(workspaces) = std::fs::read_dir(connection.path()) else {
+                continue;
+            };
+            for workspace in workspaces.flatten() {
+                if is_dir(&workspace) {
+                    let workspace_id = workspace.file_name().to_string_lossy().into_owned();
+                    let metadata = workspace_file.as_ref().and_then(|file| {
+                        file.workspaces.iter().find(|item| item.id == workspace_id)
+                    });
+                    scan_workspace_query_dir(&workspace.path(), metadata, &mut files);
+                }
             }
             continue;
         }
@@ -3802,8 +3996,48 @@ fn scan_query_dir(
                 .unwrap_or_default(),
             connection_id: connection_id.to_string(),
             group_id,
+            workspace_id: None,
             database: database.to_string(),
             schema: schema.map(str::to_string),
+            size: metadata.as_ref().map(|meta| meta.len()).unwrap_or(0),
+            created: metadata.as_ref().and_then(|meta| meta.created().ok()),
+            modified: metadata.and_then(|meta| meta.modified().ok()),
+            path,
+        });
+    }
+}
+
+fn scan_workspace_query_dir(
+    dir: &std::path::Path,
+    workspace: Option<&rustgrid_config::Workspace>,
+    files: &mut Vec<QueryFileInfo>,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("sql") {
+            continue;
+        }
+        let metadata = entry.metadata().ok();
+        let name = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let script = workspace
+            .and_then(|workspace| workspace.scripts.iter().find(|script| script.name == name));
+        files.push(QueryFileInfo {
+            name,
+            connection_id: script
+                .and_then(|script| script.connection_id.clone())
+                .unwrap_or_default(),
+            group_id: None,
+            workspace_id: dir.file_name().map(|id| id.to_string_lossy().into_owned()),
+            database: script
+                .and_then(|script| script.database.clone())
+                .unwrap_or_default(),
+            schema: script.and_then(|script| script.schema.clone()),
             size: metadata.as_ref().map(|meta| meta.len()).unwrap_or(0),
             created: metadata.as_ref().and_then(|meta| meta.created().ok()),
             modified: metadata.and_then(|meta| meta.modified().ok()),
@@ -4052,6 +4286,22 @@ mod tests {
     use rustgrid_core::{ConnectionProfile, DriverId, DriverRegistry};
     use rustgrid_postgresql::PostgresDriver;
     use std::sync::Arc;
+
+    #[test]
+    fn scan_query_files_keeps_workspaces_out_of_connection_ids() {
+        let root =
+            std::env::temp_dir().join(format!("rustgrid-query-workspaces-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let config = ConfigStore::with_root(&root);
+        let dir = config.workspace_queries_dir("team/green");
+        std::fs::create_dir_all(&dir).expect("workspace query dir");
+        std::fs::write(dir.join("hand-added.sql"), "select 1").expect("query file");
+        let files = scan_query_files(&config);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].connection_id, "");
+        assert!(files[0].workspace_id.is_some());
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     fn postgres_node() -> ConnectionNode {
         let database = DatabaseNode {

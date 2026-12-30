@@ -417,7 +417,7 @@ impl SidebarHost {
 
 impl Render for SidebarHost {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let (theme, tree, search, group_schemas) = match self.app.upgrade() {
+        let (theme, tree, search, group_schemas, workspace_combo) = match self.app.upgrade() {
             Some(app) => {
                 let app = app.read(cx);
                 (
@@ -425,6 +425,7 @@ impl Render for SidebarHost {
                     app.tree_pane.clone(),
                     app.tree_search_input.clone(),
                     app.tree_group_schemas,
+                    app.workspace_combo.clone(),
                 )
             }
             None => return div().into_any_element(),
@@ -449,6 +450,55 @@ impl Render for SidebarHost {
         let collapse_app = self.app.clone();
         let group_app = self.app.clone();
 
+        let new_app = self.app.clone();
+        let manage_app = self.app.clone();
+        // These use plain closures, not `cx.listener`: switching a workspace notifies this very
+        // entity, which must not already be borrowed.
+        let workspace_switcher = div()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .w_full()
+            .px_1()
+            .pt_1()
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+            )
+            .child(div().flex_1().min_w(px(0.0)).child(workspace_combo))
+            .child(
+                ui::icon_button(
+                    "workspace-new",
+                    "icons/plus.svg",
+                    theme.text_muted,
+                    20.0,
+                    20.0,
+                    false,
+                    theme,
+                    move |_event, _window, cx| {
+                        let _ = new_app.update(cx, |app, cx| app.begin_workspace_create(cx));
+                    },
+                )
+                .tooltip(ui::text_tooltip(t!("workspace.new").to_string())),
+            )
+            .child(
+                ui::icon_button(
+                    "workspace-manage",
+                    "icons/gear.svg",
+                    theme.text_muted,
+                    20.0,
+                    20.0,
+                    false,
+                    theme,
+                    move |_event, _window, cx| {
+                        let _ = manage_app.update(cx, |app, cx| app.open_workspace_manager(cx));
+                    },
+                )
+                .tooltip(ui::text_tooltip(t!("workspace.manage").to_string())),
+            );
+
         div()
             .id("sidebar-column")
             .flex()
@@ -458,6 +508,7 @@ impl Render for SidebarHost {
             .border_r_1()
             .border_color(rgb(theme.border))
             .on_mouse_down(MouseButton::Right, menu)
+            .child(workspace_switcher)
             // The connection tree's search box sits at the top of the sidebar (Navicat's
             // layout): it filters 连接 → 数据库 → 模式 → 表 (see `sidebar`), and belongs
             // here rather than inside the scroll area so it stays put while the tree

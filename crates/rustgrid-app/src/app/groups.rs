@@ -685,12 +685,23 @@ impl AppView {
     /// Record a left-press on a draggable row, so it can start a drag once the pointer moves. When
     /// the pressed row is part of the tree's multi-selection, the whole selection is dragged.
     pub(super) fn tree_press_start(&mut self, payload: TreeDragPayload, position: Point<Pixels>) {
+        if self.active_workspace().is_some() {
+            self.tree_press = None;
+            return;
+        }
         let payloads = self.tree_drag_payloads_for(&payload);
         self.tree_press = Some((payloads, position));
     }
 
     /// Update the in-progress drag as the pointer moves.
     pub(super) fn tree_drag_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<'_, Self>) {
+        if self.active_workspace().is_some() {
+            self.tree_press = None;
+            if self.tree_drag.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
         if event.pressed_button != Some(MouseButton::Left) {
             self.tree_press = None;
             if self.tree_drag.take().is_some() {

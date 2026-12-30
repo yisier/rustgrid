@@ -1,6 +1,7 @@
 pub mod connection_string;
 mod secrets;
 pub mod transfer;
+pub mod workspaces;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -10,6 +11,7 @@ use std::sync::{Arc, RwLock};
 use directories::ProjectDirs;
 use rustgrid_core::{ConnectionProfile, SavedBackup, SavedQuery, SavedTransfer};
 use serde::{Deserialize, Serialize};
+pub use workspaces::{Workspace, WorkspaceScript, WorkspacesFile};
 
 const CURRENT_VERSION: u32 = 3;
 /// Profiles written before this version carried the connection form's old pre-filled 30-second
@@ -35,6 +37,8 @@ const DATABASES_VERSION: u32 = 1;
 const DATABASES_FILE: &str = "databases.json";
 const SESSION_FILE: &str = "session.json";
 const SESSION_VERSION: u32 = 1;
+const WORKSPACES_FILE: &str = "workspaces.json";
+const WORKSPACES_VERSION: u32 = 1;
 /// The pointer kept in the OS configuration directory when the user data lives elsewhere. It
 /// cannot live in the data directory itself: the app has to find it before it can find anything
 /// else.
@@ -136,6 +140,9 @@ pub enum ConfigError {
 
     #[error("could not parse configuration: {0}")]
     Parse(#[from] serde_json::Error),
+
+    #[error("workspaces.json version {found} is newer than supported version {supported}")]
+    UnsupportedWorkspacesVersion { found: u32, supported: u32 },
 
     #[error("could not encrypt or decrypt stored credentials")]
     Crypto,
@@ -907,6 +914,147 @@ impl ConfigStore {
         self.root.join(SESSION_FILE)
     }
 
+    pub fn workspaces_path(&self) -> PathBuf {
+        self.root.join(WORKSPACES_FILE)
+    }
+
+    /// Load workspace definitions. Parse errors are returned to the caller so damaged data is
+    /// visible and cannot be mistaken for an empty configuration.
+    pub fn load_workspaces(&self) -> ConfigResult<WorkspacesFile> {
+        let path = self.workspaces_path();
+        if !path.exists() {
+            return Ok(WorkspacesFile::default());
+        }
+        let contents = fs::read_to_string(path)?;
+        let file: WorkspacesFile = serde_json::from_str(&contents)?;
+        if file.version > WORKSPACES_VERSION {
+            return Err(ConfigError::UnsupportedWorkspacesVersion {
+                found: file.version,
+                supported: WORKSPACES_VERSION,
+            });
+        }
+        Ok(file)
+    }
+
+    /// Save workspace definitions atomically. Refuse to replace an existing corrupt file so a
+    /// caller cannot silently erase workspaces after treating a failed load as empty.
+    pub fn save_workspaces(&self, file: &WorkspacesFile) -> ConfigResult<()> {
+        let path = self.workspaces_path();
+        if path.exists() {
+            let contents = fs::read_to_string(&path)?;
+            let existing: WorkspacesFile = serde_json::from_str(&contents)?;
+            if existing.version > WORKSPACES_VERSION {
+                return Err(ConfigError::UnsupportedWorkspacesVersion {
+                    found: existing.version,
+                    supported: WORKSPACES_VERSION,
+                });
+            }
+        }
+        fs::create_dir_all(&self.root)?;
+        let mut file = file.clone();
+        file.version = WORKSPACES_VERSION;
+        let contents = serde_json::to_string_pretty(&file)?;
+        let temporary = self.root.join(format!("{WORKSPACES_FILE}.tmp"));
+        fs::write(&temporary, contents)?;
+        fs::rename(temporary, path)?;
+        Ok(())
+    }
+
+    /// Remove a deleted connection from every workspace and persist the result.
+    pub fn remove_connection_from_workspaces(&self, connection_id: &str) -> ConfigResult<()> {
+        let mut file = self.load_workspaces()?;
+        let mut changed = false;
+        for workspace in &mut file.workspaces {
+            let before = workspace.connection_ids.len();
+            workspace.connection_ids.retain(|id| id != connection_id);
+            changed |= before != workspace.connection_ids.len();
+        }
+        if changed {
+            self.save_workspaces(&file)?;
+        }
+        Ok(())
+    }
+
+    pub fn set_workspace_script(
+        &self,
+        workspace_id: &str,
+        script: WorkspaceScript,
+    ) -> ConfigResult<()> {
+        let mut file = self.load_workspaces()?;
+        let Some(workspace) = file
+            .workspaces
+            .iter_mut()
+            .find(|item| item.id == workspace_id)
+        else {
+            return Ok(());
+        };
+        if let Some(existing) = workspace
+            .scripts
+            .iter_mut()
+            .find(|item| item.name == script.name)
+        {
+            *existing = script;
+        } else {
+            workspace.scripts.push(script);
+        }
+        self.save_workspaces(&file)
+    }
+
+    pub fn rename_workspace_script(
+        &self,
+        workspace_id: &str,
+        old_name: &str,
+        new_name: &str,
+    ) -> ConfigResult<()> {
+        let mut file = self.load_workspaces()?;
+        let Some(workspace) = file
+            .workspaces
+            .iter_mut()
+            .find(|item| item.id == workspace_id)
+        else {
+            return Ok(());
+        };
+        if let Some(script) = workspace
+            .scripts
+            .iter_mut()
+            .find(|item| item.name == old_name)
+        {
+            script.name = new_name.to_string();
+            self.save_workspaces(&file)?;
+        }
+        Ok(())
+    }
+
+    pub fn remove_workspace_script(&self, workspace_id: &str, name: &str) -> ConfigResult<()> {
+        let mut file = self.load_workspaces()?;
+        let Some(workspace) = file
+            .workspaces
+            .iter_mut()
+            .find(|item| item.id == workspace_id)
+        else {
+            return Ok(());
+        };
+        let before = workspace.scripts.len();
+        workspace.scripts.retain(|item| item.name != name);
+        if before != workspace.scripts.len() {
+            self.save_workspaces(&file)?;
+        }
+        Ok(())
+    }
+
+    pub fn remove_workspace(&self, workspace_id: &str) -> ConfigResult<()> {
+        let mut file = self.load_workspaces()?;
+        let before = file.workspaces.len();
+        file.workspaces.retain(|item| item.id != workspace_id);
+        if file.active_workspace_id.as_deref() == Some(workspace_id) {
+            file.active_workspace_id = None;
+        }
+        if before != file.workspaces.len() {
+            self.save_workspaces(&file)?;
+        }
+        Ok(())
+    }
+
     /// The last saved workspace session; empty when there is none or it cannot be read (a damaged
     /// session must never stop the app from starting).
     pub fn load_session(&self) -> WorkspaceSession {
@@ -1031,37 +1179,75 @@ impl ConfigStore {
             .join(format!("{}.sql", sanitize_component(name)))
     }
 
+    pub fn workspace_queries_dir(&self, workspace_id: &str) -> PathBuf {
+        self.queries_dir()
+            .join("_workspaces")
+            .join(sanitize_component(workspace_id))
+    }
+
+    pub fn workspace_query_file_path(&self, workspace_id: &str, name: &str) -> PathBuf {
+        self.workspace_queries_dir(workspace_id)
+            .join(format!("{}.sql", sanitize_component(name)))
+    }
+
     /// Write (or overwrite) one saved query's `.sql` file.
     pub fn save_query_file(&self, query: &SavedQuery) -> ConfigResult<PathBuf> {
-        let path = match query.group_id {
-            Some(group_id) => self.group_query_file_path(group_id, &query.name),
-            None => self.query_file_path(
-                &query.connection_id,
-                &query.database,
-                query.schema.as_deref(),
-                &query.name,
-            ),
+        let path = if let Some(workspace_id) = query.workspace_id.as_deref() {
+            self.workspace_query_file_path(workspace_id, &query.name)
+        } else {
+            match query.group_id {
+                Some(group_id) => self.group_query_file_path(group_id, &query.name),
+                None => self.query_file_path(
+                    &query.connection_id,
+                    &query.database,
+                    query.schema.as_deref(),
+                    &query.name,
+                ),
+            }
         };
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
         fs::write(&path, &query.sql)?;
+        if let Some(workspace_id) = query.workspace_id.as_deref() {
+            let file_name = path
+                .file_stem()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| query.name.clone());
+            self.set_workspace_script(
+                workspace_id,
+                WorkspaceScript {
+                    name: file_name,
+                    connection_id: (!query.connection_id.is_empty())
+                        .then(|| query.connection_id.clone()),
+                    database: (!query.database.is_empty()).then(|| query.database.clone()),
+                    schema: query.schema.clone(),
+                },
+            )?;
+        }
         Ok(path)
     }
 
     /// Remove one saved query's `.sql` file.
     pub fn delete_query_file(&self, query: &SavedQuery) -> ConfigResult<()> {
-        let path = match query.group_id {
-            Some(group_id) => self.group_query_file_path(group_id, &query.name),
-            None => self.query_file_path(
-                &query.connection_id,
-                &query.database,
-                query.schema.as_deref(),
-                &query.name,
-            ),
+        let path = if let Some(workspace_id) = query.workspace_id.as_deref() {
+            self.workspace_query_file_path(workspace_id, &query.name)
+        } else {
+            match query.group_id {
+                Some(group_id) => self.group_query_file_path(group_id, &query.name),
+                None => self.query_file_path(
+                    &query.connection_id,
+                    &query.database,
+                    query.schema.as_deref(),
+                    &query.name,
+                ),
+            }
         };
         if path.exists() {
             fs::remove_file(path)?;
+        }
+        if let Some(workspace_id) = query.workspace_id.as_deref() {
+            self.remove_workspace_script(workspace_id, &query.name)?;
         }
         Ok(())
     }
@@ -1515,13 +1701,18 @@ fn reconcile_entry(
 
 /// Make a filesystem-safe path component from a connection id or database name.
 fn sanitize_component(value: &str) -> String {
-    value
+    let sanitized: String = value
         .chars()
         .map(|character| match character {
             '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
             _ => character,
         })
-        .collect()
+        .collect();
+    if sanitized.is_empty() || sanitized == "." || sanitized == ".." {
+        "_".to_string()
+    } else {
+        sanitized
+    }
 }
 
 fn migrate(mut file: ProfilesFile) -> ProfilesFile {
@@ -2010,5 +2201,125 @@ mod tests {
             Some("国际版")
         );
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn workspace_file_round_trips_shared_connection_and_rejects_corrupt_overwrite() {
+        let root = std::env::temp_dir().join(format!("rustgrid-workspaces-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("temp root");
+        let store = ConfigStore::at(root.clone(), root.join("data"));
+        let file = WorkspacesFile {
+            version: 0,
+            active_workspace_id: Some("one".into()),
+            workspaces: vec![
+                Workspace {
+                    id: "one".into(),
+                    name: "One".into(),
+                    connection_ids: keys(&["same"]),
+                    scripts: vec![WorkspaceScript {
+                        name: "remembered".into(),
+                        connection_id: Some("same".into()),
+                        database: Some("db".into()),
+                        schema: Some("schema".into()),
+                    }],
+                },
+                Workspace {
+                    id: "two".into(),
+                    name: "Two".into(),
+                    connection_ids: keys(&["same"]),
+                    scripts: vec![],
+                },
+            ],
+        };
+        store.save_workspaces(&file).expect("save workspaces");
+        let loaded = store.load_workspaces().expect("load workspaces");
+        assert_eq!(loaded.workspaces[0].connection_ids, keys(&["same"]));
+        assert_eq!(loaded.workspaces[1].connection_ids, keys(&["same"]));
+        store
+            .remove_connection_from_workspaces("same")
+            .expect("remove shared connection");
+        let loaded = store.load_workspaces().expect("reload");
+        assert!(
+            loaded
+                .workspaces
+                .iter()
+                .all(|workspace| workspace.connection_ids.is_empty())
+        );
+        assert_eq!(
+            loaded.workspaces[0].scripts[0].connection_id.as_deref(),
+            Some("same")
+        );
+        assert_eq!(
+            loaded.workspaces[0].scripts[0].database.as_deref(),
+            Some("db")
+        );
+        fs::write(store.workspaces_path(), "broken json").expect("corrupt file");
+        assert!(store.load_workspaces().is_err());
+        assert!(store.save_workspaces(&file).is_err());
+        assert_eq!(
+            fs::read_to_string(store.workspaces_path()).expect("preserved"),
+            "broken json"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn newer_workspace_file_is_not_downgraded_or_overwritten() {
+        let root = temp_dir("newer-workspaces");
+        let store = ConfigStore::with_root(&root);
+        fs::write(
+            store.workspaces_path(),
+            r#"{"version":999,"workspaces":[],"active_workspace_id":null}"#,
+        )
+        .expect("future file");
+        assert!(matches!(
+            store.load_workspaces(),
+            Err(ConfigError::UnsupportedWorkspacesVersion { found: 999, .. })
+        ));
+        assert!(matches!(
+            store.save_workspaces(&WorkspacesFile::default()),
+            Err(ConfigError::UnsupportedWorkspacesVersion { found: 999, .. })
+        ));
+        assert!(
+            fs::read_to_string(store.workspaces_path())
+                .expect("preserved")
+                .contains("999")
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn workspace_query_path_sanitizes_traversal() {
+        let root = std::env::temp_dir().join("rustgrid-workspace-path");
+        let store = ConfigStore::with_root(root);
+        let path = store.workspace_query_file_path("../../outside", "../escape");
+        assert!(path.starts_with(store.queries_dir().join("_workspaces")));
+        assert!(!path.to_string_lossy().contains("/../"));
+    }
+
+    #[test]
+    fn deleting_workspace_metadata_does_not_delete_script_files() {
+        let root = temp_dir("workspace-delete-keeps-scripts");
+        let store = ConfigStore::with_root(&root);
+        let workspace = Workspace {
+            id: "keep-me".into(),
+            name: "Keep me".into(),
+            connection_ids: Vec::new(),
+            scripts: Vec::new(),
+        };
+        store
+            .save_workspaces(&WorkspacesFile {
+                workspaces: vec![workspace],
+                ..WorkspacesFile::default()
+            })
+            .expect("save workspace");
+        let script = store.workspace_query_file_path("keep-me", "script");
+        fs::create_dir_all(script.parent().expect("script parent")).expect("script folder");
+        fs::write(&script, "select 1").expect("script file");
+        store.remove_workspace("keep-me").expect("remove workspace");
+        assert!(script.is_file());
+        assert!(store.load_workspaces().expect("load").workspaces.is_empty());
+        let _ = fs::remove_dir_all(root);
     }
 }

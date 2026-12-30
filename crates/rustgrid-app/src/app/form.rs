@@ -266,6 +266,8 @@ impl AppView {
                         });
                         let index = view.connections.len() - 1;
 
+                        view.add_connection_to_active_workspace(&profile_id, cx);
+
                         let target_group = view.pending_group.take();
                         view.add_connection_to_tree(profile_id, target_group);
 

@@ -476,6 +476,8 @@ struct SaveQueryDialog {
     /// The connection-tree group a group query is saved under. When set, the dialog shows the
     /// group instead of the connection/database pickers.
     group_id: Option<u64>,
+    /// The active workspace folder, or `None` for the regular connection/database location.
+    workspace_id: Option<String>,
     database: String,
     /// The schema to file the query under, when the query's run target has one selected.
     schema: Option<String>,
@@ -636,6 +638,8 @@ struct QueryFileInfo {
     connection_id: String,
     /// The connection-tree group a group query was saved under.
     group_id: Option<u64>,
+    /// The workspace directory a query was saved under.
+    workspace_id: Option<String>,
     /// The database folder holding the file. Empty for a group query.
     database: String,
     /// The schema folder holding the file, when the query was filed under one.
@@ -1962,6 +1966,9 @@ struct TreePane {
     /// Whether the tree is currently filtered by the search box, so groups open and empty
     /// categories are skipped instead of the saved expansion being replayed.
     searching: bool,
+    /// Whether a workspace filters the rendered connection snapshot. Persisted layout is never
+    /// pruned; this only affects rows currently built for the sidebar.
+    workspace_filtering: bool,
     /// The active search query (already folded by [`tree_search_query`]), so group rows can tell
     /// whether their own path matches instead of only surviving as the branch to a match.
     search_query: Option<String>,
@@ -2523,6 +2530,9 @@ enum DialogKind {
     Collection,
     Password,
     SaveQuery,
+    Workspace,
+    WorkspaceManager,
+    WorkspaceDelete,
     Error,
     Confirm,
     /// "Discard unsaved changes?" confirmation guarding a close/navigate action.
@@ -2760,6 +2770,15 @@ const FIELD_FILTER_CHROME_HEIGHT: f32 = 156.0;
 pub struct AppView {
     registry: Arc<DriverRegistry>,
     config: Arc<ConfigStore>,
+    workspaces: rustgrid_config::WorkspacesFile,
+    workspace_config_writable: bool,
+    workspace_dialog: Option<workspaces_view::WorkspaceDialog>,
+    workspace_manager_open: bool,
+    workspace_delete_confirm: Option<workspaces_view::WorkspaceDeleteConfirm>,
+    workspace_name_input: Option<Entity<TextInput>>,
+    workspace_search_input: Option<Entity<TextInput>>,
+    /// The workspace picker above the connection tree's search box.
+    workspace_combo: Entity<ComboBox>,
     /// The last session's tables not yet reopened (their connection is not connected yet), and
     /// its active tab; see `workspace.rs`.
     pending_session_tables: Vec<rustgrid_config::SessionTable>,
@@ -3634,6 +3653,7 @@ mod view_view;
 mod widgets;
 mod window_geometry;
 mod workspace;
+mod workspaces_view;
 
 use info_pane::{InfoPane, SidebarHost};
 
@@ -3784,6 +3804,15 @@ impl AppView {
         settings: AppSettings,
         cx: &mut Context<'_, Self>,
     ) -> Self {
+        let (workspaces, workspace_config_writable, workspace_load_error) =
+            match config.load_workspaces() {
+                Ok(file) => (file, true, None),
+                Err(error) => (
+                    rustgrid_config::WorkspacesFile::default(),
+                    false,
+                    Some(error.to_string()),
+                ),
+            };
         let secrets = config.load_secrets().unwrap_or_default();
         let data_dir = config.root().display().to_string();
         // 启动时恢复 owns every bit of restored tree state — the open connections/databases as well
@@ -4295,7 +4324,15 @@ impl AppView {
                 })
             },
             delete_confirm: None,
-            error_dialog: None,
+            error_dialog: workspace_load_error,
+            workspace_combo: workspaces_view::workspace_combo(&workspaces, app.clone(), cx),
+            workspaces,
+            workspace_config_writable,
+            workspace_dialog: None,
+            workspace_manager_open: false,
+            workspace_delete_confirm: None,
+            workspace_name_input: None,
+            workspace_search_input: None,
             busy: None,
             grid_clipboard: Rc::new(RefCell::new(GridClipboard::default())),
             pending_toasts: Vec::new(),
@@ -5684,6 +5721,7 @@ impl AppView {
             self.save_connection_combo.as_ref(),
             self.save_database_combo.as_ref(),
             self.save_schema_combo.as_ref(),
+            Some(&self.workspace_combo),
             self.language_combo.as_ref(),
             self.theme_combo.as_ref(),
             self.update_source_combo.as_ref(),
