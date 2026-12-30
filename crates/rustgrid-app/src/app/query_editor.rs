@@ -285,32 +285,25 @@ impl AppView {
                 }
                 self.query_diagnostic_tasks[index] = Some(diagnostic_task);
             } else {
-                if let Some(task) = self.query_diagnostic_tasks.get_mut(index) {
-                    task.take();
-                }
-                if let Some(editor) = self
-                    .query_editors
-                    .get(index)
-                    .and_then(Option::as_ref)
-                    .cloned()
-                {
-                    editor.update(cx, |editor, cx| editor.set_diagnostics(&[], cx));
-                }
+                self.clear_query_diagnostics(index, cx);
             }
         } else {
-            if let Some(task) = self.query_diagnostic_tasks.get_mut(index) {
-                task.take();
-            }
-            if let Some(editor) = self
-                .query_editors
-                .get(index)
-                .and_then(Option::as_ref)
-                .cloned()
-            {
-                editor.update(cx, |editor, cx| editor.set_diagnostics(&[], cx));
-            }
+            self.clear_query_diagnostics(index, cx);
         }
         cx.notify();
+    }
+
+    /// Remove a tab's marks, and the check that could bring them back.
+    fn clear_query_diagnostics(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+        if let Some(task) = self.query_diagnostic_tasks.get_mut(index) {
+            task.take();
+        }
+        if let Some(editor) = self.query_editors.get(index).cloned().flatten() {
+            // Deferred: the editor reports its change from inside its own update.
+            cx.defer(move |cx| {
+                editor.update(cx, |editor, cx| editor.set_diagnostics(&[], cx));
+            });
+        }
     }
 
     /// Drop a closed tab's editor and shift the ones after it down.
