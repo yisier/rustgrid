@@ -462,7 +462,7 @@ impl MysqlConnection {
                 .await
                 .map_err(map_query_error)?
         } else {
-            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.clone()));
             for bind in binds {
                 match bind {
                     BoundValue::Text(value) | BoundValue::Numeric(value) => {
@@ -472,10 +472,20 @@ impl MysqlConnection {
                     BoundValue::Number(value) => query = query.bind(*value),
                 }
             }
-            query
-                .fetch_one(&mut *connection)
-                .await
-                .map_err(map_query_error)?
+            let result = query.fetch_one(&mut *connection).await;
+            match result {
+                // See `fetch_page`: a server that answers `COM_STMT_PREPARE` with MyCat's
+                // `1047 - Prepare unsupported!` gets the statement re-run as text.
+                Err(error) if is_prepare_unsupported_error(&error) => {
+                    self.text_protocol.store(true, Ordering::Relaxed);
+                    let sql = text_statement(&sql, binds);
+                    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                        .fetch_one(&mut *connection)
+                        .await
+                }
+                result => result,
+            }
+            .map_err(map_query_error)?
         };
 
         if let Ok(value) = row.try_get::<i64, _>(0) {
@@ -1197,7 +1207,7 @@ impl Connection for MysqlConnection {
                 .await
                 .map_err(map_query_error)?
         } else {
-            let mut query = sqlx::query(sqlx::AssertSqlSafe(page_sql));
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(page_sql.clone()));
             for bind in &binds {
                 query = if let Some(bits) = bind.bit {
                     query.bind(bits)
@@ -1208,10 +1218,26 @@ impl Connection for MysqlConnection {
             if !starrocks {
                 query = query.bind(page.page_size as i64).bind(page.offset() as i64);
             }
-            query
-                .fetch_all(&mut *connection)
-                .await
-                .map_err(map_query_error)?
+            let result = query.fetch_all(&mut *connection).await;
+            match result {
+                // MyCat rejects `COM_STMT_PREPARE` with `1047 - Prepare unsupported!` (issue
+                // #160). Switch the pool to the text protocol and run this page as one text
+                // statement, just like the proxy path above.
+                Err(error) if is_prepare_unsupported_error(&error) => {
+                    self.text_protocol.store(true, Ordering::Relaxed);
+                    let mut values: Vec<BoundValue> = binds.iter().map(FilterBind::bound).collect();
+                    if !starrocks {
+                        values.push(BoundValue::Number(page.page_size as i64));
+                        values.push(BoundValue::Number(page.offset() as i64));
+                    }
+                    let sql = text_statement(&page_sql, &values);
+                    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                        .fetch_all(&mut *connection)
+                        .await
+                }
+                result => result,
+            }
+            .map_err(map_query_error)?
         };
 
         let kinds = rows.first().map(cell_kinds).unwrap_or_default();
@@ -1274,22 +1300,69 @@ impl Connection for MysqlConnection {
         // prepared statement protocol yet`), and a MySQL-protocol proxy can refuse server-side
         // prepares altogether. Run each row as a plain text statement for both: the values are
         // already decoded cell strings, so quoting them is safe and keeps the same semantics.
-        if self.engine == Engine::StarRocks || self.text_protocol() {
+        // The first prepared attempt can itself discover such a proxy (MyCat answers
+        // `1047 - Prepare unsupported!`): the transaction is rolled back and the batch is
+        // replayed through the text branch below (issue #160).
+        for _attempt in 0..2 {
+            if self.engine == Engine::StarRocks || self.text_protocol() {
+                let mut connection = self.database_connection(database).await?;
+                for update in updates {
+                    if update.set.is_empty() {
+                        continue;
+                    }
+                    let set_clause = update
+                        .set
+                        .iter()
+                        .map(|(column, value)| {
+                            format!(
+                                "{} = {}",
+                                quote_identifier(column),
+                                edit_value_sql(value, is_bit_column(&columns, column))
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let where_clause = if update.keys.is_empty() {
+                        "1 = 1".to_string()
+                    } else {
+                        update
+                            .keys
+                            .iter()
+                            .map(|(column, value)| match value {
+                                Some(_) => {
+                                    format!(
+                                        "{} = {}",
+                                        quote_identifier(column),
+                                        edit_value_sql(value, is_bit_column(&columns, column))
+                                    )
+                                }
+                                None => format!("{} IS NULL", quote_identifier(column)),
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" AND ")
+                    };
+                    let sql = format!("UPDATE {qualified} SET {set_clause} WHERE {where_clause}");
+                    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                        .execute(&mut *connection)
+                        .await
+                        .map_err(map_query_error)?;
+                }
+                return Ok(());
+            }
+
             let mut connection = self.database_connection(database).await?;
+            let mut transaction = connection.begin().await.map_err(map_query_error)?;
+            let mut retry_text = false;
+
             for update in updates {
                 if update.set.is_empty() {
                     continue;
                 }
+
                 let set_clause = update
                     .set
                     .iter()
-                    .map(|(column, value)| {
-                        format!(
-                            "{} = {}",
-                            quote_identifier(column),
-                            edit_value_sql(value, is_bit_column(&columns, column))
-                        )
-                    })
+                    .map(|(column, _)| format!("{} = ?", quote_identifier(column)))
                     .collect::<Vec<_>>()
                     .join(", ");
                 let where_clause = if update.keys.is_empty() {
@@ -1299,78 +1372,47 @@ impl Connection for MysqlConnection {
                         .keys
                         .iter()
                         .map(|(column, value)| match value {
-                            Some(_) => {
-                                format!(
-                                    "{} = {}",
-                                    quote_identifier(column),
-                                    edit_value_sql(value, is_bit_column(&columns, column))
-                                )
-                            }
+                            Some(_) => format!("{} = ?", quote_identifier(column)),
                             None => format!("{} IS NULL", quote_identifier(column)),
                         })
                         .collect::<Vec<_>>()
                         .join(" AND ")
                 };
                 let sql = format!("UPDATE {qualified} SET {set_clause} WHERE {where_clause}");
-                sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
-                    .execute(&mut *connection)
-                    .await
-                    .map_err(map_query_error)?;
-            }
-            return Ok(());
-        }
 
-        let mut connection = self.database_connection(database).await?;
-        let mut transaction = connection.begin().await.map_err(map_query_error)?;
-
-        for update in updates {
-            if update.set.is_empty() {
-                continue;
-            }
-
-            let set_clause = update
-                .set
-                .iter()
-                .map(|(column, _)| format!("{} = ?", quote_identifier(column)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let where_clause = if update.keys.is_empty() {
-                "1 = 1".to_string()
-            } else {
-                update
-                    .keys
-                    .iter()
-                    .map(|(column, value)| match value {
-                        Some(_) => format!("{} = ?", quote_identifier(column)),
-                        None => format!("{} IS NULL", quote_identifier(column)),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" AND ")
-            };
-            let sql = format!("UPDATE {qualified} SET {set_clause} WHERE {where_clause}");
-
-            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
-            for (column, value) in &update.set {
-                query = match edit_bind(value, is_bit_column(&columns, column)) {
-                    EditBind::Null => query.bind(Option::<String>::None),
-                    EditBind::Bit(bits) => query.bind(bits),
-                    EditBind::Text(text) => query.bind(text),
-                };
-            }
-            for (column, value) in &update.keys {
-                match edit_bind(value, is_bit_column(&columns, column)) {
-                    EditBind::Null => {}
-                    EditBind::Bit(bits) => query = query.bind(bits),
-                    EditBind::Text(text) => query = query.bind(text),
+                let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+                for (column, value) in &update.set {
+                    query = match edit_bind(value, is_bit_column(&columns, column)) {
+                        EditBind::Null => query.bind(Option::<String>::None),
+                        EditBind::Bit(bits) => query.bind(bits),
+                        EditBind::Text(text) => query.bind(text),
+                    };
+                }
+                for (column, value) in &update.keys {
+                    match edit_bind(value, is_bit_column(&columns, column)) {
+                        EditBind::Null => {}
+                        EditBind::Bit(bits) => query = query.bind(bits),
+                        EditBind::Text(text) => query = query.bind(text),
+                    }
+                }
+                match query.execute(&mut *transaction).await {
+                    Ok(_) => {}
+                    Err(error) if is_prepare_unsupported_error(&error) => {
+                        retry_text = true;
+                        break;
+                    }
+                    Err(error) => return Err(map_query_error(error)),
                 }
             }
-            query
-                .execute(&mut *transaction)
-                .await
-                .map_err(map_query_error)?;
-        }
 
-        transaction.commit().await.map_err(map_query_error)?;
+            if retry_text {
+                let _ = transaction.rollback().await;
+                self.text_protocol.store(true, Ordering::Relaxed);
+                continue;
+            }
+            transaction.commit().await.map_err(map_query_error)?;
+            return Ok(());
+        }
         Ok(())
     }
 
@@ -1383,79 +1425,100 @@ impl Connection for MysqlConnection {
         let table_columns = self.write_columns(database, table).await;
 
         // See `update_rows`: both StarRocks and a proxy that rejects prepares need the text
-        // protocol with quoted literals.
-        if self.engine == Engine::StarRocks || self.text_protocol() {
-            let mut connection = self.database_connection(database).await?;
-            for row in rows {
-                if row.values.is_empty() {
-                    let sql = format!("INSERT INTO {qualified} () VALUES ()");
+        // protocol with quoted literals; a proxy discovered by the first prepared attempt is
+        // retried there after rolling the transaction back (issue #160).
+        for _attempt in 0..2 {
+            if self.engine == Engine::StarRocks || self.text_protocol() {
+                let mut connection = self.database_connection(database).await?;
+                for row in rows {
+                    if row.values.is_empty() {
+                        let sql = format!("INSERT INTO {qualified} () VALUES ()");
+                        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                            .execute(&mut *connection)
+                            .await
+                            .map_err(map_query_error)?;
+                        continue;
+                    }
+                    let columns = row
+                        .values
+                        .iter()
+                        .map(|(column, _)| quote_identifier(column))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let values = row
+                        .values
+                        .iter()
+                        .map(|(column, value)| {
+                            edit_value_sql(value, is_bit_column(&table_columns, column))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let sql = format!("INSERT INTO {qualified} ({columns}) VALUES ({values})");
                     sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
                         .execute(&mut *connection)
                         .await
                         .map_err(map_query_error)?;
+                }
+                return Ok(());
+            }
+
+            let mut connection = self.database_connection(database).await?;
+            let mut transaction = connection.begin().await.map_err(map_query_error)?;
+            let mut retry_text = false;
+
+            for row in rows {
+                if row.values.is_empty() {
+                    // Every column takes its default (`AUTO_INCREMENT`, `DEFAULT`, ...).
+                    let sql = format!("INSERT INTO {qualified} () VALUES ()");
+                    match sqlx::query(sqlx::AssertSqlSafe(sql))
+                        .execute(&mut *transaction)
+                        .await
+                    {
+                        Ok(_) => {}
+                        Err(error) if is_prepare_unsupported_error(&error) => {
+                            retry_text = true;
+                            break;
+                        }
+                        Err(error) => return Err(map_query_error(error)),
+                    }
                     continue;
                 }
+
                 let columns = row
                     .values
                     .iter()
                     .map(|(column, _)| quote_identifier(column))
                     .collect::<Vec<_>>()
                     .join(", ");
-                let values = row
-                    .values
-                    .iter()
-                    .map(|(column, value)| {
-                        edit_value_sql(value, is_bit_column(&table_columns, column))
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let sql = format!("INSERT INTO {qualified} ({columns}) VALUES ({values})");
-                sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
-                    .execute(&mut *connection)
-                    .await
-                    .map_err(map_query_error)?;
+                let placeholders = vec!["?"; row.values.len()].join(", ");
+                let sql = format!("INSERT INTO {qualified} ({columns}) VALUES ({placeholders})");
+
+                let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+                for (column, value) in &row.values {
+                    query = match edit_bind(value, is_bit_column(&table_columns, column)) {
+                        EditBind::Null => query.bind(Option::<String>::None),
+                        EditBind::Bit(bits) => query.bind(bits),
+                        EditBind::Text(text) => query.bind(text),
+                    };
+                }
+                match query.execute(&mut *transaction).await {
+                    Ok(_) => {}
+                    Err(error) if is_prepare_unsupported_error(&error) => {
+                        retry_text = true;
+                        break;
+                    }
+                    Err(error) => return Err(map_query_error(error)),
+                }
             }
-            return Ok(());
-        }
 
-        let mut connection = self.database_connection(database).await?;
-        let mut transaction = connection.begin().await.map_err(map_query_error)?;
-
-        for row in rows {
-            if row.values.is_empty() {
-                // Every column takes its default (`AUTO_INCREMENT`, `DEFAULT`, ...).
-                let sql = format!("INSERT INTO {qualified} () VALUES ()");
-                sqlx::query(sqlx::AssertSqlSafe(sql))
-                    .execute(&mut *transaction)
-                    .await
-                    .map_err(map_query_error)?;
+            if retry_text {
+                let _ = transaction.rollback().await;
+                self.text_protocol.store(true, Ordering::Relaxed);
                 continue;
             }
-
-            let columns = row
-                .values
-                .iter()
-                .map(|(column, _)| quote_identifier(column))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let placeholders = vec!["?"; row.values.len()].join(", ");
-            let sql = format!("INSERT INTO {qualified} ({columns}) VALUES ({placeholders})");
-
-            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
-            for (column, value) in &row.values {
-                query = match edit_bind(value, is_bit_column(&table_columns, column)) {
-                    EditBind::Null => query.bind(Option::<String>::None),
-                    EditBind::Bit(bits) => query.bind(bits),
-                    EditBind::Text(text) => query.bind(text),
-                };
-            }
-            query
-                .execute(&mut *transaction)
-                .await
-                .map_err(map_query_error)?;
+            transaction.commit().await.map_err(map_query_error)?;
+            return Ok(());
         }
-
-        transaction.commit().await.map_err(map_query_error)?;
         Ok(())
     }
 
@@ -1473,9 +1536,47 @@ impl Connection for MysqlConnection {
         let table_columns = self.write_columns(database, table).await;
 
         // See `update_rows`: use the text protocol for StarRocks and for a proxy that rejects
-        // prepares.
-        if self.engine == Engine::StarRocks || self.text_protocol() {
+        // prepares; a proxy discovered by the first prepared attempt is retried there after
+        // rolling the transaction back (issue #160).
+        for _attempt in 0..2 {
+            if self.engine == Engine::StarRocks || self.text_protocol() {
+                let mut connection = self.database_connection(database).await?;
+                for row_keys in keys {
+                    if row_keys.is_empty() {
+                        return Err(Error::Query("delete requires key columns".to_string()));
+                    }
+                    let where_clause = row_keys
+                        .iter()
+                        .map(|(column, value)| match value {
+                            Some(_) => {
+                                format!(
+                                    "{} = {}",
+                                    quote_identifier(column),
+                                    edit_value_sql(value, is_bit_column(&table_columns, column))
+                                )
+                            }
+                            None => format!("{} IS NULL", quote_identifier(column)),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" AND ");
+                    // StarRocks rejects `DELETE ... LIMIT`; the key columns already identify the row.
+                    let sql = if self.engine == Engine::StarRocks {
+                        format!("DELETE FROM {qualified} WHERE {where_clause}")
+                    } else {
+                        format!("DELETE FROM {qualified} WHERE {where_clause} LIMIT 1")
+                    };
+                    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                        .execute(&mut *connection)
+                        .await
+                        .map_err(map_query_error)?;
+                }
+                return Ok(());
+            }
+
             let mut connection = self.database_connection(database).await?;
+            let mut transaction = connection.begin().await.map_err(map_query_error)?;
+            let mut retry_text = false;
+
             for row_keys in keys {
                 if row_keys.is_empty() {
                     return Err(Error::Query("delete requires key columns".to_string()));
@@ -1483,63 +1584,39 @@ impl Connection for MysqlConnection {
                 let where_clause = row_keys
                     .iter()
                     .map(|(column, value)| match value {
-                        Some(_) => {
-                            format!(
-                                "{} = {}",
-                                quote_identifier(column),
-                                edit_value_sql(value, is_bit_column(&table_columns, column))
-                            )
-                        }
+                        Some(_) => format!("{} = ?", quote_identifier(column)),
                         None => format!("{} IS NULL", quote_identifier(column)),
                     })
                     .collect::<Vec<_>>()
                     .join(" AND ");
-                // StarRocks rejects `DELETE ... LIMIT`; the key columns already identify the row.
-                let sql = if self.engine == Engine::StarRocks {
-                    format!("DELETE FROM {qualified} WHERE {where_clause}")
-                } else {
-                    format!("DELETE FROM {qualified} WHERE {where_clause} LIMIT 1")
-                };
-                sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
-                    .execute(&mut *connection)
-                    .await
-                    .map_err(map_query_error)?;
-            }
-            return Ok(());
-        }
+                let sql = format!("DELETE FROM {qualified} WHERE {where_clause} LIMIT 1");
 
-        let mut connection = self.database_connection(database).await?;
-        let mut transaction = connection.begin().await.map_err(map_query_error)?;
-
-        for row_keys in keys {
-            if row_keys.is_empty() {
-                return Err(Error::Query("delete requires key columns".to_string()));
-            }
-            let where_clause = row_keys
-                .iter()
-                .map(|(column, value)| match value {
-                    Some(_) => format!("{} = ?", quote_identifier(column)),
-                    None => format!("{} IS NULL", quote_identifier(column)),
-                })
-                .collect::<Vec<_>>()
-                .join(" AND ");
-            let sql = format!("DELETE FROM {qualified} WHERE {where_clause} LIMIT 1");
-
-            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
-            for (column, value) in row_keys {
-                match edit_bind(value, is_bit_column(&table_columns, column)) {
-                    EditBind::Null => {}
-                    EditBind::Bit(bits) => query = query.bind(bits),
-                    EditBind::Text(text) => query = query.bind(text),
+                let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+                for (column, value) in row_keys {
+                    match edit_bind(value, is_bit_column(&table_columns, column)) {
+                        EditBind::Null => {}
+                        EditBind::Bit(bits) => query = query.bind(bits),
+                        EditBind::Text(text) => query = query.bind(text),
+                    }
+                }
+                match query.execute(&mut *transaction).await {
+                    Ok(_) => {}
+                    Err(error) if is_prepare_unsupported_error(&error) => {
+                        retry_text = true;
+                        break;
+                    }
+                    Err(error) => return Err(map_query_error(error)),
                 }
             }
-            query
-                .execute(&mut *transaction)
-                .await
-                .map_err(map_query_error)?;
-        }
 
-        transaction.commit().await.map_err(map_query_error)?;
+            if retry_text {
+                let _ = transaction.rollback().await;
+                self.text_protocol.store(true, Ordering::Relaxed);
+                continue;
+            }
+            transaction.commit().await.map_err(map_query_error)?;
+            return Ok(());
+        }
         Ok(())
     }
 
@@ -4388,8 +4465,18 @@ fn is_prepare_unsupported_error(error: &sqlx::Error) -> bool {
         return false;
     };
     let message = database_error.message().to_ascii_lowercase();
-    message.contains("prepared statement")
+    // OceanBase 3.x: "... while parameter _ob_enable_prepared_statement is disabled,
+    // prepared statement not supported".
+    if message.contains("prepared statement")
         && (message.contains("not supported") || message.contains("disabled"))
+    {
+        return true;
+    }
+    // MyCat answers `COM_STMT_PREPARE` with `1047 - Prepare unsupported!` (issue #160). Match
+    // the wording rather than the error number alone, which other proxies also use for
+    // statements their router cannot handle.
+    message.contains("prepare")
+        && (message.contains("unsupported") || message.contains("not supported"))
 }
 
 /// The catalog fallbacks run when a server cannot answer the prepared catalog query: a proxy
@@ -5942,7 +6029,7 @@ mod tests {
     }
 
     #[test]
-    fn recognises_oceanbase_with_server_side_prepares_disabled() {
+    fn recognises_servers_without_server_side_prepares() {
         #[derive(Debug)]
         struct FakeDatabaseError(&'static str);
 
@@ -5983,8 +6070,18 @@ mod tests {
         assert!(super::is_prepare_unsupported_error(&oceanbase));
         assert!(super::is_prepare_fallback_error(&oceanbase));
 
+        // MyCat 1.5.x/1.6.x answers COM_STMT_PREPARE with `1047 - Prepare unsupported!`
+        // (issue #160).
+        let mycat = sqlx::Error::Database(Box::new(FakeDatabaseError("Prepare unsupported!")));
+        assert!(super::is_prepare_unsupported_error(&mycat));
+        assert!(super::is_prepare_fallback_error(&mycat));
+
         let syntax = sqlx::Error::Database(Box::new(FakeDatabaseError("1064 - syntax error")));
         assert!(!super::is_prepare_unsupported_error(&syntax));
+
+        let prepare_failed =
+            sqlx::Error::Database(Box::new(FakeDatabaseError("1047 - Prepare failed")));
+        assert!(!super::is_prepare_unsupported_error(&prepare_failed));
     }
 }
 
