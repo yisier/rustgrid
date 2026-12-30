@@ -32,6 +32,7 @@ const DEFAULT_SCHEMA: &str = "dbo";
 /// A connected SQL Server session pool, implementing the engine-agnostic [`Connection`].
 pub struct SqlServerConnection {
     pub(crate) pool: bb8::Pool<ConnectionManager>,
+    pub(crate) manager: ConnectionManager,
     /// 只读安全模式: every write path and arbitrary SQL that is not provably read-only is
     /// refused. The TDS `ApplicationIntent=ReadOnly` login flag is only a routing hint, so the
     /// driver enforces read-only itself.
@@ -46,11 +47,13 @@ pub struct SqlServerConnection {
 impl SqlServerConnection {
     pub(crate) fn new(
         pool: bb8::Pool<ConnectionManager>,
+        manager: ConnectionManager,
         read_only: bool,
         tunnel: Option<rustgrid_tunnel::Tunnel>,
     ) -> Self {
         Self {
             pool,
+            manager,
             read_only,
             server_major: OnceLock::new(),
             _tunnel: tunnel,
@@ -424,6 +427,26 @@ impl Connection for SqlServerConnection {
     /// semicolons.
     fn split_statements(&self, sql: &str) -> Vec<String> {
         split_statements(sql)
+    }
+
+    /// SQL Server has no session-level current schema. Run schema-scoped scripts on a dedicated
+    /// connection and qualify only catalog-confirmed one-part relation names there.
+    async fn script_session_for(
+        &self,
+        database: Option<&str>,
+        schema: Option<&str>,
+    ) -> Result<Option<Box<dyn rustgrid_core::ScriptSession>>> {
+        let Some(schema) = schema.map(str::trim).filter(|schema| !schema.is_empty()) else {
+            return Ok(None);
+        };
+        let session = crate::script::SqlServerScriptSession::open(
+            &self.manager,
+            database,
+            schema,
+            self.read_only,
+        )
+        .await?;
+        Ok(Some(Box::new(session)))
     }
 
     async fn list_databases(&self) -> Result<Vec<DatabaseInfo>> {
@@ -2504,7 +2527,7 @@ pub(crate) async fn run_statement(
 
 /// Whether a multi-statement script must be sent as one batch to preserve batch-scoped
 /// state (local `DECLARE` variables), which splitting would lose.
-fn needs_single_batch(statements: &[String]) -> bool {
+pub(crate) fn needs_single_batch(statements: &[String]) -> bool {
     statements.len() > 1
         && statements
             .iter()
@@ -2514,7 +2537,7 @@ fn needs_single_batch(statements: &[String]) -> bool {
 /// Run a whole script as one text batch and return one [`QueryResult`] per result set.
 /// `DONE` row counts are not exposed by the batch path, so DML-only scripts yield a single
 /// empty result.
-async fn run_batch_sets(client: &mut SqlClient, sql: &str) -> Result<Vec<QueryResult>> {
+pub(crate) async fn run_batch_sets(client: &mut SqlClient, sql: &str) -> Result<Vec<QueryResult>> {
     let mut stream = client
         .simple_query(Cow::Borrowed(sql))
         .await

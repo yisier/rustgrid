@@ -2,6 +2,7 @@ mod connection;
 mod driver;
 mod helpers;
 mod pool;
+mod script;
 mod sequence;
 mod user;
 

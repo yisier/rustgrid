@@ -36,7 +36,7 @@ impl AppView {
             database.schemas = None;
         }
         self.completion_generation = self.completion_generation.wrapping_add(1);
-        self.refresh_completion_catalog();
+        self.refresh_completion_catalog(cx);
         if let Some(pane) = self.object_pane.as_ref() {
             let matches = {
                 let pane = pane.read(cx);

@@ -18,6 +18,7 @@ tokio-util.workspace = true
 futures-util.workspace = true
 chrono = { workspace = true, features = ["serde"] }
 uuid.workspace = true
+sqlparser.workspace = true
 
 # Windows authentication uses tiberius' Windows-only SSPI backend (`winauth`). tiberius' Unix
 # backend (`sspi-rs`, via the `sspi` crate) cannot be enabled: it pins `crypto-bigint =0.7.0-rc.8`,
