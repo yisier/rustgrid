@@ -2069,6 +2069,16 @@ mod tests {
     }
 
     #[test]
+    fn format_keeps_top_after_select() {
+        for sql in ["select top 10 * from CyD.t", "select top (10) id from t"] {
+            let once = format(sql);
+            let flat = once.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(flat.to_uppercase().starts_with("SELECT TOP "), "{once}");
+            assert_eq!(format(&once), once);
+        }
+    }
+
+    #[test]
     fn formatting_uppercases_keywords() {
         let formatted = format("select id from users where a = 1");
         assert!(formatted.contains("SELECT"));

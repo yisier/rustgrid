@@ -2128,5 +2128,7 @@ sequence.error.number: "「%{field}」は整数でなければなりません。
 sequence.tab.properties: "プロパティ"
 sequence.tab.ddl: "DDL"
 query.diagnostic.syntax: "SQL 構文エラー"
+query.diagnostic.statement_start: "%{word} で文を始めることはできません"
+query.diagnostic.did_you_mean: "不明なキーワード %{word}。%{verb} ではありませんか？"
 query.diagnostic.unknown_table: "不明なテーブル"
 query.diagnostic.table_in_schema: "テーブルは別のスキーマにあります。次をお試しください"
