@@ -7,13 +7,18 @@ use std::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream},
-    sync::mpsc,
+    sync::{mpsc, oneshot},
 };
 
 pub const PROTOCOL_VERSION: u8 = 1;
 pub const MAX_FRAME: usize = 1_048_576;
 const HEADER_LEN: usize = 9;
 
+/// How many messages may wait for an agent that is not reading before it is disconnected.
+const CLIENT_QUEUE: usize = 64;
+
+/// One MCP message of one agent. An empty payload means that agent is gone (from the bridge) or
+/// must be disconnected (from the application).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
     pub client_id: u32,
@@ -126,8 +131,11 @@ fn prepare_socket_path(path: &std::path::Path) -> io::Result<()> {
 
 pub async fn bridge(path: PathBuf) -> io::Result<()> {
     prepare_socket_path(&path)?;
-    let listener = UnixListener::bind(&path)?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    // The socket is private from the moment it exists, not only once its mode is changed.
+    let umask = unsafe { libc::umask(0o177) };
+    let listener = UnixListener::bind(&path);
+    unsafe { libc::umask(umask) };
+    let listener = listener?;
     let (out_tx, mut out_rx) = mpsc::channel::<Frame>(64);
     let writer = tokio::spawn(async move {
         let mut stdout = tokio::io::stdout();
@@ -147,26 +155,44 @@ pub async fn bridge(path: PathBuf) -> io::Result<()> {
         }
         Ok::<_, io::Error>(())
     });
-    let mut clients = std::collections::HashMap::<u32, mpsc::Sender<Vec<u8>>>::new();
+    let mut clients = std::collections::HashMap::<u32, Client>::new();
     let mut tasks = tokio::task::JoinSet::new();
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut next_id = 1u32;
     loop {
         tokio::select! {
             accepted = listener.accept() => {
-                let (mut stream, _) = accepted?;
-                let id = next_id; next_id = next_id.wrapping_add(1).max(1);
-                let (tx, mut rx) = mpsc::channel::<Vec<u8>>(16); clients.insert(id, tx);
-                let sender = out_tx.clone();
+                let (stream, _) = accepted?;
+                let id = next_id;
+                next_id = next_id.wrapping_add(1).max(1);
+                let (tx, rx) = mpsc::channel(CLIENT_QUEUE);
+                let (open, closed) = oneshot::channel();
+                clients.insert(id, Client { queue: tx, _open: open });
+                let out = out_tx.clone();
                 tasks.spawn(async move {
-                    let (mut reader, mut writer) = stream.split();
-                    let send = async { while let Some(payload) = rx.recv().await { write_frame(&mut writer, &Frame { client_id: id, payload }).await?; } Ok::<_, io::Error>(()) };
-                    let receive = async { loop { let Some(frame) = read_frame(&mut reader).await? else { break }; sender.send(Frame { client_id: id, payload: frame.payload }).await.map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "bridge closed"))?; } Ok::<_, io::Error>(()) };
-                    tokio::select! { result = send => result, result = receive => result }
+                    // Whatever ended the agent, the application has to hear of it: it drops the
+                    // agent's results and rejects what was waiting for approval.
+                    let _ = serve_client(id, stream, rx, closed, &out).await;
+                    let _ = out.send(Frame { client_id: id, payload: Vec::new() }).await;
+                    id
                 });
             }
+            Some(ended) = tasks.join_next(), if !tasks.is_empty() => {
+                if let Ok(id) = ended {
+                    clients.remove(&id);
+                }
+            }
             frame = input_rx.recv() => {
-                match frame { Some(frame) => if let Some(tx) = clients.get(&frame.client_id) { let _ = tx.send(frame.payload).await; }, None => break }
+                let Some(frame) = frame else { break };
+                // Never wait for one agent here: the others share this loop. An agent that stopped
+                // reading, or that the application closed, loses its queue and with it its socket.
+                let closed = frame.payload.is_empty()
+                    || clients
+                        .get(&frame.client_id)
+                        .is_some_and(|client| client.queue.try_send(frame.payload).is_err());
+                if closed {
+                    clients.remove(&frame.client_id);
+                }
             }
             _ = tokio::signal::ctrl_c() => break,
             _ = terminate.recv() => break,
@@ -178,6 +204,55 @@ pub async fn bridge(path: PathBuf) -> io::Result<()> {
     let _ = writer.await;
     let _ = std::fs::remove_file(path);
     Ok(())
+}
+
+/// A connected agent. Dropping it closes the agent's socket, even in the middle of a write to an
+/// agent that does not read.
+struct Client {
+    queue: mpsc::Sender<Vec<u8>>,
+    _open: oneshot::Sender<()>,
+}
+
+/// Carry one agent's messages both ways until either side ends.
+async fn serve_client(
+    id: u32,
+    mut stream: UnixStream,
+    mut from_app: mpsc::Receiver<Vec<u8>>,
+    closed: oneshot::Receiver<()>,
+    to_app: &mpsc::Sender<Frame>,
+) -> io::Result<()> {
+    let (mut reader, mut writer) = stream.split();
+    let send = async {
+        while let Some(payload) = from_app.recv().await {
+            let frame = Frame {
+                client_id: id,
+                payload,
+            };
+            write_frame(&mut writer, &frame).await?;
+        }
+        Ok(())
+    };
+    let receive = async {
+        while let Some(frame) = read_frame(&mut reader).await? {
+            if frame.payload.is_empty() {
+                continue;
+            }
+            let frame = Frame {
+                client_id: id,
+                payload: frame.payload,
+            };
+            to_app
+                .send(frame)
+                .await
+                .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "bridge closed"))?;
+        }
+        Ok(())
+    };
+    tokio::select! {
+        result = send => result,
+        result = receive => result,
+        _ = closed => Ok(()),
+    }
 }
 
 pub async fn mcp_proxy(path: PathBuf) -> io::Result<()> {
@@ -193,6 +268,9 @@ pub async fn mcp_proxy(path: PathBuf) -> io::Result<()> {
             line.clear();
             if stdin.read_line(&mut line).await? == 0 {
                 break;
+            }
+            if line.trim().is_empty() {
+                continue;
             }
             write_frame(
                 &mut writer,
@@ -227,6 +305,10 @@ async fn unavailable_mcp() -> io::Result<()> {
             break;
         }
         let request: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+        // A notification has no id and is never answered.
+        if request.get("id").is_none() {
+            continue;
+        }
         let response = serde_json::json!({"jsonrpc":"2.0", "id":request.get("id").cloned().unwrap_or(serde_json::Value::Null), "error":{"code":-32000,"message":"RustGrid desktop application is not connected to its MCP bridge. Open RustGrid and enable AI agents for a remote connection."}});
         output.write_all(&serde_json::to_vec(&response)?).await?;
         output.write_all(b"\n").await?;
