@@ -1,9 +1,8 @@
 # MCP de RustGrid: análisis y propuesta
 
-Estado: fase 1 en desarrollo. `rustgrid-server` ya ofrece el transporte `bridge`/`mcp` y RustGrid
-ya incorpora el servidor de herramientas de la aplicación, permisos por conexión y aprobación de
-sentencias de escritura. Falta conectar ambos extremos por SSH y mostrar el indicador y los
-comandos de instalación en la interfaz.
+Estado: fase 1 en desarrollo. El transporte del servidor (`bridge`/`mcp`) y las herramientas de la
+aplicación están implementados. Falta conectarlos por SSH y mostrar en la interfaz el indicador y los
+comandos de instalación.
 
 ## Objetivo
 
@@ -47,9 +46,9 @@ consultas y las credenciales; queda fuera de esta propuesta.
 | `list_schemas`, `list_tables`, `describe_table` | Navegar la estructura |
 | `list_queries`, `read_query` | Consultar la biblioteca de consultas |
 | `create_query`, `update_query` | Crear o modificar una consulta y mostrarla en una pestaña |
-| `check_query` | Errores de sintaxis y objetos inexistentes, sin ejecutar |
+| `check_query` | Errores de sintaxis en `SELECT`, `WITH`, `INSERT`, `UPDATE` y `DELETE`, sin ejecutar, y si requerirá aprobación |
 | `run_query` | Ejecutar en una pestaña visible, con conexión, base y esquema |
-| `read_result` | Leer el resultado por páginas |
+| `read_result` | Leer el resultado por páginas, o esperar una ejecución pendiente |
 | `cancel_query` | Detener una ejecución |
 
 `update_query` no sobrescribe cambios sin guardar del usuario ni un archivo modificado después de que
@@ -58,11 +57,17 @@ el agente lo leyó. No hay herramienta para borrar consultas en la primera versi
 ## Controles
 
 - **Desactivado por defecto.** Se habilita por conexión; las demás no son visibles para el agente.
-- **Lecturas** (según `rustgrid_core::read_only`): se ejecutan directamente.
+- **Lecturas simples**: se ejecutan directamente. Deben superar `rustgrid_core::read_only` y un control
+  más estricto (`app/mcp/access.rs`): solo funciones conocidas sin efectos y sin construcciones que los
+  motores interpretan de forma distinta (barras invertidas, comentarios `/* */`, `$$`).
 - **Todo lo demás**, incluido lo que no se puede clasificar: RustGrid muestra la sentencia y la conexión,
-  y espera la aprobación del usuario. Sin respuesta, se rechaza.
-- Límites por defecto: 100 filas por página, 30 segundos y 40.000 caracteres por respuesta, con aviso si
-  se recorta.
+  y espera la aprobación del usuario. Sin respuesta en 120 segundos, se rechaza. Se ejecuta exactamente el
+  texto mostrado, y solo si el permiso y la conexión siguen siendo los mismos.
+- Las consultas del agente se abren en una pestaña visible sin quitar el foco al usuario.
+- Límites: 100 filas por página (máximo 1000), 10.000 filas legibles por resultado y 40.000 caracteres
+  por respuesta, con aviso si se recorta. Una llamada espera 30 segundos (máximo 50); si la consulta no
+  terminó, el agente recibe un identificador para seguir esperando o cancelarla. Cancelar descarta el
+  resultado y detiene las sentencias siguientes; el servidor puede terminar la que estaba en curso.
 - Indicador visible mientras haya un agente conectado, botón para desconectarlo y registro de
   actividad.
 - El contenido de las tablas se entrega como datos: puede incluir texto que intente dar órdenes al
@@ -102,14 +107,10 @@ RustGrid mostrará estos comandos listos para copiar.
   rechaza enlaces simbólicos y sockets activos, y transporta tramas versionadas de hasta 1 MiB.
 - `rustgrid-server mcp` conecta stdio MCP al socket. Si no existe, responde con un error JSON-RPC
   explicando que RustGrid debe estar abierto. `stdio` conserva su comportamiento anterior.
-- RustGrid publica las 13 herramientas de la aplicación mediante `rmcp` 3.17.1. Cada conexión se
-  habilita por separado; las consultas se abren en pestañas visibles y las sentencias no clasificadas
-  como solo lectura esperan aprobación en la aplicación.
-- Falta que RustGrid abra el bridge por SSH y muestre el indicador de conexión y los comandos de
-  instalación. Hasta entonces no hay conexión MCP remota utilizable desde el servidor.
-- `rmcp` 3.17.1 tiene licencia Apache-2.0 y MSRV 1.88, compatible con RustGrid. El binario release
-  todavía no se ha medido; el árbol de dependencias de producción contiene cuatro paquetes en el
-  subárbol MCP (`rmcp`, `rmcp-macros`, `pastey` y `unicode-general-category`).
+- RustGrid publica las 13 herramientas mediante `rmcp` 3.17.1 (Apache-2.0, MSRV 1.88), con permiso por
+  conexión. Las pruebas usan un cliente MCP real contra la aplicación y SQLite.
+- Falta que RustGrid abra el bridge por SSH, el indicador y los comandos de instalación. Hasta entonces
+  un agente no puede conectarse.
 - La fase depende de `camilogato/feature-remote-ssh-server`, `-sql-editor`, `-query-library` y
   `-workspaces`.
 

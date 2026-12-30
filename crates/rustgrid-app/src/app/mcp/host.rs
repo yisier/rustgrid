@@ -1,62 +1,126 @@
+//! The application side of the MCP service: one channel handled on the GPUI thread.
+
 use std::{
     hash::{Hash, Hasher},
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use gpui::Context;
-use tokio::sync::{mpsc, oneshot};
+use rustgrid_core::{Connection, DriverCapability, SavedQuery};
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot, watch};
 
-pub(crate) struct HostRequest {
-    pub tool: String,
-    pub arguments: serde_json::Value,
-    pub session_id: String,
-    pub answer: oneshot::Sender<Result<serde_json::Value, String>>,
+use super::{
+    access::runs_without_approval,
+    approval::{ApprovalQueue, PendingApproval, RunSnapshot},
+    runs::{RESPONSE_LIMIT, Runs, clip},
+    server::args,
+};
+use crate::{
+    app::{AppView, sql_diagnostics},
+    session::{ConnectionStatus, Loadable, QueryTab, RunScope},
+};
+
+/// Without an answer by then, a statement is rejected.
+const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long a catalog lookup may take.
+const CATALOG_TIMEOUT: Duration = Duration::from_secs(30);
+/// What one list or text answer may take, leaving room for the surrounding fields.
+const CONTENT_LIMIT: usize = 30_000;
+const MAX_SQL_BYTES: usize = 512 * 1024;
+
+type Answer = Result<Value, String>;
+
+pub(super) enum Call {
+    ListWorkspaces,
+    ListConnections,
+    ListSchemas(args::Database),
+    ListTables(args::Tables),
+    DescribeTable(args::Table),
+    ListQueries(args::Page),
+    ReadQuery(args::ReadQuery),
+    CreateQuery(args::CreateQuery),
+    UpdateQuery(args::UpdateQuery),
+    CheckQuery(args::CheckQuery),
+    RunQuery(args::RunQuery),
+    ReadResult(args::ReadResult),
+    CancelQuery(args::Run),
+    /// The approval's time is over.
+    ExpireApproval(String),
+    /// The agent left.
+    Disconnect,
 }
 
+struct HostRequest {
+    owner: String,
+    call: Call,
+    answer: oneshot::Sender<Answer>,
+}
+
+/// One agent's way to the application. Its runs and approvals end when the last clone is dropped.
 #[derive(Clone)]
-pub(crate) struct HostClient {
-    tx: mpsc::UnboundedSender<HostRequest>,
-    pub(crate) connected: Arc<AtomicUsize>,
-    session: Arc<SessionLease>,
+pub(super) struct HostClient {
+    session: Arc<Session>,
+    changed: watch::Receiver<()>,
 }
 
-struct SessionLease {
+struct Session {
     tx: mpsc::UnboundedSender<HostRequest>,
-    session_id: String,
+    owner: String,
+    connected: Arc<AtomicUsize>,
 }
-impl Drop for SessionLease {
+
+impl Drop for Session {
     fn drop(&mut self) {
-        let (answer, _rx) = oneshot::channel();
+        self.connected.fetch_sub(1, Ordering::Relaxed);
         let _ = self.tx.send(HostRequest {
-            tool: "__disconnect".into(),
-            arguments: serde_json::Value::Null,
-            session_id: self.session_id.clone(),
-            answer,
+            owner: std::mem::take(&mut self.owner),
+            call: Call::Disconnect,
+            answer: oneshot::channel().0,
         });
     }
 }
 
 impl HostClient {
-    pub async fn call(
-        &self,
-        tool: &str,
-        arguments: serde_json::Value,
-    ) -> Result<serde_json::Value, String> {
+    pub async fn call(&self, call: Call) -> Answer {
+        let stopped = || "RustGrid stopped answering.".to_string();
         let (answer, receiver) = oneshot::channel();
-        self.tx
+        self.session
+            .tx
             .send(HostRequest {
-                tool: tool.to_string(),
-                arguments,
-                session_id: self.session.session_id.clone(),
+                owner: self.session.owner.clone(),
+                call,
                 answer,
             })
-            .map_err(|_| "RustGrid application MCP host stopped".to_string())?;
-        receiver
-            .await
-            .map_err(|_| "RustGrid application MCP host stopped".to_string())?
+            .map_err(|_| stopped())?;
+        receiver.await.map_err(|_| stopped())?
+    }
+
+    /// Read a run's result, waiting up to `wait` for it to be approved and to finish.
+    pub async fn read_when_done(&self, args: args::ReadResult, wait: Duration) -> Answer {
+        let deadline = tokio::time::Instant::now() + wait;
+        let mut changed = self.changed.clone();
+        loop {
+            changed.borrow_and_update();
+            let value = self.call(Call::ReadResult(args.clone())).await?;
+            let pending = matches!(
+                value["status"].as_str(),
+                Some("awaiting_approval" | "running")
+            );
+            if !pending
+                || !matches!(
+                    tokio::time::timeout_at(deadline, changed.changed()).await,
+                    Ok(Ok(()))
+                )
+            {
+                return Ok(value);
+            }
+        }
     }
 }
 
@@ -64,8 +128,12 @@ pub(crate) struct AgentState {
     tx: mpsc::UnboundedSender<HostRequest>,
     rx: Option<mpsc::UnboundedReceiver<HostRequest>>,
     connected: Arc<AtomicUsize>,
-    pub(super) results: super::results::ResultStore,
-    pub(super) approvals: super::approval::ApprovalQueue,
+    /// Signalled whenever a run changes state, for the agents waiting on one.
+    changed: watch::Sender<()>,
+    runs: Runs,
+    approvals: ApprovalQueue,
+    /// The tab each agent runs loose SQL in, reused so a session does not fill the tab strip.
+    tabs: Vec<(String, u64)>,
 }
 
 impl Default for AgentState {
@@ -75,40 +143,35 @@ impl Default for AgentState {
             tx,
             rx: Some(rx),
             connected: Arc::default(),
-            results: super::results::ResultStore::default(),
-            approvals: super::approval::ApprovalQueue::default(),
+            changed: watch::Sender::new(()),
+            runs: Runs::default(),
+            approvals: ApprovalQueue::default(),
+            tabs: Vec::new(),
         }
     }
 }
 
 impl AgentState {
-    #[allow(dead_code)]
     pub(super) fn client(&self) -> HostClient {
+        self.connected.fetch_add(1, Ordering::Relaxed);
         HostClient {
-            tx: self.tx.clone(),
-            connected: self.connected.clone(),
-            session: Arc::new(SessionLease {
+            session: Arc::new(Session {
                 tx: self.tx.clone(),
-                session_id: uuid::Uuid::new_v4().to_string(),
+                owner: uuid::Uuid::new_v4().to_string(),
+                connected: self.connected.clone(),
             }),
+            changed: self.changed.subscribe(),
         }
     }
-    pub fn take_receiver(&mut self) -> Option<mpsc::UnboundedReceiver<HostRequest>> {
-        self.rx.take()
-    }
-    #[allow(dead_code)]
+
+    /// How many agents are connected.
+    #[allow(dead_code)] // The connection indicator arrives with the SSH bridge.
     pub fn count(&self) -> usize {
         self.connected.load(Ordering::Relaxed)
     }
-    pub fn approval(&self) -> Option<(String, super::approval::RunSnapshot)> {
-        self.approvals
-            .current()
-            .map(|item| (item.id.clone(), item.snapshot.clone()))
-    }
-    pub(in crate::app) fn remove_query_results(&mut self, query_id: &str) {
-        self.results.remove_query(query_id);
-    }
-    #[allow(dead_code)]
+
+    /// Serve one agent until it leaves.
+    #[allow(dead_code)] // Called by the SSH bridge.
     pub fn serve_agent<R, W>(&self, runtime: &crate::runtime::Runtime, read: R, write: W)
     where
         R: tokio::io::AsyncRead + Send + Unpin + 'static,
@@ -117,504 +180,751 @@ impl AgentState {
         runtime.spawn(super::server::serve_agent(self.client(), read, write));
     }
 
-    pub fn start(&mut self, cx: &mut Context<'_, super::super::AppView>) {
-        let Some(mut rx) = self.take_receiver() else {
+    /// The statement to show the user.
+    pub fn approval(&self) -> Option<&PendingApproval> {
+        self.approvals.current()
+    }
+
+    /// A query tab finished a run. Ignored unless an agent started it.
+    pub fn run_finished(
+        &mut self,
+        tab_id: u64,
+        generation: u64,
+        entries: &[crate::session::RunEntry],
+        skipped: usize,
+    ) {
+        self.runs.finish(tab_id, generation, entries, skipped);
+        self.changed.send_replace(());
+    }
+
+    pub fn run_stopped(&mut self, tab_id: u64) {
+        self.runs.stopped(tab_id);
+        self.changed.send_replace(());
+    }
+
+    pub fn tab_closed(&mut self, tab_id: u64) {
+        self.runs.tab_closed(tab_id);
+        self.tabs.retain(|(_, tab)| *tab != tab_id);
+        self.changed.send_replace(());
+    }
+
+    fn end_run(&mut self, run_id: &str, status: &'static str, message: impl Into<String>) {
+        self.runs.end(run_id, status, message);
+        self.changed.send_replace(());
+    }
+
+    pub fn start(&mut self, cx: &mut Context<'_, AppView>) {
+        let Some(mut rx) = self.rx.take() else {
             return;
         };
         cx.spawn(async move |this, cx| {
             while let Some(request) = rx.recv().await {
-                this.update(cx, |app, cx| app.handle_mcp_request(request, cx))
-                    .ok();
+                let handled = this.update(cx, |app, cx| {
+                    app.handle_agent_call(request.owner, request.call, request.answer, cx);
+                });
+                if handled.is_err() {
+                    break;
+                }
             }
         })
         .detach();
     }
 }
 
-impl super::super::AppView {
-    pub(in crate::app) fn mcp_connection_index(&self, id: &str) -> Option<usize> {
-        self.connections.iter().position(|node| {
-            node.profile.id == id && connection_enabled(node.profile.settings.allow_ai_agents)
-        })
+impl AppView {
+    /// The connection `id` names, when agents may use it. Every tool resolves connections here.
+    fn agent_connection(&self, id: &str) -> Result<usize, String> {
+        self.connections
+            .iter()
+            .position(|node| node.profile.id == id && node.profile.settings.allow_ai_agents)
+            .ok_or_else(|| "Unknown connection. Call list_connections.".to_string())
     }
 
-    fn handle_mcp_request(&mut self, request: HostRequest, cx: &mut Context<'_, Self>) {
-        let HostRequest {
-            tool,
-            arguments: args,
-            session_id,
-            answer,
-        } = request;
-        let string = |key: &str| {
-            args.get(key)
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        };
-        let connection_id = string("connection_id");
-        let send = |answer: oneshot::Sender<Result<serde_json::Value, String>>, value| {
-            let _ = answer.send(value);
-        };
-        match tool.as_str() {
-            "list_workspaces" => {
-                let enabled: Vec<String> = self
-                    .connections
-                    .iter()
-                    .filter(|c| connection_enabled(c.profile.settings.allow_ai_agents))
-                    .map(|c| c.profile.id.clone())
-                    .collect();
-                let workspace = self.active_workspace().map(|workspace| serde_json::json!({"id":workspace.id,"name":workspace.name,"connections":workspace.connection_ids.iter().filter(|id| enabled.contains(id)).collect::<Vec<_>>() }));
-                send(
-                    answer,
-                    Ok(serde_json::json!({"active_workspace":workspace,"connections":enabled})),
-                );
-            }
-            "list_connections" => {
-                let items: Vec<_> = self
-                    .connections
-                    .iter()
-                    .filter(|node| connection_enabled(node.profile.settings.allow_ai_agents))
-                    .map(|node| serde_json::json!({"id":node.profile.id,"name":node.profile.name}))
-                    .collect();
-                send(answer, Ok(serde_json::json!({"connections":items})));
-            }
-            "list_schemas" | "list_tables" | "describe_table" => {
-                let Some(index) = connection_id
-                    .as_deref()
-                    .and_then(|id| self.mcp_connection_index(id))
-                else {
-                    send(answer, Err("Unknown connection".into()));
-                    return;
-                };
-                let Some(connection) = self.connection_arc(index) else {
-                    send(answer, Err("Connection is not open".into()));
-                    return;
-                };
-                let database = string("database")
-                    .or_else(|| self.connections[index].profile.database.clone())
-                    .unwrap_or_default();
-                let schema = string("schema");
-                let table = string("table");
-                let tool_name = tool.clone();
-                drop(self.runtime.spawn(async move {
-                    let value = match tool_name.as_str() {
-                        "list_schemas" => connection.list_schemas(&database).await.map(|schemas| serde_json::json!({"schemas":schemas})),
-                        "list_tables" => connection.list_tables(&database).await.map(|tables| serde_json::json!({"tables":tables})),
-                        _ => match table {
-                            Some(table) => connection.table_schema(&database, &table).await.map(|definition| serde_json::json!({"table":table,"schema":schema,"definition":definition})),
-                            None => return Err("table is required".to_string()),
-                        },
-                    }.map_err(|error| error.to_string());
-                    let _ = answer.send(value);
-                    Ok::<(), String>(())
-                }));
-            }
-            "list_queries" => {
-                let queries: Vec<_> = self.query_files.iter().filter(|query| {
-                    query.connection_id.is_empty() || self.mcp_connection_index(&query.connection_id).is_some()
-                }).filter(|query| self.active_workspace().is_none_or(|workspace| query.workspace_id.as_deref() == Some(workspace.id.as_str()) || query.workspace_id.is_none()))
-                .map(|query| serde_json::json!({"id":query_id(&query.path),"name":query.name,"connection_id":query.connection_id,"database":query.database,"schema":query.schema})).collect();
-                send(answer, Ok(serde_json::json!({"queries":queries})));
-            }
-            "read_query" => {
-                let Some(id) = string("query_id") else {
-                    send(answer, Err("query_id is required".into()));
-                    return;
-                };
-                let Some(file) = self
-                    .query_files
-                    .iter()
-                    .find(|file| query_id(&file.path) == id)
-                else {
-                    send(answer, Err("Unknown query".into()));
-                    return;
-                };
-                if !file.connection_id.is_empty()
-                    && self.mcp_connection_index(&file.connection_id).is_none()
-                {
-                    send(answer, Err("Unknown query".into()));
-                    return;
-                }
-                match std::fs::read_to_string(&file.path) {
-                    Ok(sql) => send(
-                        answer,
-                        Ok(
-                            serde_json::json!({"id":id,"name":file.name,"sql":sql,"revision":revision(&sql)}),
-                        ),
-                    ),
-                    Err(error) => send(answer, Err(error.to_string())),
-                }
-            }
-            "create_query" => {
-                let Some(connection_id) = connection_id else {
-                    send(answer, Err("connection_id is required".into()));
-                    return;
-                };
-                let Some(index) = self.mcp_connection_index(&connection_id) else {
-                    send(answer, Err("Unknown connection".into()));
-                    return;
-                };
-                let (Some(name), Some(sql)) = (string("name"), string("sql")) else {
-                    send(answer, Err("name and sql are required".into()));
-                    return;
-                };
-                let database = string("database")
-                    .or_else(|| self.connections[index].profile.database.clone())
-                    .unwrap_or_default();
-                let schema = string("schema");
-                let saved = rustgrid_core::SavedQuery {
-                    name: name.clone(),
-                    sql: sql.clone(),
-                    connection_id: connection_id.clone(),
-                    group_id: None,
-                    workspace_id: self
-                        .active_workspace()
-                        .map(|workspace| workspace.id.clone()),
-                    database: database.clone(),
-                    schema: schema.clone(),
-                };
-                match self.config.save_query_file(&saved) {
-                    Ok(path) => {
-                        self.open_query_with(Some(index), Some(database), schema, cx);
-                        if let Some(tab) = self.active_query.and_then(|i| self.queries.get_mut(i)) {
-                            tab.sql = sql.clone();
-                            tab.baseline = sql.clone();
-                            tab.name = Some(name);
-                            tab.saved_path = Some(path.clone());
-                        }
-                        self.refresh_query_files(cx);
-                        cx.notify();
-                        send(
-                            answer,
-                            Ok(serde_json::json!({"id":query_id(&path),"revision":revision(&sql)})),
-                        );
-                    }
-                    Err(error) => send(answer, Err(error.to_string())),
-                }
-            }
-            "update_query" => {
-                let (Some(id), Some(expected), Some(sql)) =
-                    (string("query_id"), string("revision"), string("sql"))
-                else {
-                    send(
-                        answer,
-                        Err("query_id, revision and sql are required".into()),
-                    );
-                    return;
-                };
-                let Some(file_index) = self
-                    .query_files
-                    .iter()
-                    .position(|file| query_id(&file.path) == id)
-                else {
-                    send(answer, Err("Unknown query".into()));
-                    return;
-                };
-                let file = &self.query_files[file_index];
-                if !file.connection_id.is_empty()
-                    && self.mcp_connection_index(&file.connection_id).is_none()
-                {
-                    send(answer, Err("Unknown query".into()));
-                    return;
-                }
-                let previous = match std::fs::read_to_string(&file.path) {
-                    Ok(previous) => previous,
-                    Err(error) => {
-                        send(answer, Err(error.to_string()));
-                        return;
-                    }
-                };
-                if revision(&previous) != expected {
-                    send(answer, Err("Query file changed since read_query".into()));
-                    return;
-                }
-                let tab = self
-                    .queries
-                    .iter()
-                    .position(|tab| tab.saved_path.as_ref() == Some(&file.path));
-                if tab.is_some_and(|index| self.queries[index].is_dirty()) {
-                    send(answer, Err("Query tab has unsaved edits".into()));
-                    return;
-                }
-                let saved = rustgrid_core::SavedQuery {
-                    name: file.name.clone(),
-                    sql: sql.clone(),
-                    connection_id: file.connection_id.clone(),
-                    group_id: file.group_id,
-                    workspace_id: file.workspace_id.clone(),
-                    database: file.database.clone(),
-                    schema: file.schema.clone(),
-                };
-                match self.config.save_query_file(&saved) {
-                    Ok(_) => {
-                        if let Some(index) = tab {
-                            self.queries[index].sql = sql.clone();
-                            self.queries[index].baseline = sql.clone();
-                        }
-                        self.refresh_query_files(cx);
-                        cx.notify();
-                        send(answer, Ok(serde_json::json!({"revision":revision(&sql)})));
-                    }
-                    Err(error) => send(answer, Err(error.to_string())),
-                }
-            }
-            "read_result" => {
-                let Some(id) = string("result_id") else {
-                    send(answer, Err("result_id is required".into()));
-                    return;
-                };
-                let offset = args
-                    .get("offset")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(0) as usize;
-                let page = args
-                    .get("page_size")
-                    .and_then(serde_json::Value::as_u64)
-                    .map(|v| v as usize);
-                let result = self
-                    .mcp
-                    .results
-                    .read(&session_id, &id, offset, page)
-                    .ok_or_else(|| "Unknown result".to_string());
-                send(answer, result);
-            }
-            "__disconnect" => {
-                self.mcp.results.remove_owner(&session_id);
-                self.mcp.approvals.reject_session(&session_id);
-                self.opened_dialog = None;
-                send(answer, Ok(serde_json::json!({"disconnected":true})));
-            }
-            "__approval_timeout" => {
-                if let Some(id) = string("id") {
-                    self.mcp.approvals.reject_id(&id);
-                }
-                self.opened_dialog = None;
-                cx.notify();
-                send(answer, Ok(serde_json::json!({"timed_out":true})));
-            }
-            "run_query" => {
-                let Some(connection_id) = connection_id else {
-                    send(answer, Err("connection_id is required".into()));
-                    return;
-                };
-                let Some(index) = self.mcp_connection_index(&connection_id) else {
-                    send(answer, Err("Unknown connection".into()));
-                    return;
-                };
-                let Some(sql) = string("sql") else {
-                    send(answer, Err("sql is required".into()));
-                    return;
-                };
-                let database =
-                    string("database").or_else(|| self.connections[index].profile.database.clone());
-                let schema = string("schema");
-                let dialect = self.driver_dialect(index);
-                let timeout_ms = args
-                    .get("timeout_ms")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(30_000)
-                    .clamp(1, 120_000);
-                let snapshot = super::approval::RunSnapshot {
-                    sql,
-                    connection_index: index,
-                    connection_id,
-                    database,
-                    schema,
-                    timeout_ms,
-                };
-                if rustgrid_core::read_only::sql_is_read_only(&snapshot.sql, dialect) {
-                    self.run_agent_snapshot(session_id, snapshot, answer, cx);
-                } else {
-                    let approval_id = uuid::Uuid::new_v4().to_string();
-                    let timeout_tx = self.mcp.tx.clone();
-                    let timeout_session = session_id.clone();
-                    self.mcp.approvals.push(super::approval::PendingApproval {
-                        id: approval_id.clone(),
-                        session_id,
-                        snapshot,
-                        answer,
-                    });
-                    self.runtime.spawn(async move {
-                        tokio::time::sleep(std::time::Duration::from_secs(120)).await;
-                        let (answer, _rx) = oneshot::channel();
-                        let _ = timeout_tx.send(HostRequest {
-                            tool: "__approval_timeout".into(),
-                            arguments: serde_json::json!({"id":approval_id}),
-                            session_id: timeout_session,
-                            answer,
-                        });
-                    });
-                    cx.notify();
-                }
-            }
-            "cancel_query" => {
-                let Some(id) = string("result_id") else {
-                    send(answer, Err("result_id is required".into()));
-                    return;
-                };
-                let query_id = self
-                    .mcp
-                    .results
-                    .query_for(&session_id, &id)
-                    .and_then(|id| id.parse::<u64>().ok());
-                if let Some(tab) =
-                    query_id.and_then(|id| self.queries.iter_mut().find(|tab| tab.id == id))
-                {
-                    if let Some(cancel) = tab.run_cancel.take() {
-                        cancel.store(true, Ordering::Relaxed);
-                        send(answer, Ok(serde_json::json!({"cancelled":true})));
-                    } else {
-                        send(answer, Err("Query is not running".into()));
-                    }
-                } else {
-                    send(answer, Err("Unknown query".into()));
-                }
-            }
-            "check_query" => {
-                let Some(sql) = string("sql") else {
-                    send(answer, Err("sql is required".into()));
-                    return;
-                };
-                let dialect = if let Some(id) = connection_id.as_deref() {
-                    let Some(index) = self.mcp_connection_index(id) else {
-                        send(answer, Err("Unknown connection".into()));
-                        return;
-                    };
-                    self.driver_dialect(index)
-                } else {
-                    Default::default()
-                };
-                let diagnostics = super::super::sql_diagnostics::diagnose(
-                    &sql,
-                    dialect,
-                    &Default::default(),
-                    &Default::default(),
-                    sql.len(),
-                );
-                send(
-                    answer,
-                    Ok(
-                        serde_json::json!({"diagnostics":diagnostics.iter().map(|diagnostic| serde_json::json!({"severity":format!("{:?}",diagnostic.severity),"message":diagnostic.message,"start":diagnostic.range.start,"end":diagnostic.range.end})).collect::<Vec<_>>()}),
-                    ),
-                );
-            }
-            _ => send(answer, Err(format!("Tool {tool} is not available yet"))),
-        }
+    fn agent_open_connection(&self, id: &str) -> Result<(usize, Arc<dyn Connection>), String> {
+        let index = self.agent_connection(id)?;
+        let connection = self.connection_arc(index).ok_or_else(|| {
+            "This connection is closed. Ask the user to open it in RustGrid.".to_string()
+        })?;
+        Ok((index, connection))
     }
 
-    fn run_agent_snapshot(
+    /// The database a call works in: the one asked for, else the connection's only choice.
+    fn agent_database(&self, index: usize, asked: Option<String>) -> Option<String> {
+        let node = &self.connections[index];
+        asked
+            .filter(|name| !name.is_empty())
+            .or_else(|| {
+                node.profile
+                    .database
+                    .clone()
+                    .filter(|name| !name.is_empty() && !self.is_file_connection(index))
+            })
+            .or_else(|| match &node.databases {
+                Loadable::Loaded(databases) if databases.len() == 1 => {
+                    Some(databases[0].name.clone())
+                }
+                _ => None,
+            })
+    }
+
+    /// Whether the profile's `database` is a file path instead of a database name.
+    fn is_file_connection(&self, index: usize) -> bool {
+        self.registry
+            .get(&self.connections[index].profile.driver)
+            .is_some_and(|driver| {
+                driver.descriptor().connection_form.home == rustgrid_core::ConnectionHomePage::File
+            })
+    }
+
+    pub(super) fn handle_agent_call(
         &mut self,
-        session_id: String,
-        snapshot: super::approval::RunSnapshot,
-        answer: oneshot::Sender<Result<serde_json::Value, String>>,
+        owner: String,
+        call: Call,
+        answer: oneshot::Sender<Answer>,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(index) = self.mcp_connection_index(&snapshot.connection_id) else {
-            let _ = answer.send(Err("Unknown connection".into()));
-            return;
-        };
-        if index != snapshot.connection_index {
-            let _ = answer.send(Err("Connection changed while awaiting approval".into()));
-            return;
-        }
-        let Some(connection) = self.connection_arc(index) else {
-            let _ = answer.send(Err("Connection is not open".into()));
-            return;
-        };
-        self.open_query_with(
-            Some(index),
-            snapshot.database.clone(),
-            snapshot.schema.clone(),
-            cx,
-        );
-        let tab_index = self
-            .active_query
-            .expect("open_query_with activates its new tab");
-        if let Some(tab) = self.queries.get_mut(tab_index) {
-            tab.sql = snapshot.sql.clone();
-            tab.baseline = snapshot.sql.clone();
-            tab.running = true;
-            tab.run_generation = tab.run_generation.wrapping_add(1);
-            tab.run_cancel = Some(Arc::new(std::sync::atomic::AtomicBool::new(false)));
-        }
-        cx.notify();
-        let database = snapshot.database.clone();
-        let schema = snapshot.schema.clone();
-        let sql = snapshot.sql.clone();
-        let saved_sql = sql.clone();
-        let runtime = self.runtime.clone();
-        let tx = self.mcp.tx.clone();
-        let session = session_id.clone();
-        let tab_id = self.queries[tab_index].id;
-        cx.spawn(async move |this,cx| {
-            let timeout=std::time::Duration::from_millis(snapshot.timeout_ms);
-            let result=runtime.spawn(async move {
-                tokio::time::timeout(timeout,async {
-                    let mut opened=connection.script_session_for(database.as_deref(),schema.as_deref()).await?;
-                    let results=if let Some(session)=opened.as_mut() { session.execute_many(&sql).await } else { Err(rustgrid_core::Error::other(std::io::Error::other("This connection does not support query sessions"))) };
-                    drop(opened);
-                    results
-                }).await.map_err(|_|rustgrid_core::Error::other(std::io::Error::other("Query timed out")))?
-            }).await.map_err(|error| error.to_string()).and_then(|r|r.map_err(|e|e.to_string()));
-            let _=this.update(cx,|app,cx| {
-                match result {
-                    Ok(results) => {
-                        let result_ids: Vec<String> = results.iter().cloned().map(|result|app.mcp.results.insert(&session,&tab_id.to_string(),result)).collect();
-                        let result_id=result_ids.first().cloned();
-                        if let Some(tab)=app.queries.iter_mut().find(|tab|tab.id==tab_id) { tab.running=false; tab.run_cancel=None; tab.results.clear(); tab.result_error=None; }
-                        let (tx_answer,_rx)=oneshot::channel();
-                        let _=tx.send(HostRequest{tool:"__run_complete".into(),arguments:serde_json::json!({"result_ids":result_ids,"query_id":tab_id}),session_id:session.clone(),answer:tx_answer});
-                        let _=answer.send(Ok(serde_json::json!({"result_id":result_id,"result_ids":result_ids,"query_id":tab_id,"result_count":results.len()})));
-                    }
-                    Err(error)=>{
-                        if let Some(tab)=app.queries.iter_mut().find(|tab|tab.id==tab_id) {
-                            tab.running=false;
-                            tab.run_cancel=None;
-                            tab.result_error=Some(error.clone());
-                            tab.last_sql=saved_sql.clone();
-                        }
-                        let _=answer.send(Err(error));
-                    }
+        let value = match call {
+            Call::ListWorkspaces => Ok(self.agent_workspaces()),
+            Call::ListConnections => Ok(self.agent_connections()),
+            Call::ListSchemas(args) => {
+                return self.agent_catalog(
+                    args.connection_id,
+                    args.database,
+                    answer,
+                    move |connection, database, _| async move {
+                        let schemas = connection.list_schemas(&database).await?;
+                        Ok(page_of("schemas", schemas.into_iter().map(Value::from), 0))
+                    },
+                );
+            }
+            Call::ListTables(args) => {
+                return self.agent_catalog(
+                    args.connection_id,
+                    args.database,
+                    answer,
+                    move |connection, database, _| async move {
+                        let prefix = args
+                            .schema
+                            .map(|schema| format!("{schema}.").to_lowercase());
+                        let search = args.search.unwrap_or_default().to_lowercase();
+                        let tables = connection.list_tables(&database).await?;
+                        Ok(page_of(
+                            "tables",
+                            tables
+                                .into_iter()
+                                .filter(|table| {
+                                    let name = table.name.to_lowercase();
+                                    prefix
+                                        .as_ref()
+                                        .is_none_or(|prefix| name.starts_with(prefix))
+                                        && name.contains(&search)
+                                })
+                                .map(|table| json!({"name": table.name, "kind": table.kind})),
+                            args.offset.unwrap_or(0),
+                        ))
+                    },
+                );
+            }
+            Call::DescribeTable(args) => {
+                return self.agent_catalog(
+                    args.connection_id,
+                    args.database,
+                    answer,
+                    move |connection, database, schemas| async move {
+                        let table = match args.schema.filter(|schema| !schema.is_empty()) {
+                            Some(schema) if schemas && !args.table.contains('.') => {
+                                format!("{schema}.{}", args.table)
+                            }
+                            _ => args.table,
+                        };
+                        let definition = connection.table_schema(&database, &table).await?;
+                        Ok(describe(&table, &definition))
+                    },
+                );
+            }
+            Call::ListQueries(args) => Ok(self.agent_queries(args.offset.unwrap_or(0))),
+            Call::ReadQuery(args) => self.agent_read_query(args),
+            Call::CreateQuery(args) => self.agent_create_query(args, cx),
+            Call::UpdateQuery(args) => self.agent_update_query(args, cx),
+            Call::CheckQuery(args) => self.agent_check_query(args),
+            Call::RunQuery(args) => self.agent_run_query(&owner, args, cx),
+            Call::ReadResult(args) => self.agent_run_visible(&owner, &args.run_id).and_then(|()| {
+                self.mcp
+                    .runs
+                    .read(
+                        &owner,
+                        &args.run_id,
+                        args.result_index.unwrap_or(0),
+                        args.offset.unwrap_or(0),
+                        args.page_size,
+                    )
+                    .ok_or_else(unknown_run)
+            }),
+            Call::CancelQuery(args) => self.agent_cancel(&owner, &args.run_id, cx),
+            Call::ExpireApproval(run_id) => {
+                if self.mcp.approvals.take(&run_id).is_some() {
+                    self.mcp.end_run(
+                        &run_id,
+                        "rejected",
+                        "Nobody approved this SQL in time, so it did not run.",
+                    );
+                    cx.notify();
                 }
+                return;
+            }
+            Call::Disconnect => {
+                self.mcp.runs.remove_owner(&owner);
+                self.mcp.approvals.remove_owner(&owner);
+                self.mcp.tabs.retain(|(tab_owner, _)| *tab_owner != owner);
                 cx.notify();
-            });
-        }).detach();
+                return;
+            }
+        };
+        let _ = answer.send(value);
     }
 
-    pub(in crate::app) fn answer_mcp_approval(
+    /// Run a catalog lookup on the runtime and answer with its result.
+    fn agent_catalog<F, Fut>(
+        &self,
+        connection_id: String,
+        database: Option<String>,
+        answer: oneshot::Sender<Answer>,
+        lookup: F,
+    ) where
+        F: FnOnce(Arc<dyn Connection>, String, bool) -> Fut,
+        Fut: Future<Output = rustgrid_core::Result<Value>> + Send + 'static,
+    {
+        let resolved =
+            self.agent_open_connection(&connection_id)
+                .and_then(|(index, connection)| {
+                    let database = self.agent_database(index, database).ok_or_else(|| {
+                        "database is required: this connection has several. See list_connections."
+                            .to_string()
+                    })?;
+                    Ok((index, connection, database))
+                });
+        let (index, connection, database) = match resolved {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                let _ = answer.send(Err(error));
+                return;
+            }
+        };
+        let schemas = self.driver_supports(index, DriverCapability::Schemas);
+        let lookup = lookup(connection, database, schemas);
+        self.runtime.spawn(async move {
+            let value = match tokio::time::timeout(CATALOG_TIMEOUT, lookup).await {
+                Ok(value) => value.map_err(|error| clip(&error.to_string(), 4_000).0),
+                Err(_) => Err("The server did not answer in time.".to_string()),
+            };
+            let _ = answer.send(value);
+        });
+    }
+
+    fn agent_workspaces(&self) -> Value {
+        let active = self.workspaces.active_workspace_id.as_deref();
+        let items = self.workspaces.workspaces.iter().map(|workspace| {
+            json!({
+                "id": workspace.id,
+                "name": workspace.name,
+                "active": active == Some(workspace.id.as_str()),
+                "connection_ids": workspace
+                    .connection_ids
+                    .iter()
+                    .filter(|id| self.agent_connection(id).is_ok())
+                    .collect::<Vec<_>>(),
+            })
+        });
+        page_of("workspaces", items, 0)
+    }
+
+    fn agent_connections(&self) -> Value {
+        let items = self
+            .connections
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node.profile.settings.allow_ai_agents)
+            .map(|(index, node)| {
+                let databases: Vec<&str> = match &node.databases {
+                    Loadable::Loaded(databases) => databases
+                        .iter()
+                        .take(200)
+                        .map(|database| database.name.as_str())
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                json!({
+                    "id": node.profile.id,
+                    "name": node.profile.name,
+                    "engine": node.profile.driver,
+                    "open": matches!(node.status, ConnectionStatus::Connected(_)),
+                    "read_only": node.profile.settings.read_only,
+                    "default_database": self.agent_database(index, None),
+                    "databases": databases,
+                })
+            });
+        page_of("connections", items, 0)
+    }
+
+    /// Whether agents may see a saved query: its connection must be enabled. A group's queries run
+    /// on several connections, so they stay out.
+    fn agent_sees_query(&self, file: &crate::app::QueryFileInfo) -> bool {
+        file.group_id.is_none()
+            && if file.connection_id.is_empty() {
+                file.workspace_id.is_some()
+            } else {
+                self.agent_connection(&file.connection_id).is_ok()
+            }
+    }
+
+    fn agent_queries(&self, offset: usize) -> Value {
+        let items = self
+            .query_files
+            .iter()
+            .filter(|file| self.agent_sees_query(file))
+            .map(|file| {
+                json!({
+                    "id": query_id(&file.path),
+                    "name": file.name,
+                    "connection_id": file.connection_id,
+                    "database": file.database,
+                    "schema": file.schema,
+                    "workspace_id": file.workspace_id,
+                })
+            });
+        page_of("queries", items, offset)
+    }
+
+    fn agent_query_file(&self, id: &str) -> Result<&crate::app::QueryFileInfo, String> {
+        self.query_files
+            .iter()
+            .find(|file| query_id(&file.path) == id && self.agent_sees_query(file))
+            .ok_or_else(|| "Unknown query. Call list_queries.".to_string())
+    }
+
+    fn agent_read_query(&self, args: args::ReadQuery) -> Answer {
+        let file = self.agent_query_file(&args.query_id)?;
+        let sql = std::fs::read_to_string(&file.path).map_err(|error| error.to_string())?;
+        let offset = args.offset.unwrap_or(0);
+        // Line breaks and quotes take two characters once encoded.
+        let text: String = sql.chars().skip(offset).take(CONTENT_LIMIT / 2).collect();
+        let next = offset + text.chars().count();
+        Ok(json!({
+            "id": args.query_id,
+            "name": file.name,
+            "connection_id": file.connection_id,
+            "database": file.database,
+            "schema": file.schema,
+            "sql": text,
+            "next_offset": (next < sql.chars().count()).then_some(next),
+            "revision": revision(&sql),
+        }))
+    }
+
+    fn agent_create_query(
         &mut self,
+        args: args::CreateQuery,
+        cx: &mut Context<'_, Self>,
+    ) -> Answer {
+        let index = self.agent_connection(&args.connection_id)?;
+        check_sql(&args.sql)?;
+        let name = args.name.trim().to_string();
+        if name.is_empty() || name.chars().count() > 120 {
+            return Err("name must have between 1 and 120 characters.".into());
+        }
+        let database = self.agent_database(index, args.database);
+        let schema = args.schema.filter(|schema| !schema.is_empty());
+        let workspace_id = self
+            .active_workspace()
+            .filter(|workspace| workspace.connection_ids.contains(&args.connection_id))
+            .map(|workspace| workspace.id.clone());
+        let folder = database.clone().unwrap_or_default();
+        let path = match &workspace_id {
+            Some(id) => self.config.workspace_query_file_path(id, &name),
+            None => {
+                self.config
+                    .query_file_path(&args.connection_id, &folder, schema.as_deref(), &name)
+            }
+        };
+        if path.exists() {
+            return Err(
+                "A query with this name already exists. Use another name, or read_query \
+                        and update_query."
+                    .into(),
+            );
+        }
+        let path = self
+            .config
+            .save_query_file(&SavedQuery {
+                name: name.clone(),
+                sql: args.sql.clone(),
+                connection_id: args.connection_id,
+                group_id: None,
+                workspace_id,
+                database: folder,
+                schema: schema.clone(),
+            })
+            .map_err(|error| error.to_string())?;
+        let mut tab = QueryTab::new(self.next_query_id);
+        tab.name = Some(name);
+        tab.saved_path = Some(path.clone());
+        self.push_agent_tab(tab, index, database, schema, &args.sql, cx);
+        self.refresh_query_files(cx);
+        Ok(json!({"id": query_id(&path), "revision": revision(&args.sql)}))
+    }
+
+    fn agent_update_query(
+        &mut self,
+        args: args::UpdateQuery,
+        cx: &mut Context<'_, Self>,
+    ) -> Answer {
+        check_sql(&args.sql)?;
+        let path = self.agent_query_file(&args.query_id)?.path.clone();
+        let previous = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+        if revision(&previous) != args.revision {
+            return Err("The query changed since you read it. Call read_query again.".into());
+        }
+        let tabs: Vec<usize> = (0..self.queries.len())
+            .filter(|index| self.queries[*index].saved_path.as_ref() == Some(&path))
+            .collect();
+        if tabs.iter().any(|index| self.agent_tab_edited(*index, cx)) {
+            return Err(
+                "The user has unsaved changes in this query. Ask before replacing it.".into(),
+            );
+        }
+        std::fs::write(&path, &args.sql).map_err(|error| error.to_string())?;
+        for index in tabs {
+            self.set_agent_tab_text(index, &args.sql, cx);
+        }
+        self.refresh_query_files(cx);
+        Ok(json!({"id": args.query_id, "revision": revision(&args.sql)}))
+    }
+
+    fn agent_check_query(&self, args: args::CheckQuery) -> Answer {
+        let index = self.agent_connection(&args.connection_id)?;
+        check_sql(&args.sql)?;
+        let dialect = self.driver_dialect(index);
+        let problems = sql_diagnostics::diagnose(
+            &args.sql,
+            dialect,
+            &Default::default(),
+            &Default::default(),
+            // Nobody is typing: report unfinished statements too.
+            0,
+        );
+        let items = problems.iter().map(|problem| {
+            let before = args.sql.get(..problem.range.start).unwrap_or(&args.sql);
+            json!({
+                "severity": format!("{:?}", problem.severity).to_lowercase(),
+                "message": problem.message,
+                "line": before.matches('\n').count() + 1,
+                "column": before.chars().rev().take_while(|c| *c != '\n').count() + 1,
+            })
+        });
+        let mut value = page_of("problems", items, 0);
+        value["needs_approval"] = json!(!runs_without_approval(&args.sql, dialect));
+        Ok(value)
+    }
+
+    fn agent_run_query(
+        &mut self,
+        owner: &str,
+        args: args::RunQuery,
+        cx: &mut Context<'_, Self>,
+    ) -> Answer {
+        let (index, connection) = self.agent_open_connection(&args.connection_id)?;
+        check_sql(&args.sql)?;
+        let snapshot = RunSnapshot {
+            sql: args.sql,
+            connection,
+            database: self.agent_database(index, args.database),
+            schema: args.schema.filter(|schema| !schema.is_empty()),
+            connection_id: args.connection_id,
+        };
+        let unattended = runs_without_approval(&snapshot.sql, self.driver_dialect(index));
+        if !unattended && !self.mcp.approvals.has_room(owner) {
+            return Err("Too many statements are already waiting for approval.".into());
+        }
+        let run_id = self.mcp.runs.add(owner, &snapshot.connection_id);
+        if unattended {
+            self.start_agent_run(owner, &run_id, snapshot, cx);
+        } else {
+            self.mcp
+                .approvals
+                .push(run_id.clone(), owner.to_owned(), snapshot);
+            let tx = self.mcp.tx.clone();
+            let expired = run_id.clone();
+            self.runtime.spawn(async move {
+                tokio::time::sleep(APPROVAL_TIMEOUT).await;
+                let _ = tx.send(HostRequest {
+                    owner: String::new(),
+                    call: Call::ExpireApproval(expired),
+                    answer: oneshot::channel().0,
+                });
+            });
+            cx.notify();
+        }
+        Ok(json!({"run_id": run_id}))
+    }
+
+    /// Run a snapshot in a visible tab, through the same action as the Run button.
+    fn start_agent_run(
+        &mut self,
+        owner: &str,
+        run_id: &str,
+        snapshot: RunSnapshot,
+        cx: &mut Context<'_, Self>,
+    ) {
+        // Permission, connection and server may all have changed while it waited for approval.
+        let index = match self.agent_open_connection(&snapshot.connection_id) {
+            Ok((index, connection)) if Arc::ptr_eq(&connection, &snapshot.connection) => index,
+            _ => {
+                self.mcp.end_run(
+                    run_id,
+                    "rejected",
+                    "The connection changed before this SQL could run.",
+                );
+                return;
+            }
+        };
+        let reused = self
+            .mcp
+            .tabs
+            .iter()
+            .find(|(tab_owner, _)| tab_owner == owner)
+            .and_then(|(_, id)| self.queries.iter().position(|tab| tab.id == *id))
+            .filter(|tab| {
+                self.active_query != Some(*tab)
+                    && !self.queries[*tab].running
+                    && self.queries[*tab].saved_path.is_none()
+                    && !self.agent_tab_edited(*tab, cx)
+            });
+        let tab = match reused {
+            Some(tab) => {
+                self.queries[tab].connection_index = Some(index);
+                self.queries[tab].database = snapshot.database;
+                self.queries[tab].schema = snapshot.schema;
+                self.set_agent_tab_text(tab, &snapshot.sql, cx);
+                tab
+            }
+            None => {
+                let tab = QueryTab::new(self.next_query_id);
+                self.mcp.tabs.retain(|(tab_owner, _)| tab_owner != owner);
+                self.mcp.tabs.push((owner.to_owned(), tab.id));
+                self.push_agent_tab(
+                    tab,
+                    index,
+                    snapshot.database,
+                    snapshot.schema,
+                    &snapshot.sql,
+                    cx,
+                )
+            }
+        };
+        // `run_query` works on the active tab; the user's own view comes back right after.
+        let shown = self.active_query.replace(tab);
+        self.run_query(RunScope::All, cx);
+        self.active_query = shown;
+        let tab = &self.queries[tab];
+        if tab.running {
+            self.mcp.runs.start(run_id, tab.id, tab.run_generation);
+            self.mcp.changed.send_replace(());
+        } else {
+            self.mcp
+                .end_run(run_id, "failed", "There is no statement to run.");
+        }
+    }
+
+    /// Add a tab without taking the user away from what they are doing.
+    fn push_agent_tab(
+        &mut self,
+        mut tab: QueryTab,
+        index: usize,
+        database: Option<String>,
+        schema: Option<String>,
+        sql: &str,
+        cx: &mut Context<'_, Self>,
+    ) -> usize {
+        self.next_query_id += 1;
+        tab.connection_index = Some(index);
+        tab.database = database;
+        tab.schema = schema;
+        tab.sql = sql.to_owned();
+        tab.baseline = sql.to_owned();
+        self.queries.push(tab);
+        cx.notify();
+        self.queries.len() - 1
+    }
+
+    fn set_agent_tab_text(&mut self, index: usize, sql: &str, cx: &mut Context<'_, Self>) {
+        let tab = &mut self.queries[index];
+        tab.sql = sql.to_owned();
+        tab.baseline = sql.to_owned();
+        tab.caret = 0;
+        tab.anchor = 0;
+        self.sync_query_editor_text(index, cx);
+        cx.notify();
+    }
+
+    /// Whether the user changed a tab's text, asking its editor: the tab's copy can lag behind.
+    fn agent_tab_edited(&self, index: usize, cx: &Context<'_, Self>) -> bool {
+        let tab = &self.queries[index];
+        tab.is_dirty()
+            || self
+                .query_editors
+                .get(index)
+                .and_then(Option::as_ref)
+                .is_some_and(|editor| {
+                    let text = editor.read(cx).live_text(cx);
+                    text.replace("\r\n", "\n") != tab.baseline.replace("\r\n", "\n")
+                })
+    }
+
+    /// Turning a connection's permission off also hides what was already run on it.
+    fn agent_run_visible(&self, owner: &str, run_id: &str) -> Result<(), String> {
+        self.mcp
+            .runs
+            .connection_of(owner, run_id)
+            .filter(|id| self.agent_connection(id).is_ok())
+            .map(|_| ())
+            .ok_or_else(unknown_run)
+    }
+
+    fn agent_cancel(&mut self, owner: &str, run_id: &str, cx: &mut Context<'_, Self>) -> Answer {
+        self.mcp
+            .runs
+            .connection_of(owner, run_id)
+            .ok_or_else(unknown_run)?;
+        if self.mcp.runs.awaits_approval(owner, run_id) {
+            self.mcp.approvals.take(run_id);
+            self.mcp
+                .end_run(run_id, "stopped", "Cancelled before it was approved.");
+            cx.notify();
+        } else if let Some(tab) = self.mcp.runs.running_tab(owner, run_id)
+            && let Some(index) = self.queries.iter().position(|query| query.id == tab)
+        {
+            self.stop_query_at(index, cx);
+        }
+        self.mcp
+            .runs
+            .read(owner, run_id, 0, 0, Some(1))
+            .map(|value| json!({"run_id": run_id, "status": value["status"]}))
+            .ok_or_else(unknown_run)
+    }
+
+    /// The user's answer to the statement shown for `run_id`. Closing the dialog rejects it.
+    pub(in crate::app) fn answer_agent_approval(
+        &mut self,
+        run_id: &str,
         approve: bool,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(item) = self.mcp.approvals.take() else {
+        let Some(item) = self.mcp.approvals.take(run_id) else {
             return;
         };
         if approve {
-            self.run_agent_snapshot(item.session_id, item.snapshot, item.answer, cx);
+            self.start_agent_run(&item.owner, run_id, item.snapshot, cx);
         } else {
-            let _ = item.answer.send(Err("Approval rejected by user".into()));
+            self.mcp
+                .end_run(run_id, "rejected", "The user rejected this SQL.");
         }
-        self.opened_dialog = None;
-        cx.notify();
-    }
-    pub(in crate::app) fn reject_mcp_approval(&mut self, id: &str, cx: &mut Context<'_, Self>) {
-        self.mcp.approvals.reject_id(id);
-        self.opened_dialog = None;
         cx.notify();
     }
 }
 
-pub(super) fn connection_enabled(allow_ai_agents: bool) -> bool {
-    allow_ai_agents
+fn unknown_run() -> String {
+    "Unknown run: it belongs to another agent, or its tab was closed.".into()
 }
 
-fn query_id(path: &std::path::Path) -> String {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    path.hash(&mut hasher);
-    format!("q-{:016x}", hasher.finish())
+fn check_sql(sql: &str) -> Result<(), String> {
+    if sql.trim().is_empty() {
+        return Err("sql is empty.".into());
+    }
+    if sql.len() > MAX_SQL_BYTES {
+        return Err("sql is too long.".into());
+    }
+    // These make the SQL shown for approval read differently from what runs.
+    let misleading = |c: char| {
+        (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+    };
+    if sql.contains(misleading) {
+        return Err("sql has invisible or text-direction characters. Remove them.".into());
+    }
+    Ok(())
+}
+
+/// As many items as fit one answer, starting at `offset`.
+fn page_of(key: &str, items: impl Iterator<Item = Value>, offset: usize) -> Value {
+    let mut kept = Vec::new();
+    let mut used = 0;
+    let mut next = None;
+    for item in items.skip(offset) {
+        used += item.to_string().chars().count() + 1;
+        if used > CONTENT_LIMIT && !kept.is_empty() {
+            next = Some(offset + kept.len());
+            break;
+        }
+        kept.push(item);
+    }
+    let mut value = json!({});
+    value[key] = Value::Array(kept);
+    if let Some(next) = next {
+        value["next_offset"] = json!(next);
+    }
+    value
+}
+
+fn describe(table: &str, schema: &rustgrid_core::TableSchema) -> Value {
+    let columns = schema.columns.iter().map(|column| {
+        let mut data_type = column.data_type.clone();
+        if !column.length.is_empty() && column.length != "0" {
+            data_type.push_str(&match column.decimals.as_str() {
+                "" | "0" => format!("({})", column.length),
+                decimals => format!("({},{decimals})", column.length),
+            });
+        }
+        let mut value = json!({
+            "name": column.name,
+            "type": data_type,
+            "nullable": column.nullable,
+        });
+        if column.primary_key {
+            value["primary_key"] = json!(true);
+        }
+        if !column.default.is_empty() {
+            value["default"] = json!(clip(&column.default, 200).0);
+        }
+        if !column.comment.is_empty() {
+            value["comment"] = json!(clip(&column.comment, 300).0);
+        }
+        value
+    });
+    let mut value = page_of("columns", columns, 0);
+    value["table"] = json!(table);
+    // Keys and indexes explain the joins; they are left out when the columns fill the answer.
+    let details = json!({"indexes": schema.indexes, "foreign_keys": schema.foreign_keys});
+    let length = value.to_string().len() + details.to_string().len();
+    if length < RESPONSE_LIMIT {
+        value["indexes"] = details["indexes"].clone();
+        value["foreign_keys"] = details["foreign_keys"].clone();
+    } else {
+        value["details_cut"] = json!(true);
+    }
+    value
+}
+
+fn hash(value: impl Hash) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Opaque on purpose: an agent never sees or chooses a path.
+fn query_id(path: &Path) -> String {
+    format!("q{:016x}", hash(path))
 }
 
 fn revision(sql: &str) -> String {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    sql.hash(&mut hasher);
-    format!("r-{:016x}", hasher.finish())
+    format!("r{:016x}", hash(sql))
 }

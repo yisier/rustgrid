@@ -35,7 +35,11 @@ never in UI code) and **small install size is a hard requirement**.
   `rustgrid-clickhouse` (HTTP client), `rustgrid-redis` (redis-rs, RESP2), `rustgrid-mongodb`
   (official driver), `rustgrid-odbc` (default app feature `driver-odbc`, runtime ODBC manager),
   `rustgrid-tunnel` (shared SSH/SOCKS5/HTTP used by network drivers).
-- Application MCP (phase 1 in progress): `rustgrid-server bridge`/`mcp` carry framed requests over a private Unix socket; the app has rmcp tools, per-connection AI permissions, queued write approval and agent-owned result paging. SSH wiring and the connection indicator remain pending.
+- Application MCP (`docs/mcp.md`, `app/mcp/`): `rustgrid-server bridge`/`mcp` carry framed requests
+  over a private Unix socket; the app serves them with rmcp. Resolve connections only through
+  `agent_connection` (per-connection `allow_ai_agents`), run SQL only through `start_agent_run` (it
+  uses `run_query`), and answer approvals by run id. `access.rs` errs toward asking: extend its
+  function list, never its trust in the parser. SSH wiring and the indicator are pending.
 - `rustgrid-remote` + `rustgrid-server` — run a connection's driver on a Linux host over SSH
   (`docs/remote-ssh.md`): protocol, `Connection` proxy, server loop; the headless binary is a
   static musl build without ODBC.

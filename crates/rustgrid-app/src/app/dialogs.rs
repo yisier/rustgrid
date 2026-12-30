@@ -106,8 +106,8 @@ impl AppView {
             Some(DialogKind::NewKey)
         } else if self.key_ttl_dialog.is_some() {
             Some(DialogKind::KeyTtl)
-        } else if self.mcp.approval().is_some() {
-            Some(DialogKind::McpApproval)
+        } else if let Some(item) = self.mcp.approval() {
+            Some(DialogKind::McpApproval(item.serial))
         } else if self.error_dialog.is_some() {
             Some(DialogKind::Error)
         } else if self.delete_confirm.is_some() {
@@ -147,18 +147,23 @@ impl AppView {
             Some(DialogKind::ExportChoice) => self.open_export_choice_dialog(window, cx),
             Some(DialogKind::NewKey) => self.open_new_key_dialog(window, cx),
             Some(DialogKind::KeyTtl) => self.open_key_ttl_dialog(window, cx),
-            Some(DialogKind::McpApproval) => self.open_mcp_approval_dialog(window, cx),
+            Some(DialogKind::McpApproval(_)) => self.open_mcp_approval_dialog(window, cx),
             None => {}
         }
     }
 
     fn open_mcp_approval_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some((id, snapshot)) = self.mcp.approval() else {
+        let Some((id, snapshot)) = self
+            .mcp
+            .approval()
+            .map(|item| (item.run_id.clone(), item.snapshot.clone()))
+        else {
             return;
         };
         let connection_name = self
-            .mcp_connection_index(&snapshot.connection_id)
-            .and_then(|index| self.connections.get(index))
+            .connections
+            .iter()
+            .find(|node| node.profile.id == snapshot.connection_id)
             .map(|node| node.profile.name.clone())
             .unwrap_or_default();
         let app = cx.entity();
@@ -171,7 +176,8 @@ impl AppView {
             let database = snapshot.database.clone().unwrap_or_default();
             let schema = snapshot.schema.clone().unwrap_or_default();
             let sql = snapshot.sql.clone();
-            let close_id = id.clone();
+            let (reject_id, approve_id, close_id) = (id.clone(), id.clone(), id.clone());
+            let lines = sql.lines().count();
             dialog
                 .entrance(DIALOG_ENTRANCE)
                 .title(t!("mcp.approval.title").to_string())
@@ -194,6 +200,8 @@ impl AppView {
                                 database.clone()
                             ))
                             .child(format!("{}: {}", t!("mcp.approval.schema"), schema.clone()))
+                            // A long script scrolls: say so before it is approved unread.
+                            .child(format!("{}: {lines}", t!("mcp.approval.lines")))
                             .child(
                                 div()
                                     .id("mcp-approval-sql")
@@ -217,25 +225,32 @@ impl AppView {
                             ButtonKind::Normal,
                             theme,
                             move |_, _, cx| {
-                                let _ =
-                                    reject.update(cx, |app, cx| app.answer_mcp_approval(false, cx));
+                                let _ = reject.update(cx, |app, cx| {
+                                    app.answer_agent_approval(&reject_id, false, cx);
+                                });
                             },
                         ))
                         .child(ui::button(
                             "mcp-approve",
                             t!("mcp.approval.approve").to_string(),
-                            ButtonKind::Default,
+                            ButtonKind::Normal,
                             theme,
                             move |_, _, cx| {
-                                let _ =
-                                    approve.update(cx, |app, cx| app.answer_mcp_approval(true, cx));
+                                let _ = approve.update(cx, |app, cx| {
+                                    app.answer_agent_approval(&approve_id, true, cx);
+                                });
                             },
                         )),
                 )
-                .button_props(DialogButtonProps::default().show_cancel(false))
+                // Enter must never approve: the dialog can open while the user is typing.
+                .button_props(
+                    DialogButtonProps::default()
+                        .show_cancel(false)
+                        .on_ok(|_, _, _| false),
+                )
                 .on_close(move |_, _, cx| {
                     let _ = close.update(cx, |app, cx| {
-                        app.reject_mcp_approval(&close_id, cx);
+                        app.answer_agent_approval(&close_id, false, cx);
                     });
                 })
         });
