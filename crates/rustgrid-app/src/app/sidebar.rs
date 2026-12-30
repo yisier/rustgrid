@@ -54,6 +54,8 @@ struct TreeDatabase {
     opened: bool,
     expanded: bool,
     categories: CategoryExpansion,
+    /// Per-schema category expansion for schema-qualified engines (keyed by schema name).
+    schema_categories: BTreeMap<String, CategoryExpansion>,
     tables: Loadable<Rc<Vec<rustgrid_core::TableInfo>>>,
     routines: Loadable<Rc<Vec<RoutineInfo>>>,
     sequences: Loadable<Rc<Vec<rustgrid_core::SequenceInfo>>>,
@@ -70,6 +72,17 @@ struct TreeDatabase {
 }
 
 impl TreeDatabase {
+    /// Whether `category` is expanded in the flat tree or under one schema.
+    fn category_expanded(&self, category: Category, schema: Option<&str>) -> bool {
+        match schema {
+            Some(schema) => self
+                .schema_categories
+                .get(schema)
+                .is_some_and(|expanded| expanded.get(category)),
+            None => self.categories.get(category),
+        }
+    }
+
     /// Whether `category` has a row to draw in this snapshot. Outside a search every category is
     /// shown; while searching, the tree only carries 表/视图 (the search covers connections,
     /// databases, schemas and tables, not routines/queries/backups) and only when `schema` holds a
@@ -721,6 +734,7 @@ fn snapshot_database(
         opened: database.opened,
         expanded,
         categories,
+        schema_categories: database.schema_categories.clone(),
         tables,
         routines,
         sequences,
@@ -2428,7 +2442,7 @@ impl TreePane {
         let expanded = if self.searching {
             self.search_expansion.get(&cat_id).copied().unwrap_or(true)
         } else {
-            database.categories.get(category)
+            database.category_expanded(category, schema)
         };
         let selected = self.selected.as_deref() == Some(cat_id.as_str());
         // Under a schema the category sits one level deeper.
@@ -4433,6 +4447,7 @@ mod nav_tests {
             opened: true,
             expanded: false,
             categories: CategoryExpansion::default(),
+            schema_categories: BTreeMap::new(),
             expanded_schemas: BTreeSet::new(),
             opened_schemas: BTreeSet::new(),
             schemas: Some(Loadable::Loaded(
@@ -4442,6 +4457,41 @@ mod nav_tests {
             object_pattern: None,
             namespaces: Loadable::Idle,
         }
+    }
+
+    #[test]
+    fn schema_categories_expand_independently() {
+        let mut database = database(
+            "shop",
+            vec![
+                table("public.users", rustgrid_core::ObjectKind::Table),
+                table("test2.orders", rustgrid_core::ObjectKind::Table),
+            ],
+            &["public", "test2"],
+        );
+        database
+            .categories_in_mut(Some("public"))
+            .toggle(Category::Tables);
+        let public = database
+            .schema_categories
+            .get("public")
+            .copied()
+            .expect("public expansion");
+        assert!(public.get(Category::Tables));
+        assert!(
+            !database
+                .schema_categories
+                .get("test2")
+                .is_some_and(|expansion| expansion.get(Category::Tables))
+        );
+        assert!(!database.categories.get(Category::Tables));
+
+        let snapshot =
+            snapshot_database(&database, 0, None, None, false, false, 0, &BTreeMap::new())
+                .expect("database snapshot");
+        assert!(snapshot.category_expanded(Category::Tables, Some("public")));
+        assert!(!snapshot.category_expanded(Category::Tables, Some("test2")));
+        assert!(!snapshot.category_expanded(Category::Tables, None));
     }
 
     #[test]
@@ -4561,6 +4611,7 @@ mod nav_tests {
                             tables: true,
                             ..Default::default()
                         },
+                        schema_categories: BTreeMap::new(),
                         expanded_schemas: BTreeSet::new(),
                         opened_schemas: BTreeSet::new(),
                         schemas: None,

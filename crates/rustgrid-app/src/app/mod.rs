@@ -5398,6 +5398,12 @@ impl AppView {
                         for category in Category::ALL {
                             database.categories.get(category).hash(&mut hasher);
                         }
+                        for (schema, expansion) in &database.schema_categories {
+                            schema.hash(&mut hasher);
+                            for category in Category::ALL {
+                                expansion.get(category).hash(&mut hasher);
+                            }
+                        }
                         if database.expanded || (searching && database.opened) {
                             match &database.tables {
                                 Loadable::Idle => 0u8.hash(&mut hasher),

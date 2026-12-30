@@ -3819,6 +3819,7 @@ mod tests {
             opened: true,
             expanded: false,
             categories: CategoryExpansion::default(),
+            schema_categories: BTreeMap::new(),
             expanded_schemas: std::collections::BTreeSet::new(),
             opened_schemas: std::collections::BTreeSet::new(),
             schemas: Some(Loadable::Loaded(vec!["app".into(), "public".into()])),
