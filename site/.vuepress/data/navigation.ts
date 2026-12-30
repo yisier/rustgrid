@@ -64,6 +64,7 @@ export const GUIDE_GROUPS: Record<Locale, GuideGroup[]> = {
         { text: 'Supported engines', link: '/guide/engines.html' },
         { text: 'Settings', link: '/guide/settings.html' },
         { text: 'Keyboard shortcuts', link: '/guide/shortcuts.html' },
+        { text: 'FAQ', link: '/guide/faq.html' },
       ],
     },
   ],
@@ -113,6 +114,7 @@ export const GUIDE_GROUPS: Record<Locale, GuideGroup[]> = {
         { text: '支持的引擎', link: '/zh/guide/engines.html' },
         { text: '设置', link: '/zh/guide/settings.html' },
         { text: '快捷键', link: '/zh/guide/shortcuts.html' },
+        { text: '常见问题', link: '/zh/guide/faq.html' },
       ],
     },
   ],
@@ -124,14 +126,14 @@ export const GUIDE_DESCRIPTIONS: Record<Locale, Record<GuideGroupId, string>> = 
     data: 'Grids, table structure, SQL queries and moving data in and out.',
     operations: 'Single-file backups and a diff you can preview before writing.',
     objects: 'Views, routines, accounts and PostgreSQL extensions.',
-    reference: 'Engine versions, every setting and the built-in shortcuts.',
+    reference: 'Engine versions, every setting, the built-in shortcuts and answers to common questions.',
   },
   zh: {
     start: '安装、认识主窗口，并建立第一条数据库连接。',
     data: '数据网格、表结构、SQL 查询，以及数据的导入与导出。',
     operations: '单文件备份，以及写入前可逐项预览的表级同步。',
     objects: '视图、存储过程、账户权限与 PostgreSQL 扩展。',
-    reference: '引擎版本、全部设置项与内置快捷键速查。',
+    reference: '引擎版本、全部设置项、内置快捷键与常见问题解答。',
   },
 }
 
