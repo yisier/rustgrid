@@ -3530,7 +3530,7 @@ impl TreePane {
             NavRow::new(format!("workspace-query-{index}"), name).opens(Rc::new(
                 move |_, _, cx| {
                     if let Some(app) = app.upgrade() {
-                        let _ = app.update(cx, |app, cx| app.open_saved_query(index, cx));
+                        app.update(cx, |app, cx| app.open_saved_query(index, cx));
                     }
                 },
             )),
