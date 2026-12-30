@@ -126,11 +126,32 @@ impl AppView {
         None
     }
 
+    /// The target of the query page currently shown, when it is a single-connection tab whose
+    /// connection still exists. Group queries have no single target and return `None`.
+    fn active_query_target(&self) -> Option<(usize, Option<String>, Option<String>)> {
+        let tab = self.queries.get(self.active_query?)?;
+        if tab.batch.is_some() {
+            return None;
+        }
+        let connection_index = tab.connection_index?;
+        if connection_index >= self.connections.len() {
+            return None;
+        }
+        Some((connection_index, tab.database.clone(), tab.schema.clone()))
+    }
+
     pub(super) fn open_new_query(&mut self, cx: &mut Context<'_, Self>) {
         // A group selected on its own creates a group query: the same SQL against every
         // connection inside it, each with its own result page.
         if let Some(group_id) = self.single_selected_group(cx) {
             self.open_new_query_for_group(group_id, cx);
+            return;
+        }
+        // A new query inherits the active query page's target, so it opens on the connection,
+        // database and schema the page is currently using rather than on whatever the tree or
+        // object pane last opened.
+        if let Some((connection_index, database, schema)) = self.active_query_target() {
+            self.open_query_with(Some(connection_index), database, schema, cx);
             return;
         }
         let connection_index = self.default_query_connection(cx);
@@ -208,13 +229,24 @@ impl AppView {
     }
 
     /// Open a query tab bound to a specific connection, defaulting to its current database.
+    /// When the active query page already targets this connection, its database and schema are
+    /// inherited instead of falling back to the tree's last selected database.
     pub(super) fn open_new_query_for_connection(
         &mut self,
         connection_index: usize,
         cx: &mut Context<'_, Self>,
     ) {
-        let database = self.default_query_database(connection_index, cx);
-        let schema = self.default_query_schema(cx, connection_index, database.as_deref());
+        let inherited = self
+            .active_query_target()
+            .filter(|target| target.0 == connection_index);
+        let (database, schema) = match inherited {
+            Some((_, database, schema)) => (database, schema),
+            None => {
+                let database = self.default_query_database(connection_index, cx);
+                let schema = self.default_query_schema(cx, connection_index, database.as_deref());
+                (database, schema)
+            }
+        };
         self.open_query_with(Some(connection_index), database, schema, cx);
     }
 
@@ -4059,6 +4091,8 @@ mod tests {
                 .and_then(|combo| combo.read(cx).active_value(cx));
             assert_eq!(shown, None, "the schema combo shows its placeholder");
 
+            // Picking a schema node in the tree shows the Objects pane, leaving the query page.
+            app.active_query = None;
             app.tree_pane.update(cx, |tree, _| {
                 tree.selected = Some("schema-0-0-app".into());
             });
@@ -4066,6 +4100,95 @@ mod tests {
             app.sync_query_combos(cx);
             assert_eq!(app.queries.len(), 2);
             assert_eq!(app.queries[1].schema.as_deref(), Some("app"));
+        });
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    /// A new query inherits the active query page's connection, database and schema, even when
+    /// the connection tree still points somewhere else; with no active query page the tree
+    /// selection keeps deciding as before.
+    #[gpui_kit::test]
+    fn a_new_query_inherits_the_active_query_tabs_target(cx: &mut gpui::TestAppContext) {
+        let path = std::env::temp_dir().join(format!(
+            "rustgrid-query-inherit-{}-{}",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let config = Arc::new(ConfigStore::with_root(&path));
+        let mut registry = DriverRegistry::new();
+        registry.register(Arc::new(PostgresDriver::new()));
+        let app = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.new(|cx| AppView::new(Arc::new(registry), config, Arc::new(Runtime::new()), cx))
+        });
+        app.update(cx, |app, cx| {
+            app.connections.push(postgres_node());
+            let mut other = postgres_node();
+            other.profile.id = "pg2".into();
+            other.profile.name = "pg2".into();
+            app.connections.push(other);
+            app.tree_pane.update(cx, |tree, _| {
+                tree.selected = Some("schema-0-0-app".into());
+            });
+
+            app.open_query_with(Some(1), Some("otherdb".into()), Some("sales".into()), cx);
+            assert_eq!(app.active_query, Some(0));
+
+            app.open_new_query(cx);
+            assert_eq!(app.queries.len(), 2);
+            assert_eq!(app.queries[1].connection_index, Some(1));
+            assert_eq!(app.queries[1].database.as_deref(), Some("otherdb"));
+            assert_eq!(app.queries[1].schema.as_deref(), Some("sales"));
+
+            app.active_query = None;
+            app.open_new_query(cx);
+            assert_eq!(app.queries.len(), 3);
+            assert_eq!(app.queries[2].connection_index, Some(0));
+            assert_eq!(app.queries[2].database.as_deref(), Some("mydb"));
+            assert_eq!(app.queries[2].schema.as_deref(), Some("app"));
+        });
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    /// The connection context menu's "New Query" only inherits the active query page's database
+    /// and schema when it targets the same connection; another connection uses its own defaults.
+    #[gpui_kit::test]
+    fn a_connection_new_query_inherits_only_a_matching_active_page(cx: &mut gpui::TestAppContext) {
+        let path = std::env::temp_dir().join(format!(
+            "rustgrid-query-conn-inherit-{}-{}",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let config = Arc::new(ConfigStore::with_root(&path));
+        let mut registry = DriverRegistry::new();
+        registry.register(Arc::new(PostgresDriver::new()));
+        let app = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.new(|cx| AppView::new(Arc::new(registry), config, Arc::new(Runtime::new()), cx))
+        });
+        app.update(cx, |app, cx| {
+            app.connections.push(postgres_node());
+            let mut other = postgres_node();
+            other.profile.id = "pg2".into();
+            other.profile.name = "pg2".into();
+            app.connections.push(other);
+            app.tree_pane.update(cx, |tree, _| {
+                tree.selected = Some("schema-0-0-app".into());
+            });
+
+            app.open_query_with(Some(1), Some("otherdb".into()), Some("sales".into()), cx);
+
+            app.open_new_query_for_connection(1, cx);
+            assert_eq!(app.queries.len(), 2);
+            assert_eq!(app.queries[1].connection_index, Some(1));
+            assert_eq!(app.queries[1].database.as_deref(), Some("otherdb"));
+            assert_eq!(app.queries[1].schema.as_deref(), Some("sales"));
+
+            app.open_new_query_for_connection(0, cx);
+            assert_eq!(app.queries.len(), 3);
+            assert_eq!(app.queries[2].connection_index, Some(0));
+            assert_eq!(app.queries[2].database.as_deref(), Some("mydb"));
+            assert_eq!(app.queries[2].schema.as_deref(), Some("app"));
         });
         let _ = std::fs::remove_dir_all(path);
     }
