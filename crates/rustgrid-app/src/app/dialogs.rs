@@ -106,6 +106,8 @@ impl AppView {
             Some(DialogKind::NewKey)
         } else if self.key_ttl_dialog.is_some() {
             Some(DialogKind::KeyTtl)
+        } else if self.mcp.approval().is_some() {
+            Some(DialogKind::McpApproval)
         } else if self.error_dialog.is_some() {
             Some(DialogKind::Error)
         } else if self.delete_confirm.is_some() {
@@ -145,8 +147,98 @@ impl AppView {
             Some(DialogKind::ExportChoice) => self.open_export_choice_dialog(window, cx),
             Some(DialogKind::NewKey) => self.open_new_key_dialog(window, cx),
             Some(DialogKind::KeyTtl) => self.open_key_ttl_dialog(window, cx),
+            Some(DialogKind::McpApproval) => self.open_mcp_approval_dialog(window, cx),
             None => {}
         }
+    }
+
+    fn open_mcp_approval_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some((id, snapshot)) = self.mcp.approval() else {
+            return;
+        };
+        let connection_name = self
+            .mcp_connection_index(&snapshot.connection_id)
+            .and_then(|index| self.connections.get(index))
+            .map(|node| node.profile.name.clone())
+            .unwrap_or_default();
+        let app = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let theme = app.read(cx).theme;
+            let approve = app.downgrade();
+            let reject = app.downgrade();
+            let close = app.downgrade();
+            let connection_name = connection_name.clone();
+            let database = snapshot.database.clone().unwrap_or_default();
+            let schema = snapshot.schema.clone().unwrap_or_default();
+            let sql = snapshot.sql.clone();
+            let close_id = id.clone();
+            dialog
+                .entrance(DIALOG_ENTRANCE)
+                .title(t!("mcp.approval.title").to_string())
+                .centered()
+                .content(move |content, _window, _cx| {
+                    content.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .max_h(px(460.0))
+                            .child(format!(
+                                "{}: {}",
+                                t!("mcp.approval.connection"),
+                                connection_name.clone()
+                            ))
+                            .child(format!(
+                                "{}: {}",
+                                t!("mcp.approval.database"),
+                                database.clone()
+                            ))
+                            .child(format!("{}: {}", t!("mcp.approval.schema"), schema.clone()))
+                            .child(
+                                div()
+                                    .id("mcp-approval-sql")
+                                    .max_h(px(340.0))
+                                    .overflow_y_scroll()
+                                    .child(SelectableText::new(
+                                        "mcp-approval-sql-text",
+                                        sql.clone(),
+                                    )),
+                            ),
+                    )
+                })
+                .footer(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(ui::button(
+                            "mcp-reject",
+                            t!("mcp.approval.reject").to_string(),
+                            ButtonKind::Normal,
+                            theme,
+                            move |_, _, cx| {
+                                let _ =
+                                    reject.update(cx, |app, cx| app.answer_mcp_approval(false, cx));
+                            },
+                        ))
+                        .child(ui::button(
+                            "mcp-approve",
+                            t!("mcp.approval.approve").to_string(),
+                            ButtonKind::Default,
+                            theme,
+                            move |_, _, cx| {
+                                let _ =
+                                    approve.update(cx, |app, cx| app.answer_mcp_approval(true, cx));
+                            },
+                        )),
+                )
+                .button_props(DialogButtonProps::default().show_cancel(false))
+                .on_close(move |_, _, cx| {
+                    let _ = close.update(cx, |app, cx| {
+                        app.reject_mcp_approval(&close_id, cx);
+                    });
+                })
+        });
     }
 
     fn open_error_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {

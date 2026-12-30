@@ -1,7 +1,9 @@
 # MCP de RustGrid: análisis y propuesta
 
-Estado: fase 1 en desarrollo. `rustgrid-server` ya ofrece el transporte `bridge`/`mcp`; la
-integración con RustGrid y las herramientas MCP todavía no están implementadas.
+Estado: fase 1 en desarrollo. `rustgrid-server` ya ofrece el transporte `bridge`/`mcp` y RustGrid
+ya incorpora el servidor de herramientas de la aplicación, permisos por conexión y aprobación de
+sentencias de escritura. Falta conectar ambos extremos por SSH y mostrar el indicador y los
+comandos de instalación en la interfaz.
 
 ## Objetivo
 
@@ -100,11 +102,14 @@ RustGrid mostrará estos comandos listos para copiar.
   rechaza enlaces simbólicos y sockets activos, y transporta tramas versionadas de hasta 1 MiB.
 - `rustgrid-server mcp` conecta stdio MCP al socket. Si no existe, responde con un error JSON-RPC
   explicando que RustGrid debe estar abierto. `stdio` conserva su comportamiento anterior.
-- Falta que RustGrid abra el bridge por SSH, publique las herramientas y aplique permisos y
-  aprobaciones. Hasta entonces no hay herramientas MCP utilizables ni el indicador de conexión.
-- Se revisó `rmcp` 3.17.1: licencia Apache-2.0 y MSRV 1.88, compatible con RustGrid. Aún no se
-  integra porque el servidor de herramientas de la aplicación no está implementado; no hay una
-  medición de tamaño del binario de RustGrid.
+- RustGrid publica las 13 herramientas de la aplicación mediante `rmcp` 3.17.1. Cada conexión se
+  habilita por separado; las consultas se abren en pestañas visibles y las sentencias no clasificadas
+  como solo lectura esperan aprobación en la aplicación.
+- Falta que RustGrid abra el bridge por SSH y muestre el indicador de conexión y los comandos de
+  instalación. Hasta entonces no hay conexión MCP remota utilizable desde el servidor.
+- `rmcp` 3.17.1 tiene licencia Apache-2.0 y MSRV 1.88, compatible con RustGrid. El binario release
+  todavía no se ha medido; el árbol de dependencias de producción contiene cuatro paquetes en el
+  subárbol MCP (`rmcp`, `rmcp-macros`, `pastey` y `unicode-general-category`).
 - La fase depende de `camilogato/feature-remote-ssh-server`, `-sql-editor`, `-query-library` y
   `-workspaces`.
 
