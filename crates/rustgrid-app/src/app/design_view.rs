@@ -2617,19 +2617,10 @@ impl TableDesignView {
                             {
                                 return;
                             }
-                            let (dx, dy) = match event.delta {
-                                ScrollDelta::Lines(delta) => {
-                                    (delta.x * DESIGN_ROW_HEIGHT, delta.y * DESIGN_ROW_HEIGHT)
-                                }
-                                ScrollDelta::Pixels(delta) => {
-                                    (f32::from(delta.x), f32::from(delta.y))
-                                }
-                            };
-                            if dx == 0.0 && dy == 0.0 {
-                                return;
-                            }
                             let consumed = weak
-                                .update(cx, |view, cx| view.design_scroll(dx, dy, cx))
+                                .update(cx, |view, cx| {
+                                    view.design_scroll(event.delta, event.touch_phase, cx)
+                                })
                                 .unwrap_or(false);
                             if consumed {
                                 cx.stop_propagation();
@@ -3589,7 +3580,17 @@ impl TableDesignView {
     /// bring it into view through `scroll_to_item`, which is the only scrolling a uniform list
     /// performs — and is exactly what the table grid's wheel does. `dx` pans the columns through the
     /// plain scroll handle of the surrounding container.
-    pub(super) fn design_scroll(&mut self, dx: f32, dy: f32, cx: &mut Context<'_, Self>) -> bool {
+    pub(super) fn design_scroll(
+        &mut self,
+        delta: ScrollDelta,
+        touch_phase: TouchPhase,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        // Trackpad swipe: one gesture moves only its dominant axis, so the small cross-axis
+        // component of a vertical scroll cannot pan the columns (and a horizontal swipe cannot
+        // walk the selected row).
+        let locked = self.wheel_axis.apply(delta, DESIGN_ROW_HEIGHT, touch_phase);
+        let (dx, dy) = (locked.dx, locked.dy);
         let mut consumed = false;
         if dy != 0.0 {
             consumed = self.wheel_selected_row(dy, cx);
@@ -3612,7 +3613,7 @@ impl TableDesignView {
         if consumed {
             cx.notify();
         }
-        consumed
+        consumed || locked.claimed
     }
 
     /// Move the active tab's row selection by one row — towards the first row for a positive

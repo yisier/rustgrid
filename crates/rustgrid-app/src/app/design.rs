@@ -1061,6 +1061,9 @@ pub(super) struct TableDesignView {
 
     pub(super) hscroll: ScrollHandle,
     pub(super) hscroll_grab: Option<f32>,
+    /// Axis lock for the designer grids' trackpad/wheel gesture: one gesture scrolls either rows
+    /// or columns, never both.
+    pub(super) wheel_axis: scroll_axis::ScrollAxisLock,
     pub(super) list_scroll: UniformListScrollHandle,
     pub(super) vscroll_grab: Option<f32>,
     /// Widths the user dragged in this designer window, keyed by grid and stable column id.
@@ -1407,6 +1410,7 @@ impl TableDesignView {
             comment_input,
             hscroll: ScrollHandle::new(),
             hscroll_grab: None,
+            wheel_axis: Default::default(),
             list_scroll: UniformListScrollHandle::new(),
             vscroll_grab: None,
             design_column_widths: BTreeMap::new(),

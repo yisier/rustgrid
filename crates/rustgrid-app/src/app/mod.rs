@@ -13,9 +13,9 @@ use gpui::{
     ListHorizontalSizingBehavior, Menu, MenuItem, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, Point, Render, Resource, ScrollDelta,
     ScrollEvent, ScrollHandle, ScrollStrategy, SharedString, Stateful, StyledText, Subscription,
-    Svg, TextLayout, UniformListScrollHandle, WeakEntity, Window, WindowBounds, WindowHandle,
-    WindowId, WindowOptions, canvas, deferred, div, img, prelude::*, px, relative, rgb, rgba, size,
-    svg, uniform_list,
+    Svg, TextLayout, TouchPhase, UniformListScrollHandle, WeakEntity, Window, WindowBounds,
+    WindowHandle, WindowId, WindowOptions, canvas, deferred, div, img, prelude::*, px, relative,
+    rgb, rgba, size, svg, uniform_list,
 };
 use rustgrid_config::{
     AppSettings, ConfigStore, ConnectionGroup, DEFAULT_EDITOR_FONT_SIZE, FieldLayout, GroupEntry,
@@ -2035,6 +2035,9 @@ struct GridView {
     /// translation while a field is frozen, because GPUI moves the whole tracked subtree and the
     /// frozen columns must stay put; this offset drives the clipped scrollable column group.
     column_scroll: f32,
+    /// Axis lock for the table grid's trackpad/wheel gesture: one gesture scrolls either rows
+    /// or columns, never both.
+    wheel_axis: scroll_axis::ScrollAxisLock,
     list_scroll: UniformListScrollHandle,
     vscroll_grab: Option<f32>,
     focus: FocusHandle,
@@ -2128,6 +2131,8 @@ struct GridView {
     document_view_list_scroll: UniformListScrollHandle,
     /// Horizontal pan (px) of every line's text; the line-number gutter stays put.
     document_view_hscroll: f32,
+    /// Axis lock for the JSON viewer's trackpad/wheel gesture.
+    document_view_wheel_axis: scroll_axis::ScrollAxisLock,
     /// Vertical/horizontal scrollbar thumb being dragged, with the pointer grab offset.
     document_view_vscroll_grab: Option<f32>,
     document_view_hscroll_grab: Option<f32>,
@@ -3589,6 +3594,7 @@ mod routine;
 mod routine_view;
 mod runsql;
 mod script;
+mod scroll_axis;
 mod sequence;
 mod sidebar;
 mod sql_completion;

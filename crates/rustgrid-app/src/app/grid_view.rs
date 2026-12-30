@@ -120,6 +120,7 @@ impl GridView {
             hscroll: ScrollHandle::new(),
             hscroll_grab: None,
             column_scroll: 0.0,
+            wheel_axis: Default::default(),
             list_scroll: UniformListScrollHandle::new(),
             vscroll_grab: None,
             focus: cx.focus_handle(),
@@ -165,6 +166,7 @@ impl GridView {
             document_view_max_columns: 0,
             document_view_list_scroll: UniformListScrollHandle::new(),
             document_view_hscroll: 0.0,
+            document_view_wheel_axis: Default::default(),
             document_view_vscroll_grab: None,
             document_view_hscroll_grab: None,
             document_view_hscroll_track: Rc::new(RefCell::new(Bounds::default())),
@@ -1557,38 +1559,36 @@ impl Render for GridView {
                                     }
                                     return;
                                 }
-                                let (dx, dy) = match event.delta {
-                                    ScrollDelta::Lines(delta) => {
-                                        (delta.x * GRID_ROW_HEIGHT, delta.y * GRID_ROW_HEIGHT)
-                                    }
-                                    ScrollDelta::Pixels(delta) => {
-                                        (f32::from(delta.x), f32::from(delta.y))
-                                    }
-                                };
-                                if dx == 0.0 && dy == 0.0 {
-                                    return;
-                                }
+                                let delta = event.delta;
+                                let touch_phase = event.touch_phase;
                                 let position = event.position;
                                 let consumed = weak
                                     .update(cx, |this, cx| {
                                         // A horizontal trackpad swipe pans the columns; the
-                                        // vertical wheel keeps driving vertical scrolling. A
-                                        // horizontal gesture is claimed even when the columns
-                                        // cannot pan any further: the row list scrolls on one
-                                        // axis only and gpui maps a delta with no room on its
-                                        // axis onto the other, so letting such an event bubble
-                                        // made a swipe past the last column roll the rows
-                                        // instead of doing nothing. A vertical delta is left to
-                                        // bubble as before, so the wheel still reaches the list
-                                        // when the selection cannot move.
-                                        let horizontal = dx != 0.0;
-                                        if horizontal {
-                                            this.scroll_grid_columns(dx, cx);
+                                        // vertical wheel keeps driving vertical scrolling. The
+                                        // axis lock makes one trackpad gesture move only its
+                                        // dominant axis, so the horizontal drift of a vertical
+                                        // swipe cannot pan the columns (and vice versa). The
+                                        // cross-axis delta is dropped and the event is still
+                                        // claimed, because the row list scrolls on one axis only
+                                        // and gpui maps a delta with no room on its axis onto the
+                                        // other.
+                                        let locked = this.wheel_axis.apply(
+                                            delta,
+                                            GRID_ROW_HEIGHT,
+                                            touch_phase,
+                                        );
+                                        if locked.dx == 0.0 && locked.dy == 0.0 && !locked.claimed {
+                                            return false;
                                         }
-                                        let vertical = dy != 0.0
-                                            && this.scroll_grid_selection(position, dy, cx);
+                                        let horizontal = locked.dx != 0.0;
+                                        if horizontal {
+                                            this.scroll_grid_columns(locked.dx, cx);
+                                        }
+                                        let vertical = locked.dy != 0.0
+                                            && this.scroll_grid_selection(position, locked.dy, cx);
                                         let consumed = horizontal || vertical;
-                                        if consumed {
+                                        if consumed || locked.claimed {
                                             cx.stop_propagation();
                                         }
                                         consumed
