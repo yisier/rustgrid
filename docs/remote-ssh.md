@@ -25,6 +25,18 @@ driver runs on the host, so it reaches databases that only that host can see.
    details.
 4. Connect. On first use the program is copied to the remote host (see below).
 
+## Share one server between connections
+
+A workspace can hold the SSH settings, so its connections do not repeat them:
+
+1. Open **Manage workspaces**, edit the workspace and turn on **SSH server for this workspace**.
+2. In a connection of that workspace, turn on **Run on a remote server (SSH)** and choose
+   **From workspace …** in the **Remote Server** tab. A connection can always keep its own settings.
+
+A change in the workspace applies to those connections the next time they connect. If the workspace's
+SSH settings are turned off, they fail to connect instead of running on your computer. Deleting the
+workspace copies its SSH settings into them.
+
 ## Authentication
 
 RustGrid uses the same `ssh` client and configuration as your terminal:
@@ -34,7 +46,7 @@ RustGrid uses the same `ssh` client and configuration as your terminal:
 - **Key file**: pass the private key path. Use a key with a passphrase if possible.
 - **Password or key passphrase**: typed in the connection form. With *Remember password* on it is kept in
   RustGrid's encrypted secret store, never in the connection profile, and it is never sent to the
-  remote program.
+  remote program. The password of a workspace is always kept there.
 
 The first connection to an unknown host records its key in `known_hosts`, unless your SSH
 configuration is stricter. A host whose key changed is refused.

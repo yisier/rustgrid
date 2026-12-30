@@ -180,6 +180,10 @@ pub struct ConnectionOptions {
 pub struct RemoteOptions {
     #[serde(default)]
     pub enabled: bool,
+    /// Take the settings from this workspace of the app instead of the fields below, which are kept.
+    /// The app replaces it with the workspace's settings before it connects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
     /// Host name, address, or an alias from the user's `~/.ssh/config`.
     #[serde(default)]
     pub host: String,
@@ -208,6 +212,7 @@ impl std::fmt::Debug for RemoteOptions {
         formatter
             .debug_struct("RemoteOptions")
             .field("enabled", &self.enabled)
+            .field("workspace_id", &self.workspace_id)
             .field("host", &self.host)
             .field("port", &self.port)
             .field("username", &self.username)

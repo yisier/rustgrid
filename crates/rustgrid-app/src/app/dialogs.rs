@@ -1208,7 +1208,15 @@ impl AppView {
                     {
                         input.update(cx, |input, cx| input.focus_state(window, cx));
                     }
-                    content.child(body)
+                    // The SSH fields make it taller than a small window.
+                    let height = (window.viewport_size().height - px(180.0)).max(px(200.0));
+                    content.child(
+                        div()
+                            .id("workspace-dialog-body")
+                            .max_h(height)
+                            .overflow_y_scroll()
+                            .child(body),
+                    )
                 })
                 .footer(
                     dialog_footer()
@@ -1557,9 +1565,50 @@ impl AppView {
                 }))
             }));
         }
+        if self.workspace_ssh_inputs.is_none()
+            && let Some(ssh) = self
+                .workspace_dialog
+                .as_ref()
+                .map(|state| state.ssh.clone())
+        {
+            self.workspace_ssh_inputs =
+                Some(self.remote_inputs(connection_form::RemoteOwner::Workspace, ssh, cx));
+        }
         let Some(state) = self.workspace_dialog.as_ref() else {
             return div().into_any_element();
         };
+        let ssh_on = state.ssh.enabled;
+        let mut ssh = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .id("workspace-ssh")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .text_size(px(12.0))
+                    .child(ui::checkbox_box(ssh_on, theme))
+                    .child(t!("workspace.ssh_enable").to_string())
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_workspace_ssh(cx))),
+            )
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme.text_muted))
+                    .child(t!("workspace.ssh_hint").to_string()),
+            );
+        if ssh_on && let Some(inputs) = self.workspace_ssh_inputs.as_ref() {
+            ssh = ssh.child(self.remote_fields(
+                connection_form::RemoteOwner::Workspace,
+                inputs,
+                state.ssh_host_missing,
+                None,
+                cx,
+            ));
+        }
         let search = state.search.to_lowercase();
         let selected = state.connection_ids.clone();
         let connections = self
@@ -1580,7 +1629,7 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_1()
-            .max_h(px(260.0))
+            .max_h(px(if ssh_on { 140.0 } else { 260.0 }))
             .overflow_y_scroll();
         for (id, name) in connections {
             let checked = selected.contains(&id);
@@ -1653,6 +1702,7 @@ impl AppView {
                             .child(t!("workspace.connection_help").to_string()),
                     ),
             )
+            .child(ssh)
             .into_any_element()
     }
 

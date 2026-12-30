@@ -1,3 +1,4 @@
+use rustgrid_core::RemoteOptions;
 use serde::{Deserialize, Serialize};
 
 /// One independently selectable collection of saved connections and SQL scripts.
@@ -10,6 +11,10 @@ pub struct Workspace {
     pub connection_ids: Vec<String>,
     #[serde(default)]
     pub scripts: Vec<WorkspaceScript>,
+    /// The SSH host its connections can run on. Its secret lives in `secrets.json` under
+    /// `<workspace id>#ssh`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<RemoteOptions>,
 }
 
 /// Optional connection context remembered for a script in a workspace.

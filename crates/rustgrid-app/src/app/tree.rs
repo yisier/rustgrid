@@ -437,7 +437,7 @@ impl AppView {
     }
 
     pub(super) fn persist_secrets(&mut self, cx: &mut Context<'_, Self>) {
-        let secrets: BTreeMap<String, String> = self
+        let mut secrets: BTreeMap<String, String> = self
             .connections
             .iter()
             .filter(|node| node.password_saved)
@@ -455,6 +455,20 @@ impl AppView {
                 entries
             })
             .collect();
+        if self.workspace_config_writable {
+            secrets.extend(self.workspaces.workspaces.iter().filter_map(|workspace| {
+                let secret = workspace.ssh.as_ref()?.secret.clone();
+                (!secret.is_empty())
+                    .then(|| (crate::form::remote_secret_key(&workspace.id), secret))
+            }));
+        } else if let Ok(saved) = self.config.load_secrets() {
+            // The workspaces could not be read, so their secrets are not held here: keep them.
+            secrets.extend(
+                saved
+                    .into_iter()
+                    .filter(|(key, _)| key.starts_with(workspaces_view::WORKSPACE_ID_PREFIX)),
+            );
+        }
         if let Err(error) = self.config.save_secrets(&secrets) {
             self.warn_persist("passwords", error, cx);
         }
@@ -477,6 +491,15 @@ impl AppView {
             .connections
             .get(index)
             .and_then(|node| node.password.clone());
+        let profile = match self.resolve_remote(profile) {
+            Ok(profile) => profile,
+            Err(message) => {
+                self.disconnect(index, cx);
+                self.error_dialog = Some(message);
+                cx.notify();
+                return;
+            }
+        };
 
         let Some(driver) = self.registry.get(&profile.driver) else {
             let message = t!("error.driver_missing").to_string();

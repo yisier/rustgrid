@@ -4,15 +4,19 @@ use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Context, Entity, WeakEntity};
 use rustgrid_config::{Workspace, WorkspacesFile};
+use rustgrid_core::{ConnectionProfile, RemoteOptions};
 
 use super::{
-    AppView,
+    AppView, ToastKind,
     ui::{ComboBox, ComboOption},
 };
-use crate::theme::Theme;
+use crate::{session::ConnectionStatus, theme::Theme};
 
 /// The picker value of "All connections"; workspace ids are never empty.
 const ALL_CONNECTIONS: &str = "";
+
+/// How every workspace id starts, which also tells their secrets apart from the connections'.
+pub(super) const WORKSPACE_ID_PREFIX: &str = "workspace-";
 
 fn workspace_options(workspaces: &WorkspacesFile) -> Vec<ComboOption> {
     std::iter::once(ComboOption::new(
@@ -52,6 +56,9 @@ pub(super) struct WorkspaceDialog {
     pub(super) name: String,
     pub(super) connection_ids: BTreeSet<String>,
     pub(super) search: String,
+    /// The SSH settings being edited; saved only while `enabled`.
+    pub(super) ssh: RemoteOptions,
+    pub(super) ssh_host_missing: bool,
 }
 
 pub(super) struct WorkspaceDeleteConfirm {
@@ -190,7 +197,10 @@ impl AppView {
             name: String::new(),
             connection_ids: BTreeSet::new(),
             search: String::new(),
+            ssh: RemoteOptions::default(),
+            ssh_host_missing: false,
         });
+        self.workspace_ssh_inputs = None;
         cx.notify();
     }
 
@@ -203,7 +213,10 @@ impl AppView {
             name: workspace.name.clone(),
             connection_ids: workspace.connection_ids.iter().cloned().collect(),
             search: String::new(),
+            ssh: workspace.ssh.clone().unwrap_or_default(),
+            ssh_host_missing: false,
         });
+        self.workspace_ssh_inputs = None;
         self.workspace_name_input = None;
         self.workspace_search_input = None;
         cx.notify();
@@ -252,10 +265,52 @@ impl AppView {
         }
     }
 
+    pub(super) fn toggle_workspace_ssh(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(dialog) = self.workspace_dialog.as_mut() {
+            dialog.ssh.enabled = !dialog.ssh.enabled;
+            dialog.ssh_host_missing = false;
+            cx.notify();
+        }
+    }
+
+    /// `profile` with the SSH settings it runs with: when it takes them from a workspace, that
+    /// workspace's. Everything that opens a connection goes through here. A workspace without
+    /// settings is an error, because connecting from this machine instead could reach another
+    /// database.
+    pub(super) fn resolve_remote(
+        &self,
+        mut profile: ConnectionProfile,
+    ) -> Result<ConnectionProfile, String> {
+        let remote = &mut profile.settings.remote;
+        if remote.enabled
+            && let Some(id) = remote.workspace_id.as_deref()
+        {
+            *remote = self
+                .workspaces
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.id == id)
+                .and_then(|workspace| workspace.ssh.clone())
+                .ok_or_else(|| t!("form.remote.workspace_missing").to_string())?;
+        }
+        Ok(profile)
+    }
+
+    fn uses_workspace_ssh(profile: &ConnectionProfile, workspace_id: &str) -> bool {
+        let remote = &profile.settings.remote;
+        remote.enabled && remote.workspace_id.as_deref() == Some(workspace_id)
+    }
+
     pub(super) fn save_workspace_dialog(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(dialog) = self.workspace_dialog.as_ref() else {
+        let Some(dialog) = self.workspace_dialog.as_mut() else {
             return;
         };
+        if dialog.ssh.enabled && dialog.ssh.host.is_empty() {
+            dialog.ssh_host_missing = true;
+            cx.notify();
+            return;
+        }
+        let ssh = dialog.ssh.enabled.then(|| dialog.ssh.clone());
         let name = dialog.name.trim().to_string();
         let edit_id = dialog.edit_id.clone();
         let requested_ids = dialog.connection_ids.clone();
@@ -293,20 +348,57 @@ impl AppView {
                 name,
                 connection_ids,
                 scripts: Vec::new(),
+                ssh,
             });
             self.workspaces.active_workspace_id = Some(id);
             self.workspace_dialog = None;
-            self.persist_workspaces(cx);
+            if self.persist_workspaces(cx) {
+                self.persist_secrets(cx);
+            }
             self.notify_workspace_views(cx);
             cx.notify();
             return;
         };
         existing.name = name;
         existing.connection_ids = connection_ids;
+        let ssh_changed = existing.ssh != ssh;
+        existing.ssh = ssh;
         self.workspace_dialog = None;
-        self.persist_workspaces(cx);
+        if self.persist_workspaces(cx) && ssh_changed {
+            self.persist_secrets(cx);
+            self.reconcile_mcp_bridges();
+            if self.connections.iter().any(|node| {
+                matches!(node.status, ConnectionStatus::Connected(_))
+                    && Self::uses_workspace_ssh(&node.profile, &id)
+            }) {
+                self.toast(ToastKind::Info, t!("workspace.ssh_changed").to_string(), cx);
+            }
+        }
         self.notify_workspace_views(cx);
         cx.notify();
+    }
+
+    /// Connections that used the workspace's SSH settings get a copy, so they keep working.
+    fn keep_ssh_of_deleted_workspace(&mut self, id: &str) {
+        let Some(ssh) = self
+            .workspaces
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.id == id)
+            .and_then(|workspace| workspace.ssh.clone())
+        else {
+            return;
+        };
+        for node in &mut self.connections {
+            if Self::uses_workspace_ssh(&node.profile, id) {
+                node.profile.settings.remote = ssh.clone();
+                // Saving the SSH secret also saves the database password, which stays the user's
+                // choice when there is one.
+                if node.password.is_none() && !ssh.secret.is_empty() {
+                    node.password_saved = true;
+                }
+            }
+        }
     }
 
     pub(super) fn cancel_workspace_dialog(&mut self, cx: &mut Context<'_, Self>) {
@@ -370,13 +462,18 @@ impl AppView {
                 }
             }
         }
+        self.keep_ssh_of_deleted_workspace(&confirm.id);
         self.workspaces
             .workspaces
             .retain(|workspace| workspace.id != confirm.id);
         if self.workspaces.active_workspace_id.as_deref() == Some(confirm.id.as_str()) {
             self.workspaces.active_workspace_id = None;
         }
-        self.persist_workspaces(cx);
+        // The connections first: they must not be left naming a workspace that is gone.
+        self.persist_profiles(cx);
+        if self.persist_workspaces(cx) {
+            self.persist_secrets(cx);
+        }
         self.notify_workspace_views(cx);
         cx.notify();
     }
@@ -389,7 +486,7 @@ fn new_workspace_id() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    format!("workspace-{timestamp}-{serial}")
+    format!("{WORKSPACE_ID_PREFIX}{timestamp}-{serial}")
 }
 
 #[cfg(test)]
@@ -520,6 +617,119 @@ mod tests {
             app.open_saved_query(index, cx);
             assert_eq!(app.queries.last().expect("tab").connection_index, None);
             assert!(app.error_dialog.is_some());
+        });
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    fn ssh_host(host: &str, secret: &str) -> RemoteOptions {
+        RemoteOptions {
+            enabled: true,
+            host: host.into(),
+            secret: secret.into(),
+            ..Default::default()
+        }
+    }
+
+    fn host_of(app: &AppView, index: usize) -> Result<String, String> {
+        app.resolve_remote(app.connections[index].profile.clone())
+            .map(|profile| profile.settings.remote.host)
+    }
+
+    fn reopen(path: &std::path::Path, cx: &mut gpui::TestAppContext) -> Entity<AppView> {
+        let config = Arc::new(ConfigStore::with_root(path));
+        cx.update(|cx| {
+            cx.new(|cx| {
+                AppView::new(
+                    Arc::new(DriverRegistry::new()),
+                    config,
+                    Arc::new(Runtime::new()),
+                    cx,
+                )
+            })
+        })
+    }
+
+    #[gpui_kit::test]
+    fn a_connection_can_run_with_the_ssh_settings_of_its_workspace(cx: &mut gpui::TestAppContext) {
+        let (app, path) = app_with("ssh", cx);
+        app.update(cx, |app, cx| {
+            app.begin_workspace_create(cx);
+            app.set_workspace_name("Team".into(), cx);
+            app.toggle_workspace_connection("a", cx);
+            app.toggle_workspace_ssh(cx);
+            app.save_workspace_dialog(cx);
+            let dialog = app.workspace_dialog.as_mut().expect("the host is required");
+            assert!(dialog.ssh_host_missing);
+            dialog.ssh = ssh_host("team", "team-secret");
+            app.save_workspace_dialog(cx);
+            assert!(app.workspace_dialog.is_none());
+            let id = app.workspaces.active_workspace_id.clone().expect("active");
+
+            // "a" follows the workspace and keeps its own settings aside; "b" only has its own.
+            app.connections[0].profile.settings.remote = RemoteOptions {
+                workspace_id: Some(id),
+                ..ssh_host("own", "")
+            };
+            app.connections[1].profile.settings.remote = ssh_host("other", "");
+            assert_eq!(host_of(app, 0).as_deref(), Ok("team"));
+            assert_eq!(host_of(app, 1).as_deref(), Ok("other"));
+            app.persist_profiles(cx);
+        });
+        let file = std::fs::read_to_string(path.join("workspaces.json")).expect("saved");
+        assert!(!file.contains("team-secret"));
+
+        let app = reopen(&path, cx);
+        app.update(cx, |app, cx| {
+            let id = app.workspaces.workspaces[0].id.clone();
+            let remote = app
+                .resolve_remote(app.connections[0].profile.clone())
+                .expect("resolved")
+                .settings
+                .remote;
+            assert_eq!(remote, ssh_host("team", "team-secret"));
+
+            // An edit reaches the connection; switching the settings off never means "run here".
+            app.begin_workspace_edit(&id, cx);
+            app.workspace_dialog.as_mut().expect("dialog").ssh.host = "team2".into();
+            app.save_workspace_dialog(cx);
+            assert_eq!(host_of(app, 0).as_deref(), Ok("team2"));
+            app.begin_workspace_edit(&id, cx);
+            app.toggle_workspace_ssh(cx);
+            app.save_workspace_dialog(cx);
+            assert!(host_of(app, 0).is_err());
+            app.connect(0, cx);
+            assert!(app.error_dialog.take().is_some());
+            assert!(matches!(
+                app.connections[0].status,
+                ConnectionStatus::Disconnected
+            ));
+        });
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[gpui_kit::test]
+    fn deleting_a_workspace_leaves_its_ssh_settings_to_its_connections(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (app, path) = app_with("ssh-delete", cx);
+        app.update(cx, |app, cx| {
+            let id = create(app, "Team", &["a"], cx);
+            app.workspaces.workspaces[0].ssh = Some(ssh_host("team", "team-secret"));
+            app.connections[0].profile.settings.remote = RemoteOptions {
+                enabled: true,
+                workspace_id: Some(id.clone()),
+                ..Default::default()
+            };
+            app.request_workspace_delete(&id, cx);
+            app.confirm_workspace_delete(cx);
+        });
+        let app = reopen(&path, cx);
+        app.update(cx, |app, _| {
+            assert!(app.workspaces.workspaces.is_empty());
+            assert_eq!(
+                app.connections[0].profile.settings.remote,
+                ssh_host("team", "team-secret")
+            );
         });
         let _ = std::fs::remove_dir_all(path);
     }

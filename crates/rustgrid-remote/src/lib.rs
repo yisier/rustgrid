@@ -67,6 +67,11 @@ pub async fn connect(
     if !options.enabled {
         return driver.connect(config).await;
     }
+    if options.workspace_id.is_some() {
+        return Err(rustgrid_core::Error::Connection(
+            "the workspace's SSH settings were not applied".to_string(),
+        ));
+    }
     let connector = link::SshConnector {
         options: options.clone(),
         binary_dirs: BINARY_DIRS.get().cloned().unwrap_or_default(),

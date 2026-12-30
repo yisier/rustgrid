@@ -37,7 +37,8 @@ const DATABASES_FILE: &str = "databases.json";
 const SESSION_FILE: &str = "session.json";
 const SESSION_VERSION: u32 = 1;
 const WORKSPACES_FILE: &str = "workspaces.json";
-const WORKSPACES_VERSION: u32 = 1;
+/// 2: workspaces carry SSH settings, which an older version would drop on save.
+const WORKSPACES_VERSION: u32 = 2;
 /// The pointer kept in the OS configuration directory when the user data lives elsewhere. It
 /// cannot live in the data directory itself: the app has to find it before it can find anything
 /// else.
@@ -2191,12 +2192,14 @@ mod tests {
                         database: Some("db".into()),
                         schema: Some("schema".into()),
                     }],
+                    ssh: None,
                 },
                 Workspace {
                     id: "two".into(),
                     name: "Two".into(),
                     connection_ids: keys(&["same"]),
                     scripts: vec![],
+                    ssh: None,
                 },
             ],
         };
@@ -2275,6 +2278,7 @@ mod tests {
             name: "Keep me".into(),
             connection_ids: Vec::new(),
             scripts: Vec::new(),
+            ssh: None,
         };
         store
             .save_workspaces(&WorkspacesFile {

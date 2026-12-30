@@ -2779,6 +2779,7 @@ pub struct AppView {
     workspace_delete_confirm: Option<workspaces_view::WorkspaceDeleteConfirm>,
     workspace_name_input: Option<Entity<TextInput>>,
     workspace_search_input: Option<Entity<TextInput>>,
+    workspace_ssh_inputs: Option<connection_form::RemoteInputs>,
     /// The workspace picker above the connection tree's search box.
     workspace_combo: Entity<ComboBox>,
     /// The last session's tables not yet reopened (their connection is not connected yet), and
@@ -3800,7 +3801,7 @@ impl AppView {
         settings: AppSettings,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let (workspaces, workspace_config_writable, workspace_load_error) =
+        let (mut workspaces, workspace_config_writable, workspace_load_error) =
             match config.load_workspaces() {
                 Ok(file) => (file, true, None),
                 Err(error) => (
@@ -3810,6 +3811,14 @@ impl AppView {
                 ),
             };
         let secrets = config.load_secrets().unwrap_or_default();
+        for workspace in &mut workspaces.workspaces {
+            if let Some(ssh) = workspace.ssh.as_mut() {
+                ssh.secret = secrets
+                    .get(&crate::form::remote_secret_key(&workspace.id))
+                    .cloned()
+                    .unwrap_or_default();
+            }
+        }
         let data_dir = config.root().display().to_string();
         // 启动时恢复 owns every bit of restored tree state — the open connections/databases as well
         // as the expansion of connections, databases and groups. With it off, the tree starts
@@ -4328,6 +4337,7 @@ impl AppView {
             workspace_delete_confirm: None,
             workspace_name_input: None,
             workspace_search_input: None,
+            workspace_ssh_inputs: None,
             busy: None,
             grid_clipboard: Rc::new(RefCell::new(GridClipboard::default())),
             pending_toasts: Vec::new(),

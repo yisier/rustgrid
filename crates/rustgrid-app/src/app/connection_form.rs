@@ -57,6 +57,25 @@ pub(super) struct TunnelInputs {
     pub(super) key_path: Entity<TextInput>,
 }
 
+/// `user@host:port`, as far as they are set.
+fn remote_label(remote: &rustgrid_core::RemoteOptions) -> String {
+    let user = (!remote.username.is_empty()).then(|| format!("{}@", remote.username));
+    let port = remote.port.map(|port| format!(":{port}"));
+    format!(
+        "{}{}{}",
+        user.unwrap_or_default(),
+        remote.host,
+        port.unwrap_or_default()
+    )
+}
+
+/// Whose SSH settings a set of [`RemoteInputs`] edits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RemoteOwner {
+    Connection,
+    Workspace,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum RemoteField {
     Host,
@@ -843,6 +862,10 @@ impl AppView {
         let has_tunnel = form.pages.contains(&ConnectionPage::Tunnel);
         let remote_on = form.remote_enabled();
         let has_remote = form.pages.contains(&ConnectionPage::Remote);
+        let workspace_ssh = self
+            .form_workspaces()
+            .first()
+            .map(|workspace| workspace.id.clone());
         let mut row = div().flex().flex_row().items_center().gap_5();
         if has_tls {
             row = row.child(
@@ -924,6 +947,10 @@ impl AppView {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(form) = this.form.as_mut() {
                             form.settings.remote.enabled = !remote_on;
+                            // Nothing of its own yet: start from the workspace's settings.
+                            if !remote_on && form.settings.remote.host.is_empty() {
+                                form.settings.remote.workspace_id = workspace_ssh.clone();
+                            }
                             if remote_on && form.page == ConnectionPage::Remote {
                                 form.page = ConnectionPage::General;
                             }
@@ -943,12 +970,161 @@ impl AppView {
         row.into_any_element()
     }
 
+    /// The workspaces whose SSH settings the form offers: those with settings that hold this
+    /// connection (the active one first, which a new connection joins), and the one already chosen.
+    fn form_workspaces(&self) -> Vec<&rustgrid_config::Workspace> {
+        let id = self
+            .editing
+            .and_then(|index| self.connections.get(index))
+            .map(|node| node.profile.id.as_str());
+        let chosen = self
+            .form
+            .as_ref()
+            .and_then(|form| form.settings.remote.workspace_id.as_deref());
+        let active = self.workspaces.active_workspace_id.as_deref();
+        let mut found: Vec<_> = self
+            .workspaces
+            .workspaces
+            .iter()
+            .filter(|workspace| {
+                let member = match id {
+                    Some(id) => workspace.connection_ids.iter().any(|item| item == id),
+                    None => active == Some(workspace.id.as_str()),
+                };
+                workspace.ssh.is_some() && (member || chosen == Some(workspace.id.as_str()))
+            })
+            .collect();
+        found.sort_by_key(|workspace| active != Some(workspace.id.as_str()));
+        found
+    }
+
+    /// One choice of whose SSH settings the connection uses.
+    fn remote_source_row(
+        &self,
+        workspace_id: Option<String>,
+        label: String,
+        detail: Option<String>,
+        selected: bool,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        div()
+            .id(gpui::SharedString::from(format!(
+                "form-remote-source-{}",
+                workspace_id.as_deref().unwrap_or_default()
+            )))
+            .flex()
+            .items_center()
+            .gap_2()
+            .cursor_pointer()
+            .text_size(px(12.5))
+            .child(ui::radio_box(selected, theme))
+            .child(label)
+            .children(detail.map(|detail| div().text_color(rgb(theme.text_muted)).child(detail)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(form) = this.form.as_mut() {
+                    form.settings.remote.workspace_id = workspace_id.clone();
+                }
+                this.form_remote_errors = false;
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
     fn render_remote_page(&self, form: &ConnectionForm, cx: &mut Context<'_, Self>) -> AnyElement {
         let theme = self.theme;
         let Some(inputs) = self.form_remote_inputs.as_ref() else {
             return div().into_any_element();
         };
-        let error = self.form_remote_errors.then(|| {
+        let chosen = form.settings.remote.workspace_id.clone();
+        let muted = |text: String| {
+            div()
+                .text_size(px(12.0))
+                .text_color(rgb(theme.text_muted))
+                .child(text)
+        };
+        let choices: Vec<_> = self
+            .form_workspaces()
+            .into_iter()
+            .map(|workspace| {
+                (
+                    workspace.id.clone(),
+                    workspace.name.clone(),
+                    workspace.ssh.as_ref().map(remote_label),
+                )
+            })
+            .collect();
+        let missing = chosen
+            .as_ref()
+            .is_some_and(|chosen| !choices.iter().any(|(id, ..)| id == chosen));
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(muted(t!("form.remote.hint").to_string()));
+        if !choices.is_empty() || missing {
+            let mut sources = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(self.remote_source_row(
+                    None,
+                    t!("form.remote.source_own").to_string(),
+                    None,
+                    chosen.is_none(),
+                    cx,
+                ));
+            for (id, name, detail) in choices {
+                let selected = chosen.as_ref() == Some(&id);
+                sources = sources.child(self.remote_source_row(
+                    Some(id),
+                    t!("form.remote.source_workspace", name = name).to_string(),
+                    detail,
+                    selected,
+                    cx,
+                ));
+            }
+            page = page.child(form_field(
+                t!("form.remote.source").to_string(),
+                false,
+                None,
+                sources,
+                theme,
+            ));
+        }
+        if missing {
+            page = page.child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(theme.danger))
+                    .child(t!("form.remote.workspace_missing").to_string()),
+            );
+        } else if chosen.is_some() {
+            page = page.child(muted(t!("form.remote.workspace_hint").to_string()));
+        } else {
+            let save = self.save_password_row(form, theme, cx);
+            page = page.child(self.remote_fields(
+                RemoteOwner::Connection,
+                inputs,
+                self.form_remote_errors,
+                Some(save),
+                cx,
+            ));
+        }
+        page.into_any_element()
+    }
+
+    /// The SSH fields, in the connection window and in the workspace dialog.
+    pub(super) fn remote_fields(
+        &self,
+        owner: RemoteOwner,
+        inputs: &RemoteInputs,
+        host_missing: bool,
+        below_secret: Option<AnyElement>,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let error = host_missing.then(|| {
             div()
                 .text_size(px(12.0))
                 .text_color(rgb(theme.danger))
@@ -959,12 +1135,6 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_4()
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(rgb(theme.text_muted))
-                    .child(t!("form.remote.hint").to_string()),
-            )
             .child(form_field(
                 t!("form.remote.host").to_string(),
                 true,
@@ -995,7 +1165,7 @@ impl AppView {
                 t!("form.remote.key_path").to_string(),
                 false,
                 None,
-                self.remote_path_row(inputs.key_path.clone(), theme, cx),
+                self.remote_path_row(owner, inputs.key_path.clone(), theme, cx),
                 theme,
             ))
             .child(form_field(
@@ -1005,7 +1175,7 @@ impl AppView {
                 inputs.secret.clone(),
                 theme,
             ))
-            .child(self.save_password_row(form, theme, cx))
+            .children(below_secret)
             .child(form_field(
                 t!("form.remote.server_path").to_string(),
                 false,
@@ -1018,6 +1188,7 @@ impl AppView {
 
     fn remote_path_row(
         &self,
+        owner: RemoteOwner,
         input: Entity<TextInput>,
         theme: Theme,
         cx: &mut Context<'_, Self>,
@@ -1042,7 +1213,7 @@ impl AppView {
                     .text_size(px(12.5))
                     .hover(move |style| style.bg(rgb(theme.button_hover_bg)))
                     .child(t!("form.browse").to_string())
-                    .on_click(cx.listener(|this, _, _, cx| this.browse_remote_key(cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.browse_remote_key(owner, cx))),
             )
             .into_any_element()
     }
@@ -1396,6 +1567,15 @@ impl AppView {
                 _ => None,
             }
         });
+
+        let profile = match self.resolve_remote(profile) {
+            Ok(profile) => profile,
+            Err(message) => {
+                self.form_db_picker.error = Some(message);
+                cx.notify();
+                return;
+            }
+        };
 
         let driver = if reused.is_none() {
             let Some(driver) = self.registry.get(&profile.driver) else {
@@ -3253,11 +3433,17 @@ impl AppView {
     }
 
     pub(super) fn rebuild_remote_inputs(&mut self, cx: &mut Context<'_, Self>) {
-        self.form_remote_inputs = None;
-        let Some(form) = self.form.as_ref() else {
-            return;
-        };
-        let remote = form.settings.remote.clone();
+        let remote = self.form.as_ref().map(|form| form.settings.remote.clone());
+        self.form_remote_inputs =
+            remote.map(|remote| self.remote_inputs(RemoteOwner::Connection, remote, cx));
+    }
+
+    pub(super) fn remote_inputs(
+        &self,
+        owner: RemoteOwner,
+        remote: rustgrid_core::RemoteOptions,
+        cx: &mut Context<'_, Self>,
+    ) -> RemoteInputs {
         let weak = cx.weak_entity();
         let theme = self.theme;
         let make = |value: String,
@@ -3280,11 +3466,11 @@ impl AppView {
                     cx,
                 )
                 .on_change(Rc::new(move |text, _, cx| {
-                    let _ = weak.update(cx, |app, cx| app.set_remote_field(field, text, cx));
+                    let _ = weak.update(cx, |app, cx| app.set_remote_field(owner, field, text, cx));
                 }))
             })
         };
-        self.form_remote_inputs = Some(RemoteInputs {
+        RemoteInputs {
             host: make(
                 remote.host,
                 t!("form.remote.host_placeholder").to_string(),
@@ -3327,19 +3513,19 @@ impl AppView {
                 RemoteField::ServerPath,
                 cx,
             ),
-        });
+        }
     }
 
     pub(super) fn set_remote_field(
         &mut self,
+        owner: RemoteOwner,
         field: RemoteField,
         text: &str,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(form) = self.form.as_mut() else {
+        let Some(remote) = self.remote_options_mut(owner) else {
             return;
         };
-        let remote = &mut form.settings.remote;
         match field {
             RemoteField::Host => remote.host = text.trim().to_string(),
             // Out-of-range numbers become 0, which `ssh` refuses, instead of silently using 22.
@@ -3351,13 +3537,30 @@ impl AppView {
             RemoteField::Secret => remote.secret = text.to_string(),
             RemoteField::ServerPath => remote.server_path = text.trim().to_string(),
         }
-        if field == RemoteField::Host && !remote.host.trim().is_empty() {
-            self.form_remote_errors = false;
+        if field == RemoteField::Host && !remote.host.is_empty() {
+            match owner {
+                RemoteOwner::Connection => self.form_remote_errors = false,
+                RemoteOwner::Workspace => {
+                    if let Some(dialog) = self.workspace_dialog.as_mut() {
+                        dialog.ssh_host_missing = false;
+                    }
+                }
+            }
         }
         cx.notify();
     }
 
-    fn browse_remote_key(&mut self, cx: &mut Context<'_, Self>) {
+    fn remote_options_mut(
+        &mut self,
+        owner: RemoteOwner,
+    ) -> Option<&mut rustgrid_core::RemoteOptions> {
+        match owner {
+            RemoteOwner::Connection => self.form.as_mut().map(|form| &mut form.settings.remote),
+            RemoteOwner::Workspace => self.workspace_dialog.as_mut().map(|dialog| &mut dialog.ssh),
+        }
+    }
+
+    fn browse_remote_key(&mut self, owner: RemoteOwner, cx: &mut Context<'_, Self>) {
         let weak = cx.weak_entity();
         cx.spawn(async move |_, cx| {
             let Some(handle) = AsyncFileDialog::new()
@@ -3369,14 +3572,14 @@ impl AppView {
             };
             let path = handle.path().display().to_string();
             let _ = weak.update(cx, |app, cx| {
-                if let Some(form) = app.form.as_mut() {
-                    form.settings.remote.key_path = path.clone();
+                if let Some(remote) = app.remote_options_mut(owner) {
+                    remote.key_path = path.clone();
                 }
-                if let Some(input) = app
-                    .form_remote_inputs
-                    .as_ref()
-                    .map(|inputs| inputs.key_path.clone())
-                {
+                let inputs = match owner {
+                    RemoteOwner::Connection => app.form_remote_inputs.as_ref(),
+                    RemoteOwner::Workspace => app.workspace_ssh_inputs.as_ref(),
+                };
+                if let Some(input) = inputs.map(|inputs| inputs.key_path.clone()) {
                     input.update(cx, |input, cx| input.set_text(path, cx));
                 }
                 cx.notify();

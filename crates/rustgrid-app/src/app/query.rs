@@ -11,6 +11,8 @@ struct GroupQueryJob {
     /// An already-open connection; otherwise the job connects with the saved password.
     existing: Option<Arc<dyn Connection>>,
     profile: Option<rustgrid_core::ConnectionProfile>,
+    /// Why there is no profile to connect with.
+    profile_error: Option<String>,
     password: Option<String>,
     driver: Option<Arc<dyn rustgrid_core::Driver>>,
     dialect: rustgrid_core::DriverDialect,
@@ -1292,6 +1294,7 @@ impl AppView {
                     connection_id,
                     existing,
                     profile,
+                    profile_error,
                     password,
                     driver,
                     dialect,
@@ -1331,13 +1334,15 @@ impl AppView {
                         );
                     });
                     let Some(profile) = profile else {
+                        let message = profile_error
+                            .unwrap_or_else(|| t!("query.batch.connection_missing").to_string());
                         let _ = this.update(cx, |view, cx| {
                             view.batch_set_target_state(
                                 index,
                                 generation,
                                 target_index,
                                 BatchTargetState::Failed,
-                                Some(t!("query.batch.connection_missing").to_string()),
+                                Some(message),
                                 cx,
                             );
                         });
@@ -1582,6 +1587,7 @@ impl AppView {
                     connection_id: String::new(),
                     existing: None,
                     profile: None,
+                    profile_error: None,
                     password: None,
                     driver: None,
                     dialect: rustgrid_core::DriverDialect::default(),
@@ -1597,7 +1603,10 @@ impl AppView {
                     ConnectionStatus::Connected(connection) => Some(connection.clone()),
                     _ => None,
                 };
-                job.profile = Some(node.profile.clone());
+                match self.resolve_remote(node.profile.clone()) {
+                    Ok(profile) => job.profile = Some(profile),
+                    Err(message) => job.profile_error = Some(message),
+                }
                 job.password = node.password.clone();
                 job.driver = self.registry.get(&node.profile.driver);
                 job.dialect = self.driver_dialect(connection_index);

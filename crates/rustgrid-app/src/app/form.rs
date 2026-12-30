@@ -218,6 +218,15 @@ impl AppView {
             return;
         };
 
+        let settings = match self.resolve_remote(profile.clone()) {
+            Ok(resolved) => resolved.settings,
+            Err(message) => {
+                self.test_status = TestStatus::Failed(message);
+                cx.notify();
+                return;
+            }
+        };
+
         let generation = self.begin_test_attempt();
         cx.notify();
 
@@ -229,7 +238,7 @@ impl AppView {
             password: password.clone(),
             database: profile.database.clone(),
             options: profile.options.clone(),
-            settings: profile.settings.clone(),
+            settings,
         };
         let runtime = self.runtime.clone();
         let join =
@@ -312,6 +321,15 @@ impl AppView {
             return;
         };
 
+        let settings = match self.resolve_remote(profile.clone()) {
+            Ok(resolved) => resolved.settings,
+            Err(message) => {
+                self.test_status = TestStatus::Failed(message);
+                cx.notify();
+                return;
+            }
+        };
+
         let generation = self.begin_test_attempt();
         self.db_sql_anchor = 0;
         self.db_sql_cursor = 0;
@@ -325,7 +343,7 @@ impl AppView {
             password,
             database: profile.database.clone(),
             options: profile.options.clone(),
-            settings: profile.settings.clone(),
+            settings,
         };
         let runtime = self.runtime.clone();
         let join =
