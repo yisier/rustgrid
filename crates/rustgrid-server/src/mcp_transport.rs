@@ -5,68 +5,17 @@ use std::{
     path::PathBuf,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream},
     sync::{mpsc, oneshot},
 };
 
-pub const PROTOCOL_VERSION: u8 = 1;
-pub const MAX_FRAME: usize = 1_048_576;
-const HEADER_LEN: usize = 9;
+#[cfg(test)]
+use rustgrid_remote::bridge::PROTOCOL_VERSION;
+pub use rustgrid_remote::bridge::{Frame, read_frame, write_frame};
 
 /// How many messages may wait for an agent that is not reading before it is disconnected.
 const CLIENT_QUEUE: usize = 64;
-
-/// One MCP message of one agent. An empty payload means that agent is gone (from the bridge) or
-/// must be disconnected (from the application).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Frame {
-    pub client_id: u32,
-    pub payload: Vec<u8>,
-}
-
-pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Option<Frame>> {
-    let mut header = [0; HEADER_LEN];
-    match reader.read_exact(&mut header[..1]).await {
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(error) => return Err(error),
-    }
-    reader.read_exact(&mut header[1..]).await?;
-    if header[0] != PROTOCOL_VERSION {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "unsupported RustGrid MCP bridge protocol version",
-        ));
-    }
-    let client_id = u32::from_be_bytes(header[1..5].try_into().unwrap());
-    let length = u32::from_be_bytes(header[5..9].try_into().unwrap()) as usize;
-    if length > MAX_FRAME {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "RustGrid MCP bridge frame exceeds 1 MiB",
-        ));
-    }
-    let mut payload = vec![0; length];
-    reader.read_exact(&mut payload).await?;
-    Ok(Some(Frame { client_id, payload }))
-}
-
-pub async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, frame: &Frame) -> io::Result<()> {
-    if frame.payload.len() > MAX_FRAME {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "RustGrid MCP bridge frame exceeds 1 MiB",
-        ));
-    }
-    writer.write_all(&[PROTOCOL_VERSION]).await?;
-    writer.write_all(&frame.client_id.to_be_bytes()).await?;
-    writer
-        .write_all(&(frame.payload.len() as u32).to_be_bytes())
-        .await?;
-    writer.write_all(&frame.payload).await?;
-    writer.flush().await
-}
 
 pub fn socket_path() -> io::Result<PathBuf> {
     let home = std::env::var_os("HOME")
@@ -136,6 +85,19 @@ pub async fn bridge(path: PathBuf) -> io::Result<()> {
     let listener = UnixListener::bind(&path);
     unsafe { libc::umask(umask) };
     let listener = listener?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    let mut stdout = tokio::io::stdout();
+    stdout
+        .write_all(
+            format!(
+                "{}{}\n",
+                rustgrid_remote::BANNER_PREFIX,
+                rustgrid_remote::banner()
+            )
+            .as_bytes(),
+        )
+        .await?;
+    stdout.flush().await?;
     let (out_tx, mut out_rx) = mpsc::channel::<Frame>(64);
     let writer = tokio::spawn(async move {
         let mut stdout = tokio::io::stdout();

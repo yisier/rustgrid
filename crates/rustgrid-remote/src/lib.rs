@@ -1,6 +1,7 @@
 //! Runs a database connection on another machine: the wire protocol, the client-side
 //! [`rustgrid_core::Connection`] proxy, and the server loop behind `rustgrid-server`.
 
+pub mod bridge;
 mod client;
 mod link;
 mod protocol;
@@ -14,6 +15,7 @@ use std::time::Duration;
 
 use rustgrid_core::{Connection, ConnectionConfig, Driver, Result};
 
+pub use rustgrid_tunnel::remote::BANNER_PREFIX;
 pub use rustgrid_tunnel::remote::run_askpass;
 pub use server::serve;
 
@@ -25,6 +27,28 @@ static BINARY_DIRS: OnceLock<Vec<PathBuf>> = OnceLock::new();
 /// What a server announces after the banner prefix; client and server must agree exactly.
 pub fn banner() -> String {
     format!("{PROTOCOL_VERSION} {}", env!("CARGO_PKG_VERSION"))
+}
+
+/// Open the application bridge process on a remote host and require an exact protocol banner.
+pub async fn open_bridge(
+    options: &rustgrid_core::RemoteOptions,
+    connect_timeout: Duration,
+) -> Result<rustgrid_tunnel::remote::RemoteStream> {
+    let stream = rustgrid_tunnel::remote::open_bridge(
+        options,
+        BINARY_DIRS.get().map(Vec::as_slice).unwrap_or_default(),
+        env!("CARGO_PKG_VERSION"),
+        connect_timeout,
+    )
+    .await?;
+    let expected = banner();
+    if stream.banner != expected {
+        return Err(rustgrid_core::Error::Connection(format!(
+            "remote MCP bridge version mismatch: expected {expected}, received {}",
+            stream.banner
+        )));
+    }
+    Ok(stream)
 }
 
 /// Where to look for the `rustgrid-server-linux-*` binaries that are installed on remote hosts.
