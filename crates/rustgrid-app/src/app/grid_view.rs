@@ -542,7 +542,6 @@ impl Render for GridView {
                     header_cell_text(
                         SharedString::from(format!("grid-head-text-{}-{}", self.state.id, index)),
                         column,
-                        width,
                         show_types,
                         show_comments,
                         theme,
@@ -1709,11 +1708,12 @@ fn source_cell<'a>(
 
 /// One grid header cell's text: the field name, with the field's data type and comment under it
 /// when the 数据 options are on (the type sits between the name and the comment). Every line is
-/// clipped to the column, and a line that is too long to fit is shown in full in a hover tooltip.
+/// clipped to the column, and hovering the header always shows the full name (plus type and
+/// comment when shown) in a tooltip — the rendered bold width is not reliably predictable from the
+/// string, so only attaching a tooltip when an estimate says "clipped" missed real ellipses.
 fn header_cell_text(
     id: SharedString,
     column: &rustgrid_core::ColumnInfo,
-    width: f32,
     show_types: bool,
     show_comments: bool,
     theme: Theme,
@@ -1721,42 +1721,24 @@ fn header_cell_text(
     let name = column.name.clone();
     let data_type = column.data_type.clone();
     let comment = column.comment.clone();
-    // The type and comment lines are only painted when the 数据 options are on, but a field name
-    // that does not fit is always worth a tooltip.
-    let text_width = (width - 12.0).max(16.0);
-    let name_cut = ui::approx_text_width(&name) > text_width;
     let type_shown = show_types && !data_type.is_empty();
     let comment_shown = show_comments && !comment.is_empty();
-    let type_cut = type_shown && ui::approx_text_width(&data_type) > text_width;
-    let comment_cut = comment_shown && ui::approx_text_width(&comment) > text_width;
-    // A clipped name shows the whole header (name, type and comment) in the tooltip; otherwise only
-    // the line that does not fit needs one.
-    let tooltip = if name_cut {
-        let mut lines = vec![name.clone()];
-        if type_shown {
-            lines.push(data_type.clone());
-        }
-        if comment_shown {
-            lines.push(comment.clone());
-        }
-        Some(lines.join("\n"))
-    } else if type_cut {
-        Some(data_type.clone())
-    } else if comment_cut {
-        Some(comment.clone())
-    } else {
-        None
-    };
+    let mut lines = vec![name.clone()];
+    if type_shown {
+        lines.push(data_type.clone());
+    }
+    if comment_shown {
+        lines.push(comment.clone());
+    }
+    let tooltip = lines.join("\n");
 
-    let mut container = div()
+    let container = div()
         .id(id)
         .flex()
         .flex_1()
         .min_w(px(0.0))
-        .overflow_hidden();
-    if let Some(tooltip) = tooltip {
-        container = container.tooltip(ui::text_tooltip(tooltip));
-    }
+        .overflow_hidden()
+        .tooltip(ui::text_tooltip(tooltip));
     let text = if type_shown || comment_shown {
         let mut lines = div()
             .flex()
