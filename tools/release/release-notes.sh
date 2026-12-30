@@ -7,7 +7,8 @@ set -euo pipefail
 
 version=$1
 previous=${2:-}
-subjects=$(git log --no-merges --reverse --format=%s "${previous:+$previous..}HEAD")
+# A change that reached two branches as separate commits is listed once.
+subjects=$(git log --no-merges --reverse --format=%s "${previous:+$previous..}HEAD" | awk '!seen[$0]++')
 
 # `feat(query): text` becomes `- query: text`.
 group() {
