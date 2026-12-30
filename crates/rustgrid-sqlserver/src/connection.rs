@@ -417,21 +417,6 @@ pub(crate) fn ensure_sql_read_only(read_only: bool, sql: &str) -> Result<()> {
     Ok(())
 }
 
-fn table_list_query(database: &str) -> String {
-    let database = quote_identifier(database);
-    format!(
-        "SELECT t.TABLE_SCHEMA, t.TABLE_NAME, t.TABLE_TYPE, v.IS_UPDATABLE \
-         FROM {database}.INFORMATION_SCHEMA.TABLES t \
-         LEFT JOIN {database}.INFORMATION_SCHEMA.VIEWS v \
-           ON v.TABLE_SCHEMA = t.TABLE_SCHEMA AND v.TABLE_NAME = t.TABLE_NAME \
-         UNION ALL \
-         SELECT s.name, sy.name, 'BASE TABLE', CAST('NO' AS varchar(3)) \
-         FROM {database}.sys.synonyms sy \
-         JOIN {database}.sys.schemas s ON s.schema_id = sy.schema_id \
-         ORDER BY TABLE_SCHEMA, TABLE_NAME"
-    )
-}
-
 #[async_trait]
 impl Connection for SqlServerConnection {
     fn driver_id(&self) -> DriverId {
@@ -486,7 +471,14 @@ impl Connection for SqlServerConnection {
     async fn list_tables(&self, database: &str) -> Result<Vec<TableInfo>> {
         // Names are returned as `schema.name` (e.g. `dbo.users`); `resolve_object` splits the
         // schema back off for every table operation.
-        let sql = table_list_query(database);
+        let sql = format!(
+            "SELECT t.TABLE_SCHEMA, t.TABLE_NAME, t.TABLE_TYPE, v.IS_UPDATABLE \
+             FROM {db}.INFORMATION_SCHEMA.TABLES t \
+             LEFT JOIN {db}.INFORMATION_SCHEMA.VIEWS v \
+               ON v.TABLE_SCHEMA = t.TABLE_SCHEMA AND v.TABLE_NAME = t.TABLE_NAME \
+             ORDER BY t.TABLE_SCHEMA, t.TABLE_NAME",
+            db = quote_identifier(database)
+        );
         let result = self.run(None, &sql, &[]).await?;
         let mut tables = Vec::with_capacity(result.rows.len());
         for row in &result.rows {
@@ -4648,13 +4640,5 @@ mod tests {
         );
         assert!(ensure_sql_read_only(true, "EXEC('DROP TABLE t')").is_err());
         assert!(ensure_sql_read_only(true, "SELECT * INTO copy FROM t").is_err());
-    }
-
-    #[test]
-    fn table_catalog_query_includes_synonyms_from_the_selected_database() {
-        let sql = table_list_query("app db");
-        assert!(sql.contains("[app db].sys.synonyms"));
-        assert!(sql.contains("[app db].INFORMATION_SCHEMA.TABLES"));
-        assert!(sql.contains("JOIN [app db].sys.schemas"));
     }
 }
