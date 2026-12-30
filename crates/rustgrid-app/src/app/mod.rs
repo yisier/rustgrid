@@ -2772,6 +2772,8 @@ pub struct AppView {
     workspace_delete_confirm: Option<workspaces_view::WorkspaceDeleteConfirm>,
     workspace_name_input: Option<Entity<TextInput>>,
     workspace_search_input: Option<Entity<TextInput>>,
+    /// The workspace picker above the connection tree's search box.
+    workspace_combo: Entity<ComboBox>,
     /// The last session's tables not yet reopened (their connection is not connected yet), and
     /// its active tab; see `workspace.rs`.
     pending_session_tables: Vec<rustgrid_config::SessionTable>,
@@ -4290,6 +4292,7 @@ impl AppView {
             },
             delete_confirm: None,
             error_dialog: workspace_load_error,
+            workspace_combo: workspaces_view::workspace_combo(&workspaces, app.clone(), cx),
             workspaces,
             workspace_config_writable,
             workspace_dialog: None,
@@ -5672,6 +5675,7 @@ impl AppView {
             self.query_schema_combo.as_ref(),
             self.save_connection_combo.as_ref(),
             self.save_database_combo.as_ref(),
+            Some(&self.workspace_combo),
             self.language_combo.as_ref(),
             self.theme_combo.as_ref(),
             self.update_source_combo.as_ref(),

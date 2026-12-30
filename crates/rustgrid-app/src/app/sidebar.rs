@@ -3933,6 +3933,15 @@ impl TreePane {
     }
 }
 
+/// The connections the tree draws, for tests of what filters them.
+#[cfg(test)]
+pub(super) fn visible_connection_ids(app: &AppView) -> Vec<String> {
+    snapshot_connections(app, None)
+        .into_iter()
+        .map(|connection| connection.id)
+        .collect()
+}
+
 fn group_has_visible_connection(group: &ConnectionGroup, connections: &[TreeConnection]) -> bool {
     group.children.iter().any(|entry| match entry {
         GroupEntry::Connection(id) => connections.iter().any(|connection| &connection.id == id),

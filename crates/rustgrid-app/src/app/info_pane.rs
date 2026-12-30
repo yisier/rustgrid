@@ -417,19 +417,14 @@ impl SidebarHost {
 
 impl Render for SidebarHost {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let (theme, tree, search, workspaces, active_workspace_id) = match self.app.upgrade() {
+        let (theme, tree, search, workspace_combo) = match self.app.upgrade() {
             Some(app) => {
                 let app = app.read(cx);
                 (
                     app.theme,
                     app.tree_pane.clone(),
                     app.tree_search_input.clone(),
-                    app.workspaces
-                        .workspaces
-                        .iter()
-                        .map(|workspace| (workspace.id.clone(), workspace.name.clone()))
-                        .collect::<Vec<_>>(),
-                    app.workspaces.active_workspace_id.clone(),
+                    app.workspace_combo.clone(),
                 )
             }
             None => return div().into_any_element(),
@@ -453,97 +448,54 @@ impl Render for SidebarHost {
         let locate_app = self.app.clone();
         let collapse_app = self.app.clone();
 
-        let workspace_app = self.app.clone();
-        let mut workspace_switcher = div()
-            .id("workspace-switcher")
+        let new_app = self.app.clone();
+        let manage_app = self.app.clone();
+        // These use plain closures, not `cx.listener`: switching a workspace notifies this very
+        // entity, which must not already be borrowed.
+        let workspace_switcher = div()
+            .flex_none()
             .flex()
             .flex_row()
             .items_center()
             .gap_1()
             .w_full()
             .px_1()
-            .pb_1()
-            .overflow_x_scroll();
-        let active = active_workspace_id.is_none();
-        workspace_switcher = workspace_switcher.child(
-            div()
-                .id("workspace-switcher-all")
-                .flex_none()
-                .px_2()
-                .py_1()
-                .rounded(px(4.0))
-                .cursor_pointer()
-                .when(active, |el| el.bg(rgb(theme.tree_selected_bg)))
-                .text_size(px(11.0))
-                .text_color(rgb(theme.text))
-                .child(t!("workspace.all_connections").to_string())
-                .on_click(cx.listener(move |_this, _, _, cx| {
-                    if let Some(app) = workspace_app.upgrade() {
-                        app.update(cx, |app, cx| app.set_active_workspace(None, cx));
-                    }
-                })),
-        );
-        for (id, name) in workspaces {
-            let selected = active_workspace_id.as_deref() == Some(id.as_str());
-            let app = self.app.clone();
-            let workspace_id = id.clone();
-            workspace_switcher = workspace_switcher.child(
-                div()
-                    .id(SharedString::from(format!("workspace-switcher-{id}")))
-                    .flex_none()
-                    .px_2()
-                    .py_1()
-                    .rounded(px(4.0))
-                    .cursor_pointer()
-                    .when(selected, |el| el.bg(rgb(theme.tree_selected_bg)))
-                    .text_size(px(11.0))
-                    .text_color(rgb(theme.text))
-                    .child(name)
-                    .on_click(cx.listener(move |_this, _, _, cx| {
-                        if let Some(app) = app.upgrade() {
-                            app.update(cx, |app, cx| {
-                                app.set_active_workspace(Some(workspace_id.clone()), cx)
-                            });
-                        }
-                    })),
+            .pt_1()
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+            )
+            .child(div().flex_1().min_w(px(0.0)).child(workspace_combo))
+            .child(
+                ui::icon_button(
+                    "workspace-new",
+                    "icons/plus.svg",
+                    theme.text_muted,
+                    20.0,
+                    20.0,
+                    false,
+                    theme,
+                    move |_event, _window, cx| {
+                        let _ = new_app.update(cx, |app, cx| app.begin_workspace_create(cx));
+                    },
+                )
+                .tooltip(ui::text_tooltip(t!("workspace.new").to_string())),
+            )
+            .child(
+                ui::icon_button(
+                    "workspace-manage",
+                    "icons/gear.svg",
+                    theme.text_muted,
+                    20.0,
+                    20.0,
+                    false,
+                    theme,
+                    move |_event, _window, cx| {
+                        let _ = manage_app.update(cx, |app, cx| app.open_workspace_manager(cx));
+                    },
+                )
+                .tooltip(ui::text_tooltip(t!("workspace.manage").to_string())),
             );
-        }
-        let app = self.app.clone();
-        workspace_switcher = workspace_switcher.child(
-            div()
-                .id("workspace-switcher-new")
-                .flex_none()
-                .px_2()
-                .py_1()
-                .rounded(px(4.0))
-                .cursor_pointer()
-                .text_size(px(11.0))
-                .text_color(rgb(theme.text_muted))
-                .child(t!("workspace.new").to_string())
-                .on_click(cx.listener(move |_this, _, _, cx| {
-                    if let Some(app) = app.upgrade() {
-                        app.update(cx, |app, cx| app.begin_workspace_create(cx));
-                    }
-                })),
-        );
-        let app = self.app.clone();
-        workspace_switcher = workspace_switcher.child(
-            div()
-                .id("workspace-switcher-manage")
-                .flex_none()
-                .px_2()
-                .py_1()
-                .rounded(px(4.0))
-                .cursor_pointer()
-                .text_size(px(11.0))
-                .text_color(rgb(theme.text_muted))
-                .child(t!("workspace.manage").to_string())
-                .on_click(cx.listener(move |_this, _, _, cx| {
-                    if let Some(app) = app.upgrade() {
-                        app.update(cx, |app, cx| app.open_workspace_manager(cx));
-                    }
-                })),
-        );
 
         div()
             .id("sidebar-column")

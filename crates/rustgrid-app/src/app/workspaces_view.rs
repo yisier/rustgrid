@@ -1,9 +1,51 @@
 use std::collections::BTreeSet;
 
-use gpui::Context;
-use rustgrid_config::Workspace;
+use std::rc::Rc;
 
-use super::AppView;
+use gpui::{App, AppContext as _, Context, Entity, WeakEntity};
+use rustgrid_config::{Workspace, WorkspacesFile};
+
+use super::{
+    AppView,
+    ui::{ComboBox, ComboOption},
+};
+use crate::theme::Theme;
+
+/// The picker value of "All connections"; workspace ids are never empty.
+const ALL_CONNECTIONS: &str = "";
+
+fn workspace_options(workspaces: &WorkspacesFile) -> Vec<ComboOption> {
+    std::iter::once(ComboOption::new(
+        ALL_CONNECTIONS,
+        t!("workspace.all_connections").to_string(),
+    ))
+    .chain(
+        workspaces
+            .workspaces
+            .iter()
+            .map(|workspace| ComboOption::new(workspace.id.clone(), workspace.name.clone())),
+    )
+    .collect()
+}
+
+pub(super) fn workspace_combo(
+    workspaces: &WorkspacesFile,
+    app: WeakEntity<AppView>,
+    cx: &mut App,
+) -> Entity<ComboBox> {
+    let options = workspace_options(workspaces);
+    let selected = workspaces.active_workspace_id.clone().unwrap_or_default();
+    cx.new(|cx| {
+        let mut combo = ComboBox::new(Theme::dark(), options, selected, 200.0, cx)
+            .on_select(Rc::new(move |value, _window, cx| {
+                let id = (value != ALL_CONNECTIONS).then(|| value.to_string());
+                let _ = app.update(cx, |app, cx| app.set_active_workspace(id, cx));
+            }))
+            .full_width();
+        combo.set_placeholder(t!("workspace.all_connections").to_string(), cx);
+        combo
+    })
+}
 
 pub(super) struct WorkspaceDialog {
     pub(super) edit_id: Option<String>,
@@ -108,8 +150,23 @@ impl AppView {
     }
 
     pub(super) fn persist_workspaces(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        // What was loaded is not what is on disk, so saving would erase it.
         if !self.workspace_config_writable {
+            self.error_dialog = Some(match self.config.load_workspaces() {
+                Ok(_) => t!("workspace.restart_required").to_string(),
+                Err(error) => error.to_string(),
+            });
+            cx.notify();
             return false;
+        }
+        // Saving, renaming and deleting a script update its entry in the file directly, so the
+        // copy held here is stale: writing it back would forget the scripts' connections.
+        if let Ok(saved) = self.config.load_workspaces() {
+            for workspace in &mut self.workspaces.workspaces {
+                if let Some(saved) = saved.workspaces.iter().find(|item| item.id == workspace.id) {
+                    workspace.scripts = saved.scripts.clone();
+                }
+            }
         }
         match self.config.save_workspaces(&self.workspaces) {
             Ok(()) => true,
@@ -122,6 +179,10 @@ impl AppView {
     }
 
     pub(super) fn begin_workspace_create(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.workspace_config_writable {
+            self.persist_workspaces(cx);
+            return;
+        }
         self.workspace_name_input = None;
         self.workspace_search_input = None;
         self.workspace_dialog = Some(WorkspaceDialog {
@@ -151,6 +212,20 @@ impl AppView {
     fn notify_workspace_views(&mut self, cx: &mut Context<'_, Self>) {
         self.tree_pane.update(cx, |_, cx| cx.notify());
         self.sidebar_host.update(cx, |_, cx| cx.notify());
+        // Deferred: the picker itself is being updated when it is what switched the workspace.
+        let combo = self.workspace_combo.clone();
+        let options = workspace_options(&self.workspaces);
+        let selected = self
+            .workspaces
+            .active_workspace_id
+            .clone()
+            .unwrap_or_default();
+        cx.defer(move |cx| {
+            combo.update(cx, |combo, cx| {
+                combo.set_options(options, cx);
+                combo.set_selected(selected, cx);
+            });
+        });
         self.refresh_query_files(cx);
     }
 
@@ -191,7 +266,7 @@ impl AppView {
         }
         if self.workspaces.workspaces.iter().any(|workspace| {
             Some(workspace.id.as_str()) != edit_id.as_deref()
-                && workspace.name.eq_ignore_ascii_case(&name)
+                && workspace.name.to_lowercase() == name.to_lowercase()
         }) {
             self.error_dialog = Some(t!("workspace.name_exists").to_string());
             cx.notify();
@@ -315,4 +390,151 @@ fn new_workspace_id() -> String {
         .unwrap_or_default()
         .as_millis();
     format!("workspace-{timestamp}-{serial}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        app::sidebar,
+        runtime::Runtime,
+        session::{ConnectionNode, ConnectionStatus, Loadable},
+    };
+    use rustgrid_config::ConfigStore;
+    use rustgrid_core::{ConnectionProfile, DriverId, DriverRegistry, SavedQuery};
+    use std::sync::Arc;
+
+    fn node(id: &str) -> ConnectionNode {
+        ConnectionNode {
+            profile: ConnectionProfile {
+                id: id.to_string(),
+                name: id.to_string(),
+                driver: DriverId::new("sqlite"),
+                host: String::new(),
+                port: 0,
+                username: String::new(),
+                database: None,
+                options: Default::default(),
+                settings: Default::default(),
+            },
+            password: None,
+            password_saved: false,
+            status: ConnectionStatus::Disconnected,
+            databases: Loadable::Idle,
+            expanded: false,
+        }
+    }
+
+    fn app_with(
+        name: &str,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<AppView>, std::path::PathBuf) {
+        let path = std::env::temp_dir().join(format!(
+            "rustgrid-workspace-view-{name}-{}-{}",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let config = Arc::new(ConfigStore::with_root(&path));
+        let mut registry = DriverRegistry::new();
+        registry.register(Arc::new(rustgrid_sqlite::SqliteDriver::new()));
+        let app = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.new(|cx| AppView::new(Arc::new(registry), config, Arc::new(Runtime::new()), cx))
+        });
+        app.update(cx, |app, _| app.connections = vec![node("a"), node("b")]);
+        (app, path)
+    }
+
+    fn create(
+        app: &mut AppView,
+        name: &str,
+        ids: &[&str],
+        cx: &mut Context<'_, AppView>,
+    ) -> String {
+        app.begin_workspace_create(cx);
+        app.set_workspace_name(name.to_string(), cx);
+        for id in ids {
+            app.toggle_workspace_connection(id, cx);
+        }
+        app.save_workspace_dialog(cx);
+        assert_eq!(app.error_dialog, None);
+        app.workspaces.active_workspace_id.clone().expect("active")
+    }
+
+    #[gpui_kit::test]
+    fn switching_filters_the_tree_and_leaves_connections_and_layout_alone(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (app, path) = app_with("switch", cx);
+        app.update(cx, |app, cx| {
+            let layout = app.tree_layout.clone();
+            let first = create(app, "First", &["a"], cx);
+            assert_eq!(sidebar::visible_connection_ids(app), ["a"]);
+            create(app, "Second", &["a", "b"], cx);
+            assert_eq!(sidebar::visible_connection_ids(app), ["a", "b"]);
+            app.set_active_workspace(Some(first), cx);
+            assert_eq!(sidebar::visible_connection_ids(app), ["a"]);
+            app.set_active_workspace(None, cx);
+            assert_eq!(sidebar::visible_connection_ids(app), ["a", "b"]);
+            assert_eq!(app.connections.len(), 2);
+            assert!(app.tree_layout == layout);
+        });
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    /// A script's entry is written to the file directly, so saving the in-memory registry (every
+    /// workspace switch does) must not drop it.
+    #[gpui_kit::test]
+    fn switching_keeps_the_connection_a_script_was_saved_with(cx: &mut gpui::TestAppContext) {
+        let (app, path) = app_with("scripts", cx);
+        app.update(cx, |app, cx| {
+            let id = create(app, "Reports", &["a"], cx);
+            app.config
+                .save_query_file(&SavedQuery {
+                    name: "monthly".into(),
+                    sql: "select 1".into(),
+                    connection_id: "a".into(),
+                    group_id: None,
+                    workspace_id: Some(id.clone()),
+                    database: "main".into(),
+                    schema: None,
+                })
+                .expect("save script");
+            app.set_active_workspace(None, cx);
+            app.set_active_workspace(Some(id), cx);
+            let file = app
+                .query_files
+                .iter()
+                .find(|file| file.name == "monthly")
+                .expect("listed script");
+            assert_eq!(file.connection_id, "a");
+            assert_eq!(file.database, "main");
+
+            // The connection leaves the workspace: the script still opens, bound to nothing.
+            app.remove_connection_from_active_workspace("a", cx);
+            let index = app
+                .query_files
+                .iter()
+                .position(|file| file.name == "monthly")
+                .expect("still listed");
+            app.open_saved_query(index, cx);
+            assert_eq!(app.queries.last().expect("tab").connection_index, None);
+            assert!(app.error_dialog.is_some());
+        });
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[gpui_kit::test]
+    fn names_are_unique_ignoring_case_beyond_ascii(cx: &mut gpui::TestAppContext) {
+        let (app, path) = app_with("names", cx);
+        app.update(cx, |app, cx| {
+            create(app, "Campañas", &[], cx);
+            app.begin_workspace_create(cx);
+            app.set_workspace_name("CAMPAÑAS".into(), cx);
+            app.save_workspace_dialog(cx);
+            assert!(app.error_dialog.is_some());
+            assert_eq!(app.workspaces.workspaces.len(), 1);
+        });
+        let _ = std::fs::remove_dir_all(path);
+    }
 }

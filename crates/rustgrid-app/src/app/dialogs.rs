@@ -56,6 +56,17 @@ fn paste_choice_row(
         .child(div().text_size(px(12.0)).child(label))
 }
 
+/// The right-aligned button row shared by the workspace dialogs.
+fn dialog_footer() -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_end()
+        .w_full()
+        .gap_2()
+}
+
 impl AppView {
     /// Reconciles AppView dialog state with the `Root`-owned dialog stack. Called every render.
     pub(super) fn sync_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -1051,20 +1062,21 @@ impl AppView {
     fn open_workspace_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let app = cx.entity();
         window.open_dialog(cx, move |dialog, _window, cx| {
-            let (title, footer) = app.update(cx, |app, _cx| {
-                (
-                    if app
-                        .workspace_dialog
-                        .as_ref()
-                        .is_some_and(|state| state.edit_id.is_some())
-                    {
-                        t!("workspace.edit_title").to_string()
-                    } else {
-                        t!("workspace.new_title").to_string()
-                    },
-                    t!("workspace.connection_help").to_string(),
-                )
-            });
+            let (title, theme) = {
+                let app = app.read(cx);
+                let editing = app
+                    .workspace_dialog
+                    .as_ref()
+                    .is_some_and(|state| state.edit_id.is_some());
+                let title = if editing {
+                    t!("workspace.edit_title").to_string()
+                } else {
+                    t!("workspace.new_title").to_string()
+                };
+                (title, app.theme)
+            };
+            let footer_ok = app.downgrade();
+            let footer_cancel = app.downgrade();
             let close_app = app.downgrade();
             let cancel_app = app.downgrade();
             let ok_app = app.downgrade();
@@ -1085,7 +1097,29 @@ impl AppView {
                     }
                     content.child(body)
                 })
-                .footer(footer)
+                .footer(
+                    dialog_footer()
+                        .child(ui::dialog_button(
+                            "workspace-cancel",
+                            t!("form.cancel").to_string(),
+                            false,
+                            theme,
+                            move |_, _, cx| {
+                                let _ = footer_cancel
+                                    .update(cx, |app, cx| app.cancel_workspace_dialog(cx));
+                            },
+                        ))
+                        .child(ui::dialog_button(
+                            "workspace-ok",
+                            t!("form.ok").to_string(),
+                            true,
+                            theme,
+                            move |_, _, cx| {
+                                let _ =
+                                    footer_ok.update(cx, |app, cx| app.save_workspace_dialog(cx));
+                            },
+                        )),
+                )
                 .button_props(
                     DialogButtonProps::default()
                         .ok_text(t!("form.ok").to_string())
@@ -1114,6 +1148,9 @@ impl AppView {
             let body_app = app.clone();
             let new_app = app.downgrade();
             let cancel_app = app.downgrade();
+            let close_app = app.downgrade();
+            let footer_new = app.downgrade();
+            let footer_close = app.downgrade();
             dialog
                 .entrance(DIALOG_ENTRANCE)
                 .title(t!("workspace.manage_title").to_string())
@@ -1121,7 +1158,22 @@ impl AppView {
                 .centered()
                 .content(move |content, _window, cx| {
                     let rows = body_app.update(cx, |app, cx| {
-                        let mut list = div().flex().flex_col().gap_1().p_3();
+                        let mut list = div()
+                            .id("workspace-manager-list")
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .p_3()
+                            .max_h(px(320.0))
+                            .overflow_y_scroll();
+                        if app.workspaces.workspaces.is_empty() {
+                            list = list.child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(theme.text_muted))
+                                    .child(t!("workspace.none").to_string()),
+                            );
+                        }
                         let items = app
                             .workspaces
                             .workspaces
@@ -1135,9 +1187,7 @@ impl AppView {
                             })
                             .collect::<Vec<_>>();
                         for (id, name, count) in items {
-                            let edit_app = body_app.downgrade();
                             let edit_id = id.clone();
-                            let delete_app = body_app.downgrade();
                             list = list.child(
                                 div()
                                     .id(SharedString::from(format!("workspace-manager-{id}")))
@@ -1177,10 +1227,8 @@ impl AppView {
                                             .cursor_pointer()
                                             .text_size(px(11.0))
                                             .child(t!("workspace.edit").to_string())
-                                            .on_click(cx.listener(move |_this, _, _, cx| {
-                                                let _ = edit_app.update(cx, |app, cx| {
-                                                    app.begin_workspace_edit(&edit_id, cx)
-                                                });
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.begin_workspace_edit(&edit_id, cx)
                                             })),
                                     )
                                     .child(
@@ -1194,10 +1242,8 @@ impl AppView {
                                             .text_size(px(11.0))
                                             .text_color(rgb(theme.danger))
                                             .child(t!("workspace.delete").to_string())
-                                            .on_click(cx.listener(move |_this, _, _, cx| {
-                                                let _ = delete_app.update(cx, |app, cx| {
-                                                    app.request_workspace_delete(&id, cx)
-                                                });
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.request_workspace_delete(&id, cx)
                                             })),
                                     ),
                             );
@@ -1206,6 +1252,32 @@ impl AppView {
                     });
                     content.child(rows)
                 })
+                .on_close(move |_, _, cx| {
+                    let _ = close_app.update(cx, |app, cx| app.close_workspace_manager(cx));
+                })
+                .footer(
+                    dialog_footer()
+                        .child(ui::dialog_button(
+                            "workspace-manager-close",
+                            t!("common.close").to_string(),
+                            false,
+                            theme,
+                            move |_, _, cx| {
+                                let _ = footer_close
+                                    .update(cx, |app, cx| app.close_workspace_manager(cx));
+                            },
+                        ))
+                        .child(ui::dialog_button(
+                            "workspace-manager-new",
+                            t!("workspace.new").to_string(),
+                            true,
+                            theme,
+                            move |_, _, cx| {
+                                let _ =
+                                    footer_new.update(cx, |app, cx| app.begin_workspace_create(cx));
+                            },
+                        )),
+                )
                 .button_props(
                     DialogButtonProps::default()
                         .ok_text(t!("workspace.new").to_string())
@@ -1240,6 +1312,8 @@ impl AppView {
             let cancel_app = app.downgrade();
             let close_app = app.downgrade();
             let content_app = app.clone();
+            let footer_ok = app.downgrade();
+            let footer_cancel = app.downgrade();
             dialog
                 .entrance(DIALOG_ENTRANCE)
                 .title(t!("workspace.delete_title").to_string())
@@ -1277,6 +1351,29 @@ impl AppView {
                     }
                     content.child(body)
                 })
+                .footer(
+                    dialog_footer()
+                        .child(ui::dialog_button(
+                            "workspace-delete-cancel",
+                            t!("form.cancel").to_string(),
+                            false,
+                            theme,
+                            move |_, _, cx| {
+                                let _ = footer_cancel
+                                    .update(cx, |app, cx| app.cancel_workspace_delete(cx));
+                            },
+                        ))
+                        .child(ui::dialog_button(
+                            "workspace-delete-ok",
+                            t!("workspace.delete").to_string(),
+                            true,
+                            theme,
+                            move |_, _, cx| {
+                                let _ = footer_ok
+                                    .update(cx, |app, cx| app.confirm_workspace_delete(cx));
+                            },
+                        )),
+                )
                 .button_props(
                     DialogButtonProps::default()
                         .ok_text(t!("workspace.delete").to_string())
@@ -1365,10 +1462,15 @@ impl AppView {
                 )
             })
             .collect::<Vec<_>>();
-        let mut list = div().flex().flex_col().gap_1().max_h(px(300.0));
+        let mut list = div()
+            .id("workspace-connections")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .max_h(px(260.0))
+            .overflow_y_scroll();
         for (id, name) in connections {
             let checked = selected.contains(&id);
-            let weak = cx.weak_entity();
             let click_id = id.clone();
             list = list.child(
                 div()
@@ -1385,9 +1487,8 @@ impl AppView {
                     .hover(|style| style.bg(rgb(theme.tree_hover_bg)))
                     .child(ui::checkbox_box(checked, theme))
                     .child(div().flex_1().text_size(px(12.0)).child(name))
-                    .on_click(cx.listener(move |_this, _, _, cx| {
-                        let _ = weak
-                            .update(cx, |app, cx| app.toggle_workspace_connection(&click_id, cx));
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_workspace_connection(&click_id, cx)
                     })),
             );
         }
@@ -1431,7 +1532,13 @@ impl AppView {
                                 .expect("workspace search input"),
                         ),
                     )
-                    .child(list),
+                    .child(list)
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(theme.text_muted))
+                            .child(t!("workspace.connection_help").to_string()),
+                    ),
             )
             .into_any_element()
     }

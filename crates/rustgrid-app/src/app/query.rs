@@ -3508,7 +3508,13 @@ impl AppView {
         let rename_result = if workspace_id.is_some() {
             // `rename` replaces an existing destination on Unix. A hard link creates the target
             // only when absent, so a concurrent save can never be silently overwritten.
-            std::fs::hard_link(&old_path, &new_path).and_then(|()| std::fs::remove_file(&old_path))
+            match std::fs::hard_link(&old_path, &new_path) {
+                Ok(()) => std::fs::remove_file(&old_path),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(error),
+                // No hard links on this volume (exFAT, some network shares). The destination was
+                // checked just above.
+                Err(_) => std::fs::rename(&old_path, &new_path),
+            }
         } else {
             std::fs::rename(&old_path, &new_path)
         };
