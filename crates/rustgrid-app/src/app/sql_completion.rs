@@ -29,6 +29,8 @@ pub(crate) type CatalogColumn = (String, String, String);
 /// whenever the loaded catalogs change.
 #[derive(Clone, Default)]
 pub(crate) struct CompletionCatalog {
+    /// Databases whose schema and table lists both finished loading.
+    pub loaded_databases: std::collections::HashSet<(usize, String)>,
     /// `(connection index, database)` → loaded schema names (including empty schemas).
     pub schemas: HashMap<(usize, String), Vec<String>>,
     /// `(connection index, database)` → table names.
@@ -1549,7 +1551,11 @@ mod tests {
         );
         assert_eq!(
             quote_identifier_if_needed("Sales", DriverDialect::Oracle),
-            "Sales"
+            "\"Sales\""
+        );
+        assert_eq!(
+            quote_identifier_if_needed("SALES", DriverDialect::Oracle),
+            "SALES"
         );
         assert_eq!(
             quote_identifier_if_needed("cyd", DriverDialect::Postgres),
