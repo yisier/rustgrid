@@ -51,17 +51,24 @@ pub(crate) fn diagnose(
     let mysql = dialect == DriverDialect::Mysql;
     for range in sql::run_statement_ranges(text, mysql, dialect) {
         let statement = &text[range.clone()];
-        let Some(first) = statement
-            .trim_start()
-            .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-            .next()
-        else {
-            continue;
-        };
+        let word = first_word(statement, mysql);
+        let first = &statement[word.clone()];
         if !matches!(
             first.to_ascii_uppercase().as_str(),
             "SELECT" | "WITH" | "INSERT" | "UPDATE" | "DELETE"
         ) {
+            let start = range.start + word.start;
+            let end = range.start + word.end;
+            // A word the caret still touches is being typed.
+            if !(start..=end).contains(&caret)
+                && let Some(message) = misplaced_first_word(first, &statement[word.end..], dialect)
+            {
+                diagnostics.push(SqlDiagnostic {
+                    range: start..end,
+                    severity: Severity::Error,
+                    message,
+                });
+            }
             continue;
         }
         if dialect == DriverDialect::SqlServer && unmodeled_tsql(statement) {
@@ -102,6 +109,81 @@ pub(crate) fn diagnose(
         }
     }
     diagnostics
+}
+
+/// The first word of a statement, after any white space and comments; empty when it starts with
+/// something else.
+pub(super) fn first_word(statement: &str, mysql: bool) -> Range<usize> {
+    let mut at = 0;
+    loop {
+        let rest = &statement[at..];
+        let trimmed = rest.trim_start();
+        at += rest.len() - trimmed.len();
+        let comment = if trimmed.starts_with("--") || (mysql && trimmed.starts_with('#')) {
+            trimmed.find('\n')
+        } else if trimmed.starts_with("/*") {
+            trimmed.find("*/").map(|end| end + 2)
+        } else {
+            let len = trimmed
+                .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                .unwrap_or(trimmed.len());
+            return at..at + len;
+        };
+        match comment {
+            Some(len) => at += len,
+            None => return statement.len()..statement.len(),
+        }
+    }
+}
+
+/// Why no engine runs a statement that starts with `first`: a clause left without its statement
+/// (`TOP 10 SELECT ...`), or a misspelt verb. Any other word may start a statement this parser does
+/// not model, or name a T-SQL procedure, so it is left to the server.
+fn misplaced_first_word(first: &str, rest: &str, dialect: DriverDialect) -> Option<String> {
+    let word = first.to_ascii_uppercase();
+    let clause = match word.as_str() {
+        "TOP" | "WHERE" | "GROUP" | "ORDER" | "HAVING" | "JOIN" | "INNER" | "LEFT" | "RIGHT"
+        | "CROSS" | "ON" | "AND" | "OR" | "LIMIT" | "OFFSET" | "UNION" | "INTO" | "DISTINCT" => {
+            true
+        }
+        // ClickHouse, and some engines behind ODBC, accept `FROM t SELECT ...`.
+        "FROM" => !matches!(dialect, DriverDialect::ClickHouse | DriverDialect::Generic),
+        _ => false,
+    };
+    if clause {
+        return Some(t!("query.diagnostic.statement_start", word = word).to_string());
+    }
+    let (verb, _) = [
+        ("SELECT", "FROM"),
+        ("INSERT", "INTO"),
+        ("UPDATE", "SET"),
+        ("DELETE", "FROM"),
+    ]
+    .into_iter()
+    .find(|(verb, companion)| {
+        one_slip_apart(&word, verb)
+            && rest
+                .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                .any(|part| part.eq_ignore_ascii_case(companion))
+    })?;
+    Some(t!("query.diagnostic.did_you_mean", word = first, verb = verb).to_string())
+}
+
+/// Whether one missing, extra, wrong or swapped letter separates the two words.
+fn one_slip_apart(typed: &str, verb: &str) -> bool {
+    let typed: Vec<char> = typed.chars().collect();
+    let verb: Vec<char> = verb.chars().collect();
+    let same = typed.iter().zip(&verb).take_while(|(a, b)| a == b).count();
+    let (a, b) = (&typed[same..], &verb[same..]);
+    match (a, b) {
+        ([], []) => false,
+        ([x, y, a @ ..], [p, q, b @ ..]) if x == q && y == p && a == b => true,
+        _ => {
+            a.get(1..).is_some_and(|a| a == b)
+                || b.get(1..).is_some_and(|b| a == b)
+                || matches!((a, b), ([_, a @ ..], [_, b @ ..]) if a == b)
+        }
+    }
 }
 
 #[derive(Default)]
@@ -525,6 +607,51 @@ mod tests {
             DriverDialect::SqlServer,
         );
         assert!(!diagnostics.is_empty());
+    }
+
+    #[test]
+    fn flags_statements_that_cannot_start_with_their_first_word() {
+        for (sql, dialect, marked) in [
+            (
+                "TOP 10\nSELECT\n  *\nFROM\n  CyD.Cambios",
+                DriverDialect::SqlServer,
+                "TOP",
+            ),
+            (
+                "SELECT 1;\n-- nota\nWHERE id = 1",
+                DriverDialect::Postgres,
+                "WHERE",
+            ),
+            ("FROM t SELECT 1", DriverDialect::Mysql, "FROM"),
+            ("selct * from t", DriverDialect::SqlServer, "selct"),
+            ("DELTE FROM t", DriverDialect::Oracle, "DELTE"),
+            ("SELECTT 1 FROM t", DriverDialect::Sqlite, "SELECTT"),
+        ] {
+            let found = check(sql, dialect);
+            assert_eq!(found.len(), 1, "{sql}");
+            assert_eq!(&sql[found[0].range.clone()], marked);
+        }
+        for (sql, dialect) in [
+            ("FROM t SELECT 1", DriverDialect::ClickHouse),
+            ("sp_help 'dbo.t'", DriverDialect::SqlServer),
+            ("Updates 1", DriverDialect::SqlServer),
+            ("VALUES (1)", DriverDialect::Postgres),
+            // Still being typed.
+            ("FROM", DriverDialect::Mysql),
+            ("-- solo un comentario", DriverDialect::Mysql),
+        ] {
+            assert!(check(sql, dialect).is_empty(), "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_leading_comment_does_not_hide_an_error() {
+        for sql in [
+            "-- nota\nSELECT 1 FROM t TOP 10 x",
+            "/* nota */ SELECT 1 FROM t TOP 10 x",
+        ] {
+            assert_eq!(check(sql, DriverDialect::SqlServer).len(), 1, "{sql}");
+        }
     }
 
     #[test]

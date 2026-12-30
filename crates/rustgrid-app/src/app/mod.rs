@@ -1657,6 +1657,8 @@ enum ContextTarget {
         database_index: usize,
         name: String,
     },
+    /// The query toolbar's Snippets menu, for the query tab at this index.
+    QuerySnippets(usize),
     /// The Functions toolbar's "New" menu: pick a function or a procedure.
     NewRoutine {
         connection_index: usize,
@@ -3641,6 +3643,7 @@ mod sidebar;
 mod sql_completion;
 mod sql_diagnostics;
 pub(crate) mod sql_lex;
+mod sql_snippets;
 mod sync;
 mod table_paste;
 mod table_transfer;

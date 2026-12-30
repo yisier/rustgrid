@@ -121,6 +121,30 @@ impl AppView {
         let os = cx.platform_info().os;
 
         match target {
+            ContextTarget::QuerySnippets(index) => {
+                let index = *index;
+                let language = self.snippet_language(index);
+                let mut group = None;
+                for snippet in sql_snippets::snippets(language) {
+                    if group.replace(snippet.group) != Some(snippet.group) {
+                        items = items.child(PopupMenuItem::label(
+                            t!(snippet.group.label_key()).to_string(),
+                        ));
+                    }
+                    items = items.child(
+                        self.context_item_shortcut(
+                            snippet.trigger,
+                            snippet.label(language),
+                            matches!(language, sql_snippets::SnippetLanguage::Sql(_))
+                                .then(|| snippet.trigger.to_string()),
+                            cx.listener(move |this, _event, window, cx| {
+                                this.context_menu = None;
+                                this.insert_snippet(index, snippet, window, cx);
+                            }),
+                        ),
+                    );
+                }
+            }
             ContextTarget::Connection(index) => {
                 let index = *index;
                 let connection_id = self
