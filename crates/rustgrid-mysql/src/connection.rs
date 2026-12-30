@@ -107,10 +107,12 @@ impl MysqlConnection {
     /// rejects server-side prepares also insists on a current database before it routes a catalog
     /// statement, so it gets the current-database treatment too; a server that only lacks
     /// prepared statements (OceanBase with `_ob_enable_prepared_statement` off) keeps normal
-    /// qualified names.
+    /// qualified names. MyCat 1.5.x rejects every prepare with `1047 Prepare unsupported!` but
+    /// still acts as a proxy: without a current database it answers `3000 No MyCAT Database
+    /// selected` to metadata and DDL statements.
     fn mark_text_protocol_for(&self, error: &sqlx::Error) {
         self.text_protocol.store(true, Ordering::Relaxed);
-        if !is_prepare_unsupported_error(error) {
+        if is_mycat_prepare_unsupported(error) || !is_prepare_unsupported_error(error) {
             self.mark_needs_database();
         }
     }
@@ -342,6 +344,13 @@ impl MysqlConnection {
             && is_prepare_unsupported_error(error)
         {
             self.text_protocol.store(true, Ordering::Relaxed);
+            if is_mycat_prepare_unsupported(error) {
+                // MyCat is a proxy: select the database on this pinned session before the text
+                // retry, and remember it for later checkouts (otherwise metadata/DDL answers
+                // `3000 No MyCAT Database selected`).
+                self.mark_needs_database();
+                connection.select_database(database).await?;
+            }
             let values: Vec<BoundValue> = binds.iter().map(|bind| BoundValue::Text(bind)).collect();
             let sql = text_statement(sql, &values);
             return sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
@@ -409,8 +418,15 @@ impl MysqlConnection {
                 Err(error) if is_prepare_unsupported_error(&error) => {
                     // A server that only lacks server-side prepares (OceanBase 3.x) keeps normal
                     // qualified names; retry this catalog read over the text protocol and use it
-                    // for the rest of the pool (issue #62).
+                    // for the rest of the pool (issue #62). MyCat needs a current database first.
                     self.text_protocol.store(true, Ordering::Relaxed);
+                    if is_mycat_prepare_unsupported(&error) {
+                        self.mark_needs_database();
+                        connection
+                            .select_database(database)
+                            .await
+                            .map_err(map_query_error)?;
+                    }
                     let values: Vec<BoundValue> =
                         binds.iter().map(|bind| BoundValue::Text(bind)).collect();
                     let sql = text_statement(sql, &values);
@@ -450,6 +466,7 @@ impl MysqlConnection {
     async fn scalar_u64(
         &self,
         connection: &mut MySqlConnection,
+        database: &str,
         sql: String,
         binds: &[BoundValue<'_>],
     ) -> Result<u64> {
@@ -478,6 +495,15 @@ impl MysqlConnection {
                 // `1047 - Prepare unsupported!` gets the statement re-run as text.
                 Err(error) if is_prepare_unsupported_error(&error) => {
                     self.text_protocol.store(true, Ordering::Relaxed);
+                    if is_mycat_prepare_unsupported(&error) {
+                        self.mark_needs_database();
+                        if !database.is_empty() {
+                            connection
+                                .select_database(database)
+                                .await
+                                .map_err(map_query_error)?;
+                        }
+                    }
                     let sql = text_statement(&sql, binds);
                     sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
                         .fetch_one(&mut *connection)
@@ -1165,6 +1191,7 @@ impl Connection for MysqlConnection {
         } else {
             self.scalar_u64(
                 &mut connection,
+                database,
                 format!("SELECT COUNT(*) FROM {qualified}{where_clause}"),
                 &count_values,
             )
@@ -1225,6 +1252,13 @@ impl Connection for MysqlConnection {
                 // statement, just like the proxy path above.
                 Err(error) if is_prepare_unsupported_error(&error) => {
                     self.text_protocol.store(true, Ordering::Relaxed);
+                    if is_mycat_prepare_unsupported(&error) {
+                        self.mark_needs_database();
+                        connection
+                            .select_database(database)
+                            .await
+                            .map_err(map_query_error)?;
+                    }
                     let mut values: Vec<BoundValue> = binds.iter().map(FilterBind::bound).collect();
                     if !starrocks {
                         values.push(BoundValue::Number(page.page_size as i64));
@@ -1281,6 +1315,7 @@ impl Connection for MysqlConnection {
         let total = self
             .scalar_u64(
                 &mut connection,
+                database,
                 format!("SELECT COUNT(*) FROM {qualified}{where_clause}"),
                 &values,
             )
@@ -1293,7 +1328,6 @@ impl Connection for MysqlConnection {
             return Ok(());
         }
 
-        let qualified = self.table_ref(database, table);
         let columns = self.write_columns(database, table).await;
 
         // StarRocks rejects prepared INSERT/UPDATE/DELETE (`1295 ... not supported in the
@@ -1304,6 +1338,7 @@ impl Connection for MysqlConnection {
         // `1047 - Prepare unsupported!`): the transaction is rolled back and the batch is
         // replayed through the text branch below (issue #160).
         for _attempt in 0..2 {
+            let qualified = self.table_ref(database, table);
             if self.engine == Engine::StarRocks || self.text_protocol() {
                 let mut connection = self.database_connection(database).await?;
                 for update in updates {
@@ -1398,6 +1433,9 @@ impl Connection for MysqlConnection {
                 match query.execute(&mut *transaction).await {
                     Ok(_) => {}
                     Err(error) if is_prepare_unsupported_error(&error) => {
+                        if is_mycat_prepare_unsupported(&error) {
+                            self.mark_needs_database();
+                        }
                         retry_text = true;
                         break;
                     }
@@ -1421,13 +1459,13 @@ impl Connection for MysqlConnection {
             return Ok(());
         }
 
-        let qualified = self.table_ref(database, table);
         let table_columns = self.write_columns(database, table).await;
 
         // See `update_rows`: both StarRocks and a proxy that rejects prepares need the text
         // protocol with quoted literals; a proxy discovered by the first prepared attempt is
         // retried there after rolling the transaction back (issue #160).
         for _attempt in 0..2 {
+            let qualified = self.table_ref(database, table);
             if self.engine == Engine::StarRocks || self.text_protocol() {
                 let mut connection = self.database_connection(database).await?;
                 for row in rows {
@@ -1476,6 +1514,9 @@ impl Connection for MysqlConnection {
                     {
                         Ok(_) => {}
                         Err(error) if is_prepare_unsupported_error(&error) => {
+                            if is_mycat_prepare_unsupported(&error) {
+                                self.mark_needs_database();
+                            }
                             retry_text = true;
                             break;
                         }
@@ -1504,6 +1545,9 @@ impl Connection for MysqlConnection {
                 match query.execute(&mut *transaction).await {
                     Ok(_) => {}
                     Err(error) if is_prepare_unsupported_error(&error) => {
+                        if is_mycat_prepare_unsupported(&error) {
+                            self.mark_needs_database();
+                        }
                         retry_text = true;
                         break;
                     }
@@ -1532,13 +1576,13 @@ impl Connection for MysqlConnection {
             return Ok(());
         }
 
-        let qualified = self.table_ref(database, table);
         let table_columns = self.write_columns(database, table).await;
 
         // See `update_rows`: use the text protocol for StarRocks and for a proxy that rejects
         // prepares; a proxy discovered by the first prepared attempt is retried there after
         // rolling the transaction back (issue #160).
         for _attempt in 0..2 {
+            let qualified = self.table_ref(database, table);
             if self.engine == Engine::StarRocks || self.text_protocol() {
                 let mut connection = self.database_connection(database).await?;
                 for row_keys in keys {
@@ -1602,6 +1646,9 @@ impl Connection for MysqlConnection {
                 match query.execute(&mut *transaction).await {
                     Ok(_) => {}
                     Err(error) if is_prepare_unsupported_error(&error) => {
+                        if is_mycat_prepare_unsupported(&error) {
+                            self.mark_needs_database();
+                        }
                         retry_text = true;
                         break;
                     }
@@ -1838,6 +1885,7 @@ impl Connection for MysqlConnection {
         let count = self
             .scalar_u64(
                 &mut connection,
+                "",
                 "SELECT COUNT(*) FROM information_schema.PROCESSLIST".to_string(),
                 &[],
             )
@@ -4479,6 +4527,20 @@ fn is_prepare_unsupported_error(error: &sqlx::Error) -> bool {
         && (message.contains("unsupported") || message.contains("not supported"))
 }
 
+/// Whether the error is MyCat 1.5.x rejecting `COM_STMT_PREPARE` with `1047 - Prepare
+/// unsupported!`. Unlike OceanBase with server-side prepares disabled, MyCat is a routing proxy:
+/// without a current database selected it answers `3000 - No MyCAT Database selected` to metadata
+/// and DDL statements, so it needs the same current-database treatment as other proxies.
+fn is_mycat_prepare_unsupported(error: &sqlx::Error) -> bool {
+    let sqlx::Error::Database(database_error) = error else {
+        return false;
+    };
+    let message = database_error.message().to_ascii_lowercase();
+    message.contains("prepare")
+        && message.contains("unsupported")
+        && !message.contains("prepared statement")
+}
+
 /// The catalog fallbacks run when a server cannot answer the prepared catalog query: a proxy
 /// that rejects prepares or demands a current database first, or OceanBase with server-side
 /// prepares disabled.
@@ -4489,11 +4551,22 @@ fn is_prepare_fallback_error(error: &sqlx::Error) -> bool {
 }
 
 /// Whether the server (a middleware that routes each statement itself, such as UDAL/TeleDB's
-/// DBProxy) refused the statement with `1046 ER_NO_DB_ERROR` because its session has no current
-/// database. It answers that even for a fully qualified `information_schema` query, so the
-/// database has to be selected first.
+/// DBProxy or MyCat) refused the statement because its session has no current database. UDAL
+/// answers `1046 ER_NO_DB_ERROR`, MyCat answers `3000 - No MyCAT Database selected`; both even
+/// for a query that names its database, so the database has to be selected first.
 fn is_no_database_error(error: &sqlx::Error) -> bool {
-    mysql_error_number(error) == Some(1046)
+    match mysql_error_number(error) {
+        Some(1046 | 3000) => true,
+        _ => {
+            let sqlx::Error::Database(database_error) = error else {
+                return false;
+            };
+            database_error
+                .message()
+                .to_ascii_lowercase()
+                .contains("no mycat database selected")
+        }
+    }
 }
 
 /// Whether the server version names a proxy that treats the first `COM_STMT_PREPARE` as a
@@ -6075,6 +6148,12 @@ mod tests {
         let mycat = sqlx::Error::Database(Box::new(FakeDatabaseError("Prepare unsupported!")));
         assert!(super::is_prepare_unsupported_error(&mycat));
         assert!(super::is_prepare_fallback_error(&mycat));
+        assert!(super::is_mycat_prepare_unsupported(&mycat));
+        assert!(!super::is_mycat_prepare_unsupported(&oceanbase));
+
+        let mycat_no_database =
+            sqlx::Error::Database(Box::new(FakeDatabaseError("No MyCAT Database selected")));
+        assert!(super::is_no_database_error(&mycat_no_database));
 
         let syntax = sqlx::Error::Database(Box::new(FakeDatabaseError("1064 - syntax error")));
         assert!(!super::is_prepare_unsupported_error(&syntax));
