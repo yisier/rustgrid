@@ -42,11 +42,12 @@ async fn main() {
                     std::process::exit(1);
                 }
             };
-            if let Err(error) = mcp_transport::bridge(path).await {
+            let ended = mcp_transport::bridge(path).await;
+            if let Err(error) = &ended {
                 eprintln!("rustgrid-server: {error}");
-                std::process::exit(1);
             }
-            return;
+            // Leave now: a blocking read of stdin must not keep an orphan alive.
+            std::process::exit(i32::from(ended.is_err()));
         }
         #[cfg(unix)]
         Some("mcp") => {

@@ -27,9 +27,6 @@ impl AppView {
         let theme = self.theme;
         let count = self.mcp.count();
         let infos = self.mcp.bridge_infos();
-        let enabled_ssh = self.connections.iter().any(|node| {
-            node.profile.settings.allow_ai_agents && node.profile.settings.remote.enabled
-        });
         let phase = if infos.iter().any(|info| info.phase == BridgePhase::Ready) {
             t!("mcp.state.ready").to_string()
         } else if infos
@@ -42,10 +39,9 @@ impl AppView {
         } else {
             t!("mcp.state.off").to_string()
         };
-        let weak = cx.weak_entity();
-        let button = div()
+        div()
             .id("mcp-status-button")
-            .relative()
+            .flex_none()
             .flex()
             .flex_row()
             .items_center()
@@ -67,20 +63,38 @@ impl AppView {
             }))
             .child(
                 svg()
-                    .path("icons/users.svg")
+                    .path("icons/bot.svg")
                     .w(px(13.0))
                     .h(px(13.0))
-                    .flex_none(),
+                    .flex_none()
+                    .text_color(rgb(theme.text_muted)),
             )
-            .child(format!("{}: {count}", t!("mcp.status.label")))
-            .child(phase);
-        let result = if self.mcp.bridges.panel_open {
-            button.child(self.render_mcp_panel(&infos, enabled_ssh, cx))
-        } else {
-            button
-        };
-        let _ = weak;
-        result.into_any_element()
+            .child(format!("{}: {count} · {phase}", t!("mcp.status.label")))
+            .into_any_element()
+    }
+
+    /// The open panel over the whole window: a click anywhere else closes it.
+    pub(in crate::app) fn render_mcp_layer(
+        &self,
+        cx: &mut gpui::Context<'_, Self>,
+    ) -> Option<AnyElement> {
+        self.mcp.bridges.panel_open.then(|| {
+            let infos = self.mcp.bridge_infos();
+            let enabled_ssh = self.connections.iter().any(|node| {
+                node.profile.settings.allow_ai_agents && node.profile.settings.remote.enabled
+            });
+            div()
+                .id("mcp-status-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.mcp.bridges.panel_open = false;
+                    cx.notify();
+                }))
+                .child(self.render_mcp_panel(&infos, enabled_ssh, cx))
+                .into_any_element()
+        })
     }
 
     fn render_mcp_panel(
@@ -92,13 +106,15 @@ impl AppView {
         let theme = self.theme;
         let mut panel = ui::popup_panel(theme)
             .absolute()
-            .right(px(0.0))
-            .bottom(px(26.0))
+            .right(px(30.0))
+            .bottom(px(28.0))
             .w(px(430.0))
             .max_h(px(520.0))
             .p_3()
             .gap_2()
+            .rounded(px(6.0))
             .id("mcp-status-panel")
+            .overflow_y_scroll()
             .child(
                 div()
                     .text_size(px(13.0))

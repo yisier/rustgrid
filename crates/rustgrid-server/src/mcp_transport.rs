@@ -54,23 +54,6 @@ fn prepare_socket_path(path: &std::path::Path) -> io::Result<()> {
                     "RustGrid MCP socket path is not an owned socket",
                 ));
             }
-            match std::os::unix::net::UnixStream::connect(path) {
-                Ok(_) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::AddrInUse,
-                        "a RustGrid MCP bridge is already running",
-                    ));
-                }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
-                    ) =>
-                {
-                    std::fs::remove_file(path)?
-                }
-                Err(error) => return Err(error),
-            }
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
@@ -78,14 +61,30 @@ fn prepare_socket_path(path: &std::path::Path) -> io::Result<()> {
     Ok(())
 }
 
-pub async fn bridge(path: PathBuf) -> io::Result<()> {
-    prepare_socket_path(&path)?;
+/// Which file a path names, to tell this bridge's socket from a later one.
+fn identity(path: &std::path::Path) -> Option<(u64, u64)> {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    Some((metadata.dev(), metadata.ino()))
+}
+
+/// Listen on `path`, replacing the socket of an earlier bridge even if that one still runs: after a
+/// network cut, the host may keep it alive for hours with nobody behind it.
+fn listen(path: &std::path::Path) -> io::Result<UnixListener> {
+    prepare_socket_path(path)?;
+    let fresh = path.with_file_name(format!("mcp.{}", std::process::id()));
+    let _ = std::fs::remove_file(&fresh);
     // The socket is private from the moment it exists, not only once its mode is changed.
     let umask = unsafe { libc::umask(0o177) };
-    let listener = UnixListener::bind(&path);
+    let listener = UnixListener::bind(&fresh);
     unsafe { libc::umask(umask) };
     let listener = listener?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    std::fs::rename(&fresh, path)?;
+    Ok(listener)
+}
+
+pub async fn bridge(path: PathBuf) -> io::Result<()> {
+    let listener = listen(&path)?;
+    let own = identity(&path);
     let mut stdout = tokio::io::stdout();
     stdout
         .write_all(
@@ -121,6 +120,8 @@ pub async fn bridge(path: PathBuf) -> io::Result<()> {
     let mut tasks = tokio::task::JoinSet::new();
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut next_id = 1u32;
+    let mut check = tokio::time::interval(std::time::Duration::from_secs(1));
+    let mut outcome = Ok(());
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -156,6 +157,16 @@ pub async fn bridge(path: PathBuf) -> io::Result<()> {
                     clients.remove(&frame.client_id);
                 }
             }
+            _ = check.tick() => {
+                let current = identity(&path);
+                if current != own {
+                    outcome = Err(io::Error::other(match current {
+                        Some(_) => rustgrid_remote::bridge::REPLACED,
+                        None => "the RustGrid MCP socket was removed",
+                    }));
+                    break;
+                }
+            }
             _ = tokio::signal::ctrl_c() => break,
             _ = terminate.recv() => break,
         }
@@ -163,9 +174,12 @@ pub async fn bridge(path: PathBuf) -> io::Result<()> {
     tasks.abort_all();
     drop(out_tx);
     input.abort();
-    let _ = writer.await;
-    let _ = std::fs::remove_file(path);
-    Ok(())
+    // A connection that died takes no more output: do not wait for it.
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), writer).await;
+    if identity(&path) == own {
+        let _ = std::fs::remove_file(path);
+    }
+    outcome
 }
 
 /// A connected agent. Dropping it closes the agent's socket, even in the middle of a write to an
@@ -354,24 +368,6 @@ mod tests {
             read_frame(&mut reader).await.unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
-    }
-
-    #[tokio::test]
-    async fn socket_path_is_private_and_live_socket_is_not_stolen() {
-        let dir = scratch();
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("bridge.sock");
-        let listener = UnixListener::bind(&path).unwrap();
-        assert_eq!(
-            prepare_socket_path(&path).unwrap_err().kind(),
-            io::ErrorKind::AddrInUse
-        );
-        drop(listener);
-        std::fs::remove_file(&path).unwrap();
-        drop(UnixListener::bind(&path).unwrap());
-        prepare_socket_path(&path).unwrap();
-        assert!(!path.exists());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

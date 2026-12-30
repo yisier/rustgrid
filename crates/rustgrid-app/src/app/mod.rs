@@ -6434,6 +6434,10 @@ impl Render for AppView {
         self.sync_context_menu(window, cx);
         self.sync_tab_menu(window, cx);
 
+        if let Some(layer) = self.render_mcp_layer(cx) {
+            root = root.child(layer);
+        }
+
         if self.theme_menu_open {
             root = root.child(self.render_theme_menu(cx));
         }

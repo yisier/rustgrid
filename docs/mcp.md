@@ -104,7 +104,9 @@ RustGrid mostrará estos comandos listos para copiar.
 ## Estado de implementación
 
 - `rustgrid-server bridge` crea `~/.rustgrid_server/rustgrid-mcp.sock` con permisos privados,
-  rechaza enlaces simbólicos y sockets activos, y transporta tramas versionadas de hasta 1 MiB.
+  rechaza enlaces simbólicos y transporta tramas versionadas de hasta 1 MiB. Un bridge nuevo reemplaza
+  al anterior, que tras un corte de red puede seguir vivo en el servidor; el reemplazado no se reconecta.
+- Un agente solo ve las conexiones habilitadas que se ejecutan en su mismo servidor SSH.
 - `rustgrid-server mcp` conecta stdio MCP al socket. Si no existe, responde con un error JSON-RPC
   explicando que RustGrid debe estar abierto. `stdio` conserva su comportamiento anterior.
 - Para conexiones remotas con **Permitir agentes de IA** activado, RustGrid mantiene un bridge SSH
