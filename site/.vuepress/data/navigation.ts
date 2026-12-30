@@ -163,7 +163,7 @@ export const SUPPORTED_ENGINES: EngineBadge[] = [
   { name: 'MySQL', version: '5.1+', color: '#0ea5b7' },
   { name: 'MariaDB', version: '10.0+', color: '#b7791f' },
   { name: 'PostgreSQL', version: '9.3+', color: '#3b6cff' },
-  { name: 'SQL Server', version: '2016+', color: '#d9531e' },
+  { name: 'SQL Server', version: '2008 R2+', color: '#d9531e' },
   { name: 'Oracle', version: '19c+', color: '#e5484d' },
   { name: 'SQLite', version: '3.x', color: '#64748b' },
   { name: 'ClickHouse', version: '23.9+', color: '#d9a400' },

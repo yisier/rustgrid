@@ -457,7 +457,12 @@ never in UI code) and **small install size is a hard requirement**.
   batch (also when transfers carry identity). Decimal/numeric -> exact `CellValue::Text`, money
   -> Float. `list_tables`/`list_routine_infos` return schema-qualified names (`dbo.users`)
   parsed by `resolve_object`; tree adds schema level, tables/views/functions scoped to clicked
-  schema, queries/backups per database duplicated per schema.
+  schema, queries/backups per database duplicated per schema. Compatibility floor is SQL Server
+  2008 R2 (10.50): never emit `DROP … IF EXISTS` (SQL Server 2016+) — use `helpers::drop_*_if_exists`
+  and `DriverDialect::drop_table_if_exists_sql` (`OBJECT_ID` guards); paging falls back to
+  `ROW_NUMBER()` before 2012; sequences (`sys.sequences`) are 2012+; guard
+  `sys.dm_exec_describe_first_result_set` (2012+); with TLS/SSL off a failed login-only TLS
+  handshake retries with `ENCRYPT_NOT_SUP` (legacy TLS servers).
 - **ClickHouse**: official client over HTTP (8123/8443 TLS), no pool; driver builds its own
   hyper client for the standard TLS page; results read as `JSONCompactEachRowWithNamesAndTypes`
   (names+types+rows together); wide types `Int128`/`Decimal` stay text, Array/Map/Tuple compact

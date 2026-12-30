@@ -1255,8 +1255,8 @@ impl AppView {
                 Some(if drop_first {
                     let dialect = self.driver_dialect(target_index);
                     format!(
-                        "DROP TABLE IF EXISTS {};\n{sql}",
-                        dialect.quote_table_name(&plan.target_name)
+                        "{};\n{sql}",
+                        dialect.drop_table_if_exists_sql(&plan.target_name)
                     )
                 } else {
                     sql
@@ -3144,8 +3144,8 @@ impl AppView {
             } else if mode == SyncMode::Transfer || table.force_transfer {
                 if mode == SyncMode::Transfer && same_engine {
                     lines.push(format!(
-                        "DROP TABLE IF EXISTS {};",
-                        dialect.quote_table_name(&target_name)
+                        "{};",
+                        dialect.drop_table_if_exists_sql(&target_name)
                     ));
                 } else {
                     lines.push(format!(

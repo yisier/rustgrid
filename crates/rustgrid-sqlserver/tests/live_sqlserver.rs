@@ -117,7 +117,9 @@ async fn round_trips_a_live_sql_server() {
     let _ = connection
         .execute_query(
             Some(&database),
-            &format!("DROP TABLE IF EXISTS [dbo].[{table}]"),
+            &format!(
+                "IF OBJECT_ID(N'[dbo].[{table}]', N'U') IS NOT NULL DROP TABLE [dbo].[{table}]"
+            ),
         )
         .await;
     connection
@@ -296,7 +298,7 @@ async fn round_trips_a_live_sql_server() {
     let _ = connection
         .execute_query(
             Some(&database),
-            &format!("DROP VIEW IF EXISTS [dbo].[{view}]"),
+            &format!("IF OBJECT_ID(N'[dbo].[{view}]', N'V') IS NOT NULL DROP VIEW [dbo].[{view}]"),
         )
         .await;
     connection
@@ -350,7 +352,9 @@ async fn round_trips_a_live_sql_server() {
     let _ = connection
         .execute_query(
             Some(&database),
-            &format!("DROP TABLE IF EXISTS [dbo].[{table}]"),
+            &format!(
+                "IF OBJECT_ID(N'[dbo].[{table}]', N'U') IS NOT NULL DROP TABLE [dbo].[{table}]"
+            ),
         )
         .await;
     connection.close().await.unwrap();
@@ -794,7 +798,10 @@ async fn sequences_round_trip() {
     let (connection, database) = scratch_database().await;
     let name = "dbo.rg_seq_live";
     let _ = connection
-        .execute_query(Some(&database), &format!("DROP SEQUENCE IF EXISTS {name}"))
+        .execute_query(
+            Some(&database),
+            &format!("IF OBJECT_ID(N'{name}', N'SO') IS NOT NULL DROP SEQUENCE {name}"),
+        )
         .await;
     connection
         .execute_query(
@@ -870,7 +877,10 @@ async fn sequences_round_trip() {
     assert_eq!(after.last_value, Some(700));
 
     let _ = connection
-        .execute_query(Some(&database), &format!("DROP SEQUENCE IF EXISTS {name}"))
+        .execute_query(
+            Some(&database),
+            &format!("IF OBJECT_ID(N'{name}', N'SO') IS NOT NULL DROP SEQUENCE {name}"),
+        )
         .await;
     connection.close().await.expect("close");
 }

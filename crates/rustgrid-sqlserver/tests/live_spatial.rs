@@ -51,7 +51,11 @@ async fn decodes_sqlserver_geometry_and_geography_as_wkt() {
         .await
         .expect("connect");
     let _ = connection
-        .execute_query(None, "DROP TABLE IF EXISTS dbo.rustgrid_live_spatial")
+        .execute_query(
+            None,
+            "IF OBJECT_ID(N'dbo.rustgrid_live_spatial', N'U') IS NOT NULL \
+             DROP TABLE dbo.rustgrid_live_spatial",
+        )
         .await;
     connection
         .execute_query(
@@ -184,7 +188,11 @@ async fn decodes_sqlserver_geometry_and_geography_as_wkt() {
     assert!(matches!(result.rows[8][1], CellValue::Null));
 
     let _ = connection
-        .execute_query(None, "DROP TABLE IF EXISTS dbo.rustgrid_live_spatial")
+        .execute_query(
+            None,
+            "IF OBJECT_ID(N'dbo.rustgrid_live_spatial', N'U') IS NOT NULL \
+             DROP TABLE dbo.rustgrid_live_spatial",
+        )
         .await;
     connection.close().await.expect("close");
     admin.close().await.expect("close admin");

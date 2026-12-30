@@ -60,7 +60,7 @@ Click a screenshot to view it full size.
 | MySQL                  | 5.1+                             | Supported                                   |
 | MariaDB                | 10.0+                            | Supported                                   |
 | SQLite / SQLCipher     | SQLite 3.x; SQLCipher 3/4        | Supported (SQLCipher 3/4 encryption)        |
-| SQL Server             | 2016+                            | Supported                                   |
+| SQL Server             | 2008 R2+                         | Supported                                   |
 | PostgreSQL             | 9.3+                             | Supported                                   |
 | Oracle                 | 19c+                             | Supported (19c / 21c / 26ai tested)         |
 | ClickHouse             | 23.9+                            | Supported (HTTP; read-only grid)            |
