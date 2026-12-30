@@ -3,7 +3,7 @@ use std::ops::Range;
 use super::grid::{make_page_input, row_origin};
 use super::grid_fields::make_field_filter_search_input;
 use super::*;
-use gpui::HitboxBehavior;
+use gpui::{AnyView, App, HitboxBehavior};
 use gpui_kit::component::empty::{
     Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
 };
@@ -1723,14 +1723,9 @@ fn header_cell_text(
     let comment = column.comment.clone();
     let type_shown = show_types && !data_type.is_empty();
     let comment_shown = show_comments && !comment.is_empty();
-    let mut lines = vec![name.clone()];
-    if type_shown {
-        lines.push(data_type.clone());
-    }
-    if comment_shown {
-        lines.push(comment.clone());
-    }
-    let tooltip = lines.join("\n");
+    // The tooltip names the column in bold (with its comment, when shown); the data type is
+    // already printed under the name in the header itself.
+    let tooltip = header_tooltip(name.clone(), comment_shown.then(|| comment.clone()), theme);
 
     let container = div()
         .id(id)
@@ -1738,7 +1733,7 @@ fn header_cell_text(
         .flex_1()
         .min_w(px(0.0))
         .overflow_hidden()
-        .tooltip(ui::text_tooltip(tooltip));
+        .tooltip(tooltip);
     let text = if type_shown || comment_shown {
         let mut lines = div()
             .flex()
@@ -1781,4 +1776,35 @@ fn header_cell_text(
             .into_any_element()
     };
     container.child(text).into_any_element()
+}
+
+/// The grid header's hover tooltip: the full column name in bold, followed by the comment (muted,
+/// smaller) when the table shows comments. Deliberately omits the data type, which the header
+/// already paints under the name.
+fn header_tooltip(
+    name: String,
+    comment: Option<String>,
+    theme: Theme,
+) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    move |window, cx| {
+        let name = name.clone();
+        let comment = comment.clone();
+        gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
+            let mut content = div()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(div().font_weight(FontWeight::BOLD).child(name.clone()));
+            if let Some(comment) = comment.clone() {
+                content = content.child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(theme.text_muted))
+                        .child(comment),
+                );
+            }
+            content
+        })
+        .build(window, cx)
+    }
 }
