@@ -271,10 +271,11 @@ impl VisitorMut for NameCollector {
             if let Some(alias) = alias {
                 self.aliases.insert(alias.name.value.to_ascii_lowercase());
             }
-            if args.is_some() && name.0.len() == 1 {
-                if let Some(identifier) = name.0[0].as_ident() {
-                    self.functions.insert(identifier.value.to_ascii_lowercase());
-                }
+            if args.is_some()
+                && name.0.len() == 1
+                && let Some(identifier) = name.0[0].as_ident()
+            {
+                self.functions.insert(identifier.value.to_ascii_lowercase());
             }
         }
         ControlFlow::Continue(())
