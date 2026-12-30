@@ -4658,4 +4658,56 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(path);
     }
+
+    /// The editor reports a keystroke from inside its own update: reacting to it must not update
+    /// the editor again, which aborts the application.
+    #[gpui_kit::test]
+    fn typing_and_inserting_a_snippet_work_without_a_connection(cx: &mut gpui::TestAppContext) {
+        let path = std::env::temp_dir().join(format!(
+            "rustgrid-query-unconnected-typing-{}-{}",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let config = Arc::new(ConfigStore::with_root(&path));
+        let app = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.new(|cx| {
+                AppView::new(
+                    Arc::new(DriverRegistry::new()),
+                    config,
+                    Arc::new(Runtime::new()),
+                    cx,
+                )
+            })
+        });
+        app.update(cx, |app, cx| {
+            app.open_query_with(None, None, None, cx);
+        });
+        let (handle, app) = open_test_window(cx, gpui::size(px(1200.0), px(800.0)), app);
+        let mut cx = gpui::VisualTestContext::from_window(handle, cx);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            let editor = app.update(cx, |app, cx| app.ensure_query_editor(0, cx).unwrap());
+            assert!(editor.update(cx, |editor, cx| editor.focus(window, cx)));
+        });
+        cx.simulate_input("x");
+        cx.run_until_parked();
+        app.update(&mut cx, |app, _| assert_eq!(app.queries[0].sql, "x"));
+
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                let snippet = sql_snippets::snippets(app.snippet_language(0))[0];
+                app.insert_snippet(0, snippet, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        app.update(&mut cx, |app, _| {
+            assert_eq!(
+                app.queries[0].sql,
+                "xSELECT *\nFROM table_name\nFETCH FIRST 10 ROWS ONLY;"
+            );
+        });
+        let _ = std::fs::remove_dir_all(path);
+    }
 }

@@ -102,6 +102,7 @@ impl AssetSource for Assets {
             "icons/replace-all.svg" => Some(include_bytes!("../assets/icons/replace-all.svg")),
             "icons/row_marker.svg" => Some(include_bytes!("../assets/icons/row_marker.svg")),
             "icons/save.svg" => Some(include_bytes!("../assets/icons/save.svg")),
+            "icons/snippets.svg" => Some(include_bytes!("../assets/icons/snippets.svg")),
             "icons/format_sql.svg" => Some(include_bytes!("../assets/icons/format_sql.svg")),
             "icons/query_builder.svg" => Some(include_bytes!("../assets/icons/query_builder.svg")),
             "icons/explain.svg" => Some(include_bytes!("../assets/icons/explain.svg")),
