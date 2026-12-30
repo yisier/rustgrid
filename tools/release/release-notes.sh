@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Print the changelog section of a build published from `develop`: the user-visible commits (`feat`,
+# Print the changelog section of a build published from `main`: the user-visible commits (`feat`,
 # `fix` and `perf`) since the previous one, in the format `src/app/changelog.rs` reads.
 #
 #   tools/release/release-notes.sh <version> [<previous tag or commit>]
