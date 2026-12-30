@@ -5867,6 +5867,7 @@ impl AppView {
                 }),
             ))
             .child(center)
+            .child(self.render_mcp_status(cx))
             .child(
                 div()
                     .flex()

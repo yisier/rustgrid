@@ -39,7 +39,8 @@ never in UI code) and **small install size is a hard requirement**.
   over a private Unix socket; the app serves them with rmcp. Resolve connections only through
   `agent_connection` (per-connection `allow_ai_agents`), run SQL only through `start_agent_run` (it
   uses `run_query`), and answer approvals by run id. `access.rs` errs toward asking: extend its
-  function list, never its trust in the parser. SSH wiring and the indicator are pending.
+  function list, never its trust in the parser. Remote connections share one SSH bridge per target;
+  reconcile it on connect, disconnect, and profile save, and keep the lower status-bar panel in sync.
 - `rustgrid-remote` + `rustgrid-server` — run a connection's driver on a Linux host over SSH
   (`docs/remote-ssh.md`): protocol, `Connection` proxy, server loop; the headless binary is a
   static musl build without ODBC.

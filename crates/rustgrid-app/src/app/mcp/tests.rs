@@ -1,6 +1,8 @@
 //! A real MCP client against a real `AppView` with a SQLite file.
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::{mpsc, oneshot};
 
 use gpui::{AppContext, Entity, TestAppContext};
 use rmcp::{
@@ -456,4 +458,115 @@ fn the_structure_is_listed_and_described(cx: &mut TestAppContext) {
     );
     assert_eq!(checked["problems"][0]["line"], 2, "{checked}");
     assert_eq!(checked["needs_approval"], true);
+}
+
+#[gpui_kit::test]
+fn two_real_agents_share_the_ssh_multiplexer_and_disconnect_independently(cx: &mut TestAppContext) {
+    let fixture = fixture(cx);
+    let (wire_app, wire_peer) = tokio::io::duplex(2 * 1024 * 1024);
+    let (app_read, app_write) = tokio::io::split(wire_app);
+    let (mut peer_read, mut peer_write) = tokio::io::split(wire_peer);
+    let app_agent = fixture.app.update(cx, |app, _| app.mcp.handle());
+    let (cancel_tx, mut cancel_rx) = oneshot::channel();
+    let (events, _event_rx) = mpsc::unbounded_channel();
+    let mux = fixture.runtime.spawn(async move {
+        super::bridge::run_multiplexer(
+            &super::bridge::BridgeKey {
+                host: "test".into(),
+                port: None,
+                username: String::new(),
+                key_path: String::new(),
+                server_path: String::new(),
+            },
+            app_read,
+            app_write,
+            1,
+            &events,
+            &mut cancel_rx,
+            app_agent,
+        )
+        .await
+    });
+    let mut routes = std::collections::HashMap::new();
+    let mut route_receivers = Vec::new();
+    for id in [1_u32, 2] {
+        let (tx, rx) = mpsc::channel::<Vec<u8>>(16);
+        routes.insert(id, tx);
+        route_receivers.push((id, rx));
+    }
+    let (out_tx, mut out_rx) = mpsc::channel::<rustgrid_remote::bridge::Frame>(16);
+    let dispatcher = fixture.runtime.spawn(async move {
+        loop {
+            tokio::select! {
+                frame = rustgrid_remote::bridge::read_frame(&mut peer_read) => {
+                    let Some(frame) = frame.unwrap() else { break; };
+                    if frame.payload.is_empty() { routes.remove(&frame.client_id); }
+                    else if let Some(route) = routes.get(&frame.client_id) { let _ = route.send(frame.payload).await; }
+                }
+                frame = out_rx.recv() => {
+                    let Some(frame) = frame else { break; };
+                    rustgrid_remote::bridge::write_frame(&mut peer_write, &frame).await.unwrap();
+                }
+            }
+        }
+    });
+    let mut agents = Vec::new();
+    for (id, mut incoming) in route_receivers {
+        let out = out_tx.clone();
+        let (agent_io, relay_io) = tokio::io::duplex(1024 * 1024);
+        let (relay_read, mut relay_write) = tokio::io::split(relay_io);
+        fixture.runtime.spawn(async move {
+            let receive = async {
+                while let Some(payload) = incoming.recv().await {
+                    relay_write.write_all(&payload).await?;
+                    relay_write.write_all(b"\n").await?;
+                    relay_write.flush().await?;
+                }
+                Ok::<_, std::io::Error>(())
+            };
+            let send = async {
+                let mut lines = BufReader::new(relay_read).lines();
+                while let Some(line) = lines.next_line().await? {
+                    out.send(rustgrid_remote::bridge::Frame {
+                        client_id: id,
+                        payload: line.into_bytes(),
+                    })
+                    .await
+                    .map_err(|_| std::io::Error::other("test mux closed"))?;
+                }
+                Ok::<_, std::io::Error>(())
+            };
+            tokio::select! { _ = receive => {}, _ = send => {} }
+        });
+        let (agent_read, agent_write) = tokio::io::split(agent_io);
+        let agent = fixture.wait(cx, async move {
+            ().serve(AsyncRwTransport::<RoleClient, _, _>::new(
+                agent_read,
+                agent_write,
+            ))
+            .await
+            .unwrap()
+        });
+        agents.push(Agent(agent));
+    }
+    for agent in &agents {
+        let peer = agent.0.peer().clone();
+        assert!(
+            fixture.wait(cx, async move {
+                request(peer, "list_workspaces".into(), json!({})).await
+            })["workspaces"]
+                .is_array()
+        );
+    }
+    drop(agents.remove(0));
+    let peer = agents[0].0.peer().clone();
+    assert!(
+        fixture.wait(cx, async move {
+            request(peer, "list_workspaces".into(), json!({})).await
+        })["workspaces"]
+            .is_array()
+    );
+    let _ = cancel_tx.send(());
+    dispatcher.abort();
+    mux.abort();
 }
