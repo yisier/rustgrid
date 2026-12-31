@@ -447,7 +447,8 @@ impl CompletionProvider for SqlCompletionProvider {
 
 /// The completion groups, in the order the popup lists them: the fields of the statement at hand,
 /// then the language's everyday words, then the user's own tables — Navicat's order, where the most
-/// used keyword leads the table names — then the rest of the language.
+/// used keyword leads the table names — then the rest of the language. In a table-name slot
+/// (`FROM |`) the user's tables lead instead, since that is what the caret is asking for.
 const GROUP_COLUMNS: u8 = 0;
 const GROUP_COMMON_KEYWORDS: u8 = 1;
 const GROUP_TABLES: u8 = 2;
@@ -467,6 +468,9 @@ enum CompletionPosition {
     General,
     /// A column is expected (`SELECT |`, `WHERE |`, ...): fields of the statement's tables lead.
     Column,
+    /// A table name is expected (`FROM |`, `JOIN |`, `FROM a, |`): the user's tables lead the
+    /// keywords once the fragment is being typed (the empty slot lists tables only).
+    Table,
     /// A clause is expected after a table reference (`FROM t |`): clause keywords lead.
     Clause,
 }
@@ -511,8 +515,9 @@ const CLAUSE_KEYWORDS: &[&str] = &[
 
 /// The rank of a group in the popup. Where a column is expected (`SELECT |`, `WHERE |`, ...), the
 /// statement's columns and its own tables / aliases come first and the rest of the catalog's tables
-/// last; where a clause is expected after a table reference, clause keywords lead; where a table
-/// is expected (`FROM |`), Navicat's order holds.
+/// last; where a table name is expected (`FROM |`), the user's tables lead the keywords; where a
+/// clause is expected after a table reference, clause keywords lead; elsewhere Navicat's order
+/// holds.
 fn group_rank(group: u8, position: CompletionPosition) -> u8 {
     match position {
         CompletionPosition::General => group,
@@ -523,6 +528,13 @@ fn group_rank(group: u8, position: CompletionPosition) -> u8 {
             GROUP_FUNCTIONS => 3,
             GROUP_KEYWORDS => 4,
             _ => 5,
+        },
+        CompletionPosition::Table => match group {
+            GROUP_TABLES => 0,
+            GROUP_COMMON_KEYWORDS => 1,
+            GROUP_KEYWORDS => 2,
+            GROUP_FUNCTIONS => 3,
+            _ => 4,
         },
         CompletionPosition::Clause => match group {
             GROUP_CLAUSE_KEYWORDS => 0,
@@ -548,13 +560,15 @@ fn keeps_build_order(group: u8) -> bool {
 }
 
 /// Build the completion items for a caret context, ordering columns → everyday keywords → tables →
-/// other keywords → functions and de-duplicating by `(label, detail)`.
+/// other keywords → functions and de-duplicating by `(label, detail)`; in a table-name slot the
+/// tables lead instead.
 ///
 /// A candidate matches by what the user typed anywhere in its name — exactly, as a prefix, inside
 /// it or as a loose subsequence ([`match_quality`]) — so `as` finds the table `wms_asn` and `wsn`
 /// still does. The closest matches lead; at equal quality the order above holds, which is Navicat's:
 /// the everyday keyword the caret is most likely asking for (`SELECT` for `se`) leads the user's
-/// table names. Where a column is expected, every matching field of the statement leads the
+/// table names. After `FROM`/`JOIN` the user's tables lead the keywords (`FROM u` lists `users`
+/// above `UPDATE`). Where a column is expected, every matching field of the statement leads the
 /// keywords even when the fragment appears inside the field name (`WHERE tab` lists
 /// `sub_table_name` above `TABLE`).
 ///
@@ -794,6 +808,8 @@ fn build_items(
         CompletionPosition::Clause
     } else if column_position {
         CompletionPosition::Column
+    } else if table_position {
+        CompletionPosition::Table
     } else {
         CompletionPosition::General
     };
@@ -1814,20 +1830,81 @@ mod tests {
     }
 
     #[test]
-    fn the_everyday_keyword_leads_the_table_names() {
-        // Navicat's order: what the user is writing leads the objects.
+    fn a_table_leads_the_keywords_after_from() {
+        // Issue #169: typing the first letter of a table after FROM offered keywords (UPDATE,
+        // UNION, ...) before the tables. A table-name slot asks for a table, so tables lead.
         let source = catalog_source(&["sequence", "user_search"], &[]);
         let labels = labels_for(&source, "SELECT * FROM se");
         assert_eq!(
             labels.first().map(String::as_str),
-            Some("SELECT"),
-            "`se` must lead with SELECT, not the `sequence` table: {labels:?}"
+            Some("sequence"),
+            "`FROM se` must lead with the `sequence` table: {labels:?}"
         );
-        let table = labels.iter().position(|label| label == "sequence");
-        let keyword = labels.iter().position(|label| label == "SEED");
+        let table = labels.iter().position(|label| label == "sequence").unwrap();
+        let keyword = labels
+            .iter()
+            .position(|label| label == "SELECT")
+            .expect("SELECT keyword");
+        assert!(table < keyword, "the table leads the keyword: {labels:?}");
+
+        let labels = labels_for(&source, "SELECT * FROM u");
+        assert_eq!(
+            labels.first().map(String::as_str),
+            Some("user_search"),
+            "{labels:?}"
+        );
+        let table = labels
+            .iter()
+            .position(|label| label == "user_search")
+            .unwrap();
+        let keyword = labels
+            .iter()
+            .position(|label| label == "UPDATE")
+            .expect("UPDATE keyword");
+        assert!(table < keyword, "the table leads the keyword: {labels:?}");
+
+        // Outside a table-name slot the everyday keyword still leads the table names.
+        let labels = labels_for(&source, "SELECT se");
+        assert_eq!(
+            labels.first().map(String::as_str),
+            Some("SELECT"),
+            "{labels:?}"
+        );
+    }
+
+    #[test]
+    fn a_comma_separated_second_table_offers_its_fields() {
+        // Issue #169: `FROM a, b` only knew `a`, so `b.` in WHERE offered no columns.
+        let source = catalog_source(
+            &["orders", "customers"],
+            &[
+                ("orders", &["order_no", "customer_id"]),
+                ("customers", &["customer_id", "name"]),
+            ],
+        );
+        let labels = labels_for(&source, "SELECT * FROM orders, customers WHERE customers.");
+        assert_eq!(
+            labels.first().map(String::as_str),
+            Some("customer_id"),
+            "{labels:?}"
+        );
+        assert!(labels.iter().any(|label| label == "name"), "{labels:?}");
         assert!(
-            matches!((table, keyword), (Some(table), Some(keyword)) if table < keyword),
-            "the table names follow the everyday keywords: {labels:?}"
+            !labels.iter().any(|label| label == "order_no"),
+            "only the qualified table's fields are offered: {labels:?}"
+        );
+
+        // An unqualified WHERE offers the fields of every table in the FROM list.
+        let labels = labels_for(&source, "SELECT * FROM orders, customers WHERE ");
+        assert!(labels.iter().any(|label| label == "order_no"), "{labels:?}");
+        assert!(labels.iter().any(|label| label == "name"), "{labels:?}");
+
+        // After the comma in FROM the caret is naming another table, so tables lead.
+        let labels = labels_for(&source, "SELECT * FROM orders, cust");
+        assert_eq!(
+            labels.first().map(String::as_str),
+            Some("customers"),
+            "{labels:?}"
         );
     }
 

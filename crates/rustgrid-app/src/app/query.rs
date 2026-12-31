@@ -24,6 +24,20 @@ struct GroupQueryOutcome {
     result: Result<Vec<rustgrid_core::QueryResult>, String>,
 }
 
+/// Drop the rows beyond `limit` (0 = no limit) from a result set. Returns whether the limit was
+/// reached, so the 信息 tab can say the result was capped.
+fn cap_result_rows(result: &mut rustgrid_core::QueryResult, limit: u32) -> bool {
+    if limit == 0 || !result.has_result_set {
+        return false;
+    }
+    let limit = limit as usize;
+    if result.rows.len() > limit {
+        result.rows.truncate(limit);
+        return true;
+    }
+    result.rows.len() == limit
+}
+
 impl AppView {
     pub(super) fn default_query_connection(&self, cx: &Context<'_, Self>) -> Option<usize> {
         // A database picked in the connection tree wins, even before its connection is connected.
@@ -950,6 +964,7 @@ impl AppView {
         };
         let executable = statements.join(";\n");
         let stop_on_error = self.stop_on_error;
+        let row_limit = self.query_row_limit;
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
 
         if let Some(tab) = self.queries.get_mut(index) {
@@ -961,6 +976,7 @@ impl AppView {
             tab.run_started = Some(std::time::Instant::now());
             tab.run_cancel = Some(cancel.clone());
             tab.skipped_statements = skipped;
+            tab.row_limit_hit = 0;
         }
         let generation = self
             .queries
@@ -1010,13 +1026,18 @@ impl AppView {
                     statements = Vec::new().into_iter();
                 }
             }
+            let mut row_limit_hit = false;
             for statement in statements {
                 if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                     break;
                 }
                 let begun = std::time::Instant::now();
+                // Ask the server for at most `row_limit` rows where its dialect takes a limit
+                // clause; the result is capped below too, so this rewrite only saves transfer.
+                let sent = sql::limit_query_sql(&statement, dialect, row_limit)
+                    .unwrap_or_else(|| statement.clone());
                 let result = if let Some(active) = session.take() {
-                    let sql = statement.clone();
+                    let sql = sent;
                     match runtime
                         .spawn(async move {
                             let mut active = active;
@@ -1034,7 +1055,7 @@ impl AppView {
                 } else {
                     let connection = connection.clone();
                     let database = database.clone();
-                    let sql = statement.clone();
+                    let sql = sent;
                     match runtime
                         .spawn(async move {
                             connection
@@ -1048,6 +1069,14 @@ impl AppView {
                     }
                 };
                 let failed = result.is_err();
+                let result = result.map(|mut results| {
+                    for result in &mut results {
+                        if cap_result_rows(result, row_limit) {
+                            row_limit_hit = true;
+                        }
+                    }
+                    results
+                });
                 outcomes.push((statement, begun.elapsed(), result));
                 if failed && stop_on_error {
                     break;
@@ -1153,6 +1182,7 @@ impl AppView {
                     executable,
                     elapsed,
                     Ok(entries),
+                    if row_limit_hit { row_limit } else { 0 },
                     cx,
                 );
             });
@@ -1261,6 +1291,7 @@ impl AppView {
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let max_statements = self.max_statements_per_run as usize;
         let stop_on_error = self.stop_on_error;
+        let row_limit = self.query_row_limit;
         let runtime = self.runtime.clone();
 
         if let Some(tab) = self.queries.get_mut(index) {
@@ -1485,6 +1516,7 @@ impl AppView {
                 }
 
                 let mut outcomes: Vec<GroupQueryOutcome> = Vec::new();
+                let mut target_row_limit_hit = 0u32;
                 if let Some(error) = open_error {
                     // Report a failed session once, on the first statement, as the single-query
                     // path does, instead of repeating it for every statement.
@@ -1496,13 +1528,17 @@ impl AppView {
                         });
                     }
                 } else {
+                    let mut row_limit_hit = false;
                     for statement in statements {
                         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                             break;
                         }
                         let begun = std::time::Instant::now();
+                        // Each target has its own dialect, so the limit clause is chosen for it.
+                        let sent = sql::limit_query_sql(&statement, dialect, row_limit)
+                            .unwrap_or_else(|| statement.clone());
                         let result = if let Some(active) = session.take() {
-                            let sql = statement.clone();
+                            let sql = sent;
                             match runtime
                                 .spawn(async move {
                                     let mut active = active;
@@ -1519,7 +1555,7 @@ impl AppView {
                             }
                         } else {
                             let connection = connection.clone();
-                            let sql = statement.clone();
+                            let sql = sent;
                             match runtime
                                 .spawn(
                                     async move { connection.execute_query_many(None, &sql).await },
@@ -1531,15 +1567,27 @@ impl AppView {
                             }
                         };
                         let failed = result.is_err();
+                        let result = match result {
+                            Ok(mut results) => {
+                                for result in &mut results {
+                                    if cap_result_rows(result, row_limit) {
+                                        row_limit_hit = true;
+                                    }
+                                }
+                                Ok(results)
+                            }
+                            Err(error) => Err(error.to_string()),
+                        };
                         outcomes.push(GroupQueryOutcome {
                             statement,
                             elapsed: begun.elapsed(),
-                            result: result.map_err(|error| error.to_string()),
+                            result,
                         });
                         if failed && stop_on_error {
                             break;
                         }
                     }
+                    target_row_limit_hit = if row_limit_hit { row_limit } else { 0 };
                 }
                 // Release the pinned connection on the Tokio runtime, not gpui's executor.
                 drop(session);
@@ -1555,6 +1603,7 @@ impl AppView {
                         target_elapsed,
                         outcomes,
                         skipped,
+                        target_row_limit_hit,
                         cx,
                     );
                 });
@@ -1668,6 +1717,7 @@ impl AppView {
                     target.elapsed = None;
                     target.active_result = 0;
                     target.skipped = 0;
+                    target.row_limit_hit = 0;
                 }
             }
         }
@@ -1691,6 +1741,7 @@ impl AppView {
         elapsed: std::time::Duration,
         outcomes: Vec<GroupQueryOutcome>,
         skipped: usize,
+        row_limit_hit: u32,
         cx: &mut Context<'_, Self>,
     ) {
         if self.queries.get(index).map(|tab| tab.run_generation) != Some(generation) {
@@ -1772,6 +1823,7 @@ impl AppView {
             target.results = results;
             target.active_result = active_result;
             target.skipped = skipped;
+            target.row_limit_hit = row_limit_hit;
             if tab.active_result == target_index + 1 {
                 let grid_id = target.active_grid_id();
                 tab.grid_id = grid_id;
@@ -1890,6 +1942,7 @@ impl AppView {
             tab.active_result = 0;
             tab.grid_id = None;
             tab.result_error = error;
+            tab.row_limit_hit = 0;
         }
         self.active_grid = None;
         cx.notify();
@@ -1993,6 +2046,7 @@ impl AppView {
         sql: String,
         elapsed: std::time::Duration,
         result: Result<Vec<RunEntry>, Error>,
+        row_limit_hit: u32,
         cx: &mut Context<'_, Self>,
     ) {
         // A stopped (or superseded) run's late result must not overwrite the tab.
@@ -2161,6 +2215,7 @@ impl AppView {
                     tab.grid_id = active_grid_id;
                     tab.last_sql = sql;
                     tab.last_elapsed = Some(elapsed);
+                    tab.row_limit_hit = row_limit_hit;
                 }
                 if self.active_query == Some(index) {
                     self.active_grid = active_grid_id.and_then(|id| {
@@ -2187,6 +2242,7 @@ impl AppView {
                     tab.result_error = Some(error.to_string());
                     tab.last_sql = sql;
                     tab.last_elapsed = Some(elapsed);
+                    tab.row_limit_hit = 0;
                 }
                 self.active_grid = active_id.and_then(|id| {
                     self.grids

@@ -488,6 +488,7 @@ impl AppView {
         };
         let id = query.id;
         let skipped = query.skipped_statements;
+        let row_limit_hit = query.row_limit_hit;
         let ran = query.results.len();
         let dialect = self.query_dialect(query_index);
         let (text, spans) = query_info_text(query, dialect);
@@ -547,6 +548,37 @@ impl AppView {
                         })),
                 )
         });
+        // The query row limit's notice: the result set reached the cap, with a link to the setting.
+        let row_notice = (row_limit_hit > 0).then(|| {
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(rgb(theme.border))
+                .bg(rgba(theme.warning << 8 | 0x22))
+                .text_size(px(12.0))
+                .child(t!("query.row_limit_notice", limit = row_limit_hit).to_string())
+                .child(
+                    div()
+                        .id("query-row-limit-link")
+                        .text_color(rgb(theme.primary))
+                        .underline()
+                        .cursor_pointer()
+                        .child(t!("query.limit_link").to_string())
+                        .on_click(cx.listener(|this, _event, _window, cx| {
+                            this.open_options_at(
+                                OptionsSection::Execution,
+                                super::options::OPTIONS_QUERY_ROW_LIMIT,
+                                cx,
+                            );
+                        })),
+                )
+        });
         div()
             .id("query-info")
             .flex()
@@ -554,6 +586,7 @@ impl AppView {
             .flex_1()
             .min_h(px(0.0))
             .children(notice)
+            .children(row_notice)
             .child(editor)
             .into_any_element()
     }
@@ -722,6 +755,14 @@ fn batch_info_text(
                 &mut out,
                 &mut spans,
                 t!("query.batch.skipped", count = target.skipped).as_ref(),
+                InfoSpan::Muted,
+            );
+        }
+        if target.row_limit_hit > 0 {
+            push_line(
+                &mut out,
+                &mut spans,
+                t!("query.row_limit_log", limit = target.row_limit_hit).as_ref(),
                 InfoSpan::Muted,
             );
         }

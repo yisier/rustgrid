@@ -672,6 +672,8 @@ pub struct BatchTarget {
     pub active_result: usize,
     /// Statements skipped because of the single-run statement limit.
     pub skipped: usize,
+    /// The query row limit the last run reached (0: no result set was capped).
+    pub row_limit_hit: u32,
 }
 
 /// The state of one connection in a group query run.
@@ -708,6 +710,7 @@ impl BatchTarget {
             results: Vec::new(),
             active_result: 0,
             skipped: 0,
+            row_limit_hit: 0,
         }
     }
 
@@ -809,6 +812,9 @@ pub struct QueryTab {
     pub format_undo: Option<(String, String)>,
     /// Statements the last run skipped because of the statement limit (the 信息 tab says so).
     pub skipped_statements: usize,
+    /// The query row limit the last run reached (0: no result set was capped; the 信息 tab says so
+    /// when non-zero).
+    pub row_limit_hit: u32,
     /// Set by Stop: the running script runs no further statement.
     pub run_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// The id of the grid in `AppView::grids` that shows this tab's active result set, if any.
@@ -850,6 +856,7 @@ impl QueryTab {
             run_started: None,
             run_cancel: None,
             skipped_statements: 0,
+            row_limit_hit: 0,
             format_undo: None,
             grid_id: None,
             routine: None,

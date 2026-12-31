@@ -416,6 +416,9 @@ struct SettingsFile {
     /// Stop a script at its first failing statement (off: run the rest and report each).
     #[serde(default)]
     stop_on_error: bool,
+    /// The most rows one query result set may return (0: no limit).
+    #[serde(default)]
+    query_row_limit: u32,
     /// Where the updater checks and downloads from (`"github"` or `"cnb"`).
     #[serde(default)]
     update_source: UpdateSource,
@@ -577,6 +580,10 @@ pub struct AppSettings {
     pub max_statements_per_run: u32,
     /// Stop a script at its first failing statement (off: run the rest and report each).
     pub stop_on_error: bool,
+    /// The most rows one query result set may return, applied to the query editor's runs (0: no
+    /// limit). The server is asked for that many rows where its dialect allows it, and anything
+    /// beyond the limit is dropped from the result.
+    pub query_row_limit: u32,
     /// Where the updater checks for and downloads a new release: GitHub (canonical) or CNB (the
     /// mirror for networks that cannot reach GitHub reliably).
     pub update_source: UpdateSource,
@@ -623,6 +630,7 @@ impl Default for AppSettings {
             single_click_open: false,
             max_statements_per_run: DEFAULT_MAX_STATEMENTS,
             stop_on_error: false,
+            query_row_limit: 0,
             update_source: UpdateSource::default(),
             window_geometry: None,
         }
@@ -1079,6 +1087,7 @@ impl ConfigStore {
             single_click_open: file.single_click_open,
             max_statements_per_run: file.max_statements_per_run,
             stop_on_error: file.stop_on_error,
+            query_row_limit: file.query_row_limit,
             update_source: file.update_source,
             window_geometry: file.window_geometry,
         })
@@ -1123,6 +1132,7 @@ impl ConfigStore {
             single_click_open: settings.single_click_open,
             max_statements_per_run: settings.max_statements_per_run,
             stop_on_error: settings.stop_on_error,
+            query_row_limit: settings.query_row_limit,
             update_source: settings.update_source,
             window_geometry: settings.window_geometry,
             run_shortcut: None,
@@ -1626,6 +1636,24 @@ mod tests {
             serde_json::from_str(r#"{ "version": 16, "single_click_open": true }"#)
                 .expect("parse v16");
         assert!(chosen.single_click_open);
+    }
+
+    #[test]
+    fn query_row_limit_defaults_to_zero_and_round_trips() {
+        // 0 means no limit; an older file without the field loads as unrestricted.
+        let older: SettingsFile = serde_json::from_str(r#"{ "version": 22 }"#).expect("parse v22");
+        assert_eq!(older.query_row_limit, 0);
+
+        let dir = temp_dir("query-row-limit");
+        let store = ConfigStore::with_root(&dir);
+        let settings = AppSettings {
+            query_row_limit: 500,
+            ..AppSettings::default()
+        };
+        store.save_settings(&settings).expect("save settings");
+        let loaded = store.load_settings().expect("load settings");
+        assert_eq!(loaded.query_row_limit, 500);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

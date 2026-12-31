@@ -1,10 +1,12 @@
 //! SQL language helpers built on mature third-party crates: `sqlparser` for tokenizing /
 //! keyword metadata and `sqlformat` for beautifying, so the app does not hand-roll a SQL lexer.
 
+use sqlparser::ast::{SetExpr, Statement};
 use sqlparser::dialect::{
     Dialect, GenericDialect, MsSqlDialect, MySqlDialect, OracleDialect, PostgreSqlDialect,
 };
 use sqlparser::keywords::Keyword;
+use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Location, Token, TokenWithSpan, Tokenizer, Whitespace};
 
 use rustgrid_core::{DriverDialect, RoutineKind};
@@ -871,7 +873,7 @@ pub fn completion_context(sql: &str, caret: usize, dialect: DriverDialect) -> Sq
         .map(|range| sql[range.clone()].to_string())
         .unwrap_or_default();
     let tables = referenced_tables(&statement, dialect);
-    let kind = if qualifier.is_empty() && expects_table_name(sql, start) {
+    let kind = if qualifier.is_empty() && expects_table_name(sql, start, dialect) {
         SqlCompletionKind::Table
     } else {
         SqlCompletionKind::Column
@@ -999,6 +1001,8 @@ struct WhitespaceScope {
     /// The last token opens a table-name slot (`FROM`, `JOIN`, `INTO`, `UPDATE`, `TABLE`), so a
     /// following whitespace offers the database's tables and views.
     table_position: bool,
+    /// Inside a `FROM a, b` table list, where a comma starts another table reference.
+    from_list: bool,
     last: Option<WhitespaceLast>,
 }
 
@@ -1017,6 +1021,7 @@ impl WhitespaceScope {
             join_allows_on: true,
             modifier_rejects_on: false,
             table_position: false,
+            from_list: false,
             last: None,
         }
     }
@@ -1097,7 +1102,9 @@ pub fn whitespace_completion_allowed(sql: &str, caret: usize, dialect: DriverDia
                 if let Some(active) = scopes.last_mut() {
                     active.last = Some(WhitespaceLast::Comma);
                     active.modifier_rejects_on = false;
-                    active.table_position = false;
+                    // A comma in the FROM table list (`FROM a, `) starts another table name;
+                    // anywhere else it returns to the ordinary expression position.
+                    active.table_position = active.from_list;
                 }
                 continue;
             }
@@ -1136,12 +1143,14 @@ pub fn whitespace_completion_allowed(sql: &str, caret: usize, dialect: DriverDia
                         active.boundary = false;
                         active.modifier_rejects_on = false;
                         active.table_position = false;
+                        active.from_list = false;
                     }
                     "DELETE" => {
                         active.delete = true;
                         active.boundary = false;
                         active.modifier_rejects_on = false;
                         active.table_position = false;
+                        active.from_list = false;
                     }
                     "UPDATE" => {
                         let statement_update = !active.select && !active.delete && !active.insert;
@@ -1149,17 +1158,20 @@ pub fn whitespace_completion_allowed(sql: &str, caret: usize, dialect: DriverDia
                         active.boundary = false;
                         active.modifier_rejects_on = false;
                         active.table_position = statement_update;
+                        active.from_list = false;
                     }
                     "INSERT" => {
                         active.insert = true;
                         active.modifier_rejects_on = false;
                         active.table_position = false;
+                        active.from_list = false;
                     }
                     "SET" => {
                         active.set = true;
                         active.boundary = false;
                         active.modifier_rejects_on = false;
                         active.table_position = false;
+                        active.from_list = false;
                     }
                     "FROM" => {
                         let from_clause = !matches!(
@@ -1173,18 +1185,22 @@ pub fn whitespace_completion_allowed(sql: &str, caret: usize, dialect: DriverDia
                         active.modifier_rejects_on = false;
                         // `EXTRACT(YEAR FROM ` / `SUBSTRING(x FROM ` live in a function-call
                         // parenthesis scope with no query verb, unlike a subquery's `SELECT ... FROM`.
-                        active.table_position = from_clause && (active.select || active.delete);
+                        active.table_position =
+                            from_clause && (active.select || active.delete || active.update);
+                        active.from_list = active.table_position;
                     }
                     "INTO" => {
                         active.boundary = true;
                         active.modifier_rejects_on = false;
                         active.table_position = active.insert || (active.select && !active.from);
+                        active.from_list = false;
                     }
                     "TABLE" => {
                         active.boundary = true;
                         active.modifier_rejects_on = false;
                         active.table_position =
                             !active.select && !active.delete && !active.update && !active.insert;
+                        active.from_list = false;
                     }
                     "NATURAL" | "CROSS" => {
                         active.modifier_rejects_on = true;
@@ -1199,11 +1215,13 @@ pub fn whitespace_completion_allowed(sql: &str, caret: usize, dialect: DriverDia
                         active.boundary = true;
                         active.modifier_rejects_on = false;
                         active.table_position = active.select || active.delete || active.update;
+                        active.from_list = false;
                     }
                     word if WHITESPACE_CLAUSE_BOUNDARIES.contains(&word) => {
                         active.boundary = true;
                         active.modifier_rejects_on = false;
                         active.table_position = false;
+                        active.from_list = false;
                     }
                     _ => {
                         active.modifier_rejects_on = false;
@@ -1245,7 +1263,9 @@ pub fn whitespace_completion_allowed(sql: &str, caret: usize, dialect: DriverDia
             _ => false,
         },
         WhitespaceLast::Comma => {
-            (active.select && !active.boundary) || (active.update && active.set)
+            (active.select && !active.boundary)
+                || (active.update && active.set)
+                || active.table_position
         }
         WhitespaceLast::Other => false,
     }
@@ -1345,8 +1365,9 @@ fn identifier_before(sql: &str, end: usize) -> (usize, String) {
     }
 }
 
-/// Whether the last word before `before` is a clause that expects a table name next.
-fn expects_table_name(sql: &str, before: usize) -> bool {
+/// Whether the caret at `before` is where a table name is expected next: right after
+/// `FROM`/`JOIN`/`INTO`/`UPDATE`/`TABLE`, or after the comma of a `FROM a, b` table list.
+fn expects_table_name(sql: &str, before: usize, dialect: DriverDialect) -> bool {
     let mut index = before;
     while index > 0 {
         let previous = previous_boundary(sql, index);
@@ -1359,6 +1380,14 @@ fn expects_table_name(sql: &str, before: usize) -> bool {
             index = previous;
         } else {
             break;
+        }
+    }
+    if index > 0 {
+        let previous = previous_boundary(sql, index);
+        if &sql[previous..index] == "," {
+            // `FROM a, |`: the comma continues a table list only when what precedes it is a
+            // complete table reference (not SELECT-list / ORDER BY / function-argument commas).
+            return ends_with_table_reference(&sql[..previous], dialect);
         }
     }
     let (_, word) = identifier_before(sql, index);
@@ -1405,11 +1434,158 @@ fn referenced_tables_with(statement: &str, dialect: &dyn Dialect) -> Vec<SqlTabl
                 tables.push(table);
             }
             index = next;
+            // A `FROM a, b` list names further tables after commas (JOIN has its own trigger).
+            while matches!(tokens.get(index), Some(Token::Comma))
+                && let Some((table, next)) = table_reference_at(&tokens, index + 1)
+            {
+                if !tables.contains(&table) {
+                    tables.push(table);
+                }
+                index = next;
+            }
             continue;
         }
         index += 1;
     }
     tables
+}
+
+/// The statement with a row limit clause added, for engines whose result-returning queries accept
+/// one, so a large table is cut off by the server instead of being fetched whole and discarded.
+///
+/// `None` when `limit` is 0, the statement is not a single row-returning query (`SELECT` with an
+/// optional CTE / `UNION`), it already carries its own `LIMIT`/`TOP`/`FETCH`, or adding the
+/// clause is not safe for its syntax (row locks, `FOR XML`, ClickHouse `SETTINGS`/`FORMAT`,
+/// SQL Server `SELECT INTO` / `OFFSET` / set operations, the generic dialect). Whatever a server
+/// returns beyond `limit` is still dropped from the result, so skipping the rewrite costs speed
+/// only, never correctness.
+pub fn limit_query_sql(sql: &str, dialect: DriverDialect, limit: u32) -> Option<String> {
+    if limit == 0 {
+        return None;
+    }
+    if dialect == DriverDialect::SqlServer {
+        return sql_server_limit_query(sql, limit);
+    }
+    let clause = match dialect {
+        DriverDialect::Mysql
+        | DriverDialect::Postgres
+        | DriverDialect::Sqlite
+        | DriverDialect::ClickHouse => format!("LIMIT {limit}"),
+        DriverDialect::Oracle | DriverDialect::Db2 => format!("FETCH FIRST {limit} ROWS ONLY"),
+        DriverDialect::SqlServer | DriverDialect::Generic => return None,
+    };
+    let boxed = sqlparser_dialect(dialect);
+    let parsed = Parser::parse_sql(boxed.as_ref(), sql).ok()?;
+    if parsed.len() != 1 {
+        return None;
+    }
+    let Statement::Query(query) = &parsed[0] else {
+        return None;
+    };
+    match query.body.as_ref() {
+        SetExpr::Select(select) => {
+            if select.top.is_some() || select.into.is_some() {
+                return None;
+            }
+        }
+        SetExpr::SetOperation { .. } | SetExpr::Query(_) => {}
+        _ => return None,
+    }
+    if query.limit_clause.is_some()
+        || query.fetch.is_some()
+        || !query.locks.is_empty()
+        || query.for_clause.is_some()
+        || query.settings.is_some()
+        || query.format_clause.is_some()
+        || !query.pipe_operators.is_empty()
+    {
+        return None;
+    }
+    append_query_clause(sql, boxed.as_ref(), &clause)
+}
+
+/// Append `clause` after the statement's last meaningful token, ahead of any trailing semicolon
+/// or comment, so a trailing `-- comment` cannot swallow it.
+fn append_query_clause(sql: &str, dialect: &dyn Dialect, clause: &str) -> Option<String> {
+    let mut tokenizer = Tokenizer::new(dialect, sql);
+    let tokens = tokenizer.tokenize_with_location().ok()?;
+    let starts = line_starts(sql);
+    let mut insert_at = None;
+    for TokenWithSpan { token, span } in tokens {
+        if matches!(token, Token::Whitespace(_) | Token::EOF | Token::SemiColon) {
+            continue;
+        }
+        let start = location_to_offset(sql, &starts, span.start);
+        let end = location_to_offset(sql, &starts, span.end);
+        if end > start {
+            insert_at = Some(end);
+        }
+    }
+    let insert_at = insert_at?;
+    let mut out = String::with_capacity(sql.len() + clause.len() + 2);
+    out.push_str(&sql[..insert_at]);
+    out.push(' ');
+    out.push_str(clause);
+    out.push_str(&sql[insert_at..]);
+    Some(out)
+}
+
+/// SQL Server's row limit is the `TOP (n)` modifier right after `SELECT [ALL|DISTINCT]`, not a
+/// trailing clause. Only a plain top-level `SELECT` is extended: a CTE, set operation,
+/// `SELECT INTO`, existing `TOP` or `OFFSET` keeps its statement untouched.
+fn sql_server_limit_query(sql: &str, limit: u32) -> Option<String> {
+    let mut tokenizer = Tokenizer::new(&MsSqlDialect {}, sql);
+    let tokens = tokenizer.tokenize_with_location().ok()?;
+    let starts = line_starts(sql);
+    let mut meaningful: Vec<(Token, usize, usize)> = Vec::new();
+    for TokenWithSpan { token, span } in tokens {
+        if matches!(token, Token::Whitespace(_) | Token::EOF) {
+            continue;
+        }
+        let start = location_to_offset(sql, &starts, span.start);
+        let end = location_to_offset(sql, &starts, span.end);
+        meaningful.push((token, start, end));
+    }
+    if !meaningful
+        .first()
+        .is_some_and(|(token, _, _)| is_keyword(token, "SELECT"))
+    {
+        return None;
+    }
+    let mut after_modifier = 1;
+    if meaningful
+        .get(after_modifier)
+        .is_some_and(|(token, _, _)| is_keyword(token, "ALL") || is_keyword(token, "DISTINCT"))
+    {
+        after_modifier += 1;
+    }
+    if meaningful
+        .get(after_modifier)
+        .is_some_and(|(token, _, _)| is_keyword(token, "TOP"))
+    {
+        return None;
+    }
+    let insert_at = meaningful.get(after_modifier - 1)?.2;
+    let mut depth = 0usize;
+    for (token, _, _) in &meaningful {
+        match token {
+            Token::LParen => depth += 1,
+            Token::RParen => depth = depth.saturating_sub(1),
+            _ if depth == 0
+                && ["UNION", "EXCEPT", "INTERSECT", "INTO", "OFFSET", "FOR"]
+                    .iter()
+                    .any(|keyword| is_keyword(token, keyword)) =>
+            {
+                return None;
+            }
+            _ => {}
+        }
+    }
+    let mut out = String::with_capacity(sql.len() + 16);
+    out.push_str(&sql[..insert_at]);
+    out.push_str(&format!(" TOP ({limit})"));
+    out.push_str(&sql[insert_at..]);
+    Some(out)
 }
 
 /// Whether the significant tokens of `statement_before` end with a completed table reference in
@@ -2282,6 +2458,183 @@ mod tests {
     }
 
     #[test]
+    fn extracts_comma_separated_from_tables() {
+        // Issue #169: `FROM a, b` listed only `a`, so `b`'s columns and `b.` qualifier were
+        // missing in WHERE.
+        let tables = referenced_tables(
+            "SELECT * FROM orders o, customers c, `app`.`users` WHERE c.id = o.uid",
+            DriverDialect::Mysql,
+        );
+        assert_eq!(
+            tables,
+            vec![
+                SqlTableRef {
+                    database: None,
+                    name: "orders".to_string(),
+                    alias: Some("o".to_string()),
+                },
+                SqlTableRef {
+                    database: None,
+                    name: "customers".to_string(),
+                    alias: Some("c".to_string()),
+                },
+                SqlTableRef {
+                    database: Some("app".to_string()),
+                    name: "users".to_string(),
+                    alias: None,
+                },
+            ]
+        );
+
+        // The statement after `FROM a, ` expects a table name, and `b.` resolves in WHERE.
+        let sql = "SELECT * FROM orders o, customers c WHERE c.";
+        let context = completion_context(sql, sql.len(), DriverDialect::Mysql);
+        assert_eq!(context.qualifier, vec!["c".to_string()]);
+        assert_eq!(context.tables.len(), 2);
+        let sql = "SELECT * FROM orders, cust";
+        let context = completion_context(sql, sql.len(), DriverDialect::Mysql);
+        assert_eq!(context.kind, SqlCompletionKind::Table);
+        // A comma outside the FROM table list is not a table-name slot.
+        let sql = "SELECT order_no, cust";
+        let context = completion_context(sql, sql.len(), DriverDialect::Mysql);
+        assert_eq!(context.kind, SqlCompletionKind::Column);
+    }
+
+    #[test]
+    fn limit_query_sql_adds_the_row_limit_only_where_it_is_safe() {
+        // MySQL / PostgreSQL / SQLite / ClickHouse accept a trailing LIMIT.
+        assert_eq!(
+            limit_query_sql("SELECT * FROM users", DriverDialect::Mysql, 100).as_deref(),
+            Some("SELECT * FROM users LIMIT 100")
+        );
+        assert_eq!(
+            limit_query_sql("SELECT 1 LIMIT 5", DriverDialect::Mysql, 100),
+            None,
+            "a query with its own LIMIT is left alone"
+        );
+        assert_eq!(
+            limit_query_sql("SELECT * FROM users FOR UPDATE", DriverDialect::Mysql, 100),
+            None,
+            "row locks are not extended"
+        );
+        assert_eq!(
+            limit_query_sql(
+                "SELECT a FROM t1 UNION SELECT a FROM t2",
+                DriverDialect::Mysql,
+                100
+            )
+            .as_deref(),
+            Some("SELECT a FROM t1 UNION SELECT a FROM t2 LIMIT 100")
+        );
+        assert_eq!(
+            limit_query_sql(
+                "WITH recent AS (SELECT * FROM logs) SELECT * FROM recent",
+                DriverDialect::Postgres,
+                25
+            )
+            .as_deref(),
+            Some("WITH recent AS (SELECT * FROM logs) SELECT * FROM recent LIMIT 25")
+        );
+        assert_eq!(
+            limit_query_sql("SELECT 1; -- trailing", DriverDialect::Sqlite, 10).as_deref(),
+            Some("SELECT 1 LIMIT 10; -- trailing")
+        );
+        assert_eq!(
+            limit_query_sql("SELECT 1 -- trailing", DriverDialect::Sqlite, 10).as_deref(),
+            Some("SELECT 1 LIMIT 10 -- trailing")
+        );
+        assert_eq!(
+            limit_query_sql(
+                "SELECT * FROM t SETTINGS max_threads = 0",
+                DriverDialect::ClickHouse,
+                10
+            ),
+            None
+        );
+        // Oracle / Db2 use FETCH FIRST.
+        assert_eq!(
+            limit_query_sql("SELECT * FROM users ORDER BY id", DriverDialect::Oracle, 50)
+                .as_deref(),
+            Some("SELECT * FROM users ORDER BY id FETCH FIRST 50 ROWS ONLY")
+        );
+        assert_eq!(
+            limit_query_sql("SELECT * FROM users FOR UPDATE", DriverDialect::Oracle, 50),
+            None
+        );
+        // SQL Server uses TOP after SELECT [ALL|DISTINCT].
+        assert_eq!(
+            limit_query_sql("SELECT * FROM users", DriverDialect::SqlServer, 50).as_deref(),
+            Some("SELECT TOP (50) * FROM users")
+        );
+        assert_eq!(
+            limit_query_sql(
+                "SELECT DISTINCT name FROM users ORDER BY name",
+                DriverDialect::SqlServer,
+                50
+            )
+            .as_deref(),
+            Some("SELECT DISTINCT TOP (50) name FROM users ORDER BY name")
+        );
+        assert_eq!(
+            limit_query_sql("SELECT TOP (5) * FROM users", DriverDialect::SqlServer, 50),
+            None
+        );
+        assert_eq!(
+            limit_query_sql(
+                "WITH c AS (SELECT 1 AS x) SELECT * FROM c",
+                DriverDialect::SqlServer,
+                50
+            ),
+            None
+        );
+        assert_eq!(
+            limit_query_sql(
+                "SELECT a FROM t1 UNION SELECT a FROM t2",
+                DriverDialect::SqlServer,
+                50
+            ),
+            None
+        );
+        assert_eq!(
+            limit_query_sql(
+                "SELECT * INTO copy FROM users",
+                DriverDialect::SqlServer,
+                50
+            ),
+            None
+        );
+        assert_eq!(
+            limit_query_sql(
+                "SELECT * FROM users ORDER BY id OFFSET 5 ROWS",
+                DriverDialect::SqlServer,
+                50
+            ),
+            None
+        );
+        assert_eq!(
+            limit_query_sql(
+                "SELECT * FROM users FOR XML PATH('')",
+                DriverDialect::SqlServer,
+                50
+            ),
+            None
+        );
+        // Non-row statements and the disabled limit are never rewritten.
+        assert_eq!(
+            limit_query_sql("UPDATE users SET a = 1", DriverDialect::Mysql, 10),
+            None
+        );
+        assert_eq!(
+            limit_query_sql("SELECT * FROM users", DriverDialect::Mysql, 0),
+            None
+        );
+        assert_eq!(
+            limit_query_sql("SELECT * FROM users", DriverDialect::Generic, 10),
+            None
+        );
+    }
+
+    #[test]
     fn analyzes_completion_context() {
         // The table after the caret is still offered (mirrors `SELECT |FROM t`).
         let sql = "SELECT \nFROM ams_item";
@@ -2445,6 +2798,8 @@ mod tests {
             "SELECT DISTINCT ",
             "SELECT a, ",
             "SELECT * FROM ",
+            "SELECT * FROM orders, ",
+            "SELECT * FROM orders o, users u, ",
             "SELECT * FROM orders JOIN ",
             "SELECT * FROM orders WHERE id IN (SELECT id FROM ",
             "SELECT * FROM orders WHERE ",
