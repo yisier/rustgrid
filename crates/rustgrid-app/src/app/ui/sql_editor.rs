@@ -198,6 +198,11 @@ impl SqlEditor {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn font_for_test(&self) -> (SharedString, f32) {
+        (self.options.font_family.clone(), self.options.font_size)
+    }
+
     /// Set the SQL dialect used for syntax highlighting and statement splitting.
     pub(crate) fn dialect(mut self, dialect: DriverDialect) -> Self {
         self.dialect = dialect;

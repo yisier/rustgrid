@@ -52,7 +52,9 @@ fn font_family_options(
 
 /// The font sizes offered by the editor size dropdown, in px. Also the ladder the query editor's
 /// Ctrl + wheel zoom steps along (see `AppView::zoom_editor_font`).
-pub(super) const EDITOR_FONT_SIZES: &[u32] = &[10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24];
+pub(super) const EDITOR_FONT_SIZES: &[f32] = &[
+    10.0, 11.0, 12.0, 13.0, 13.5, 14.0, 15.0, 16.0, 18.0, 20.0, 22.0, 24.0,
+];
 
 /// The SQL sample shown in the editor page's live preview.
 const EDITOR_PREVIEW_SQL: &str = "SELECT u.id, u.name\nFROM users u\nORDER BY u.id LIMIT 5;";
@@ -146,7 +148,7 @@ fn font_from_value(value: &str) -> String {
 fn editor_size_options() -> Vec<ComboOption> {
     EDITOR_FONT_SIZES
         .iter()
-        .map(|size| ComboOption::new(size.to_string(), format!("{size}px")))
+        .map(|size| ComboOption::new(panel_size_value(*size), format!("{size}px")))
         .collect()
 }
 
@@ -668,7 +670,7 @@ impl AppView {
         }
         if self.editor_size_combo.is_none() {
             let weak = cx.weak_entity();
-            let selected = self.options_editor_font_size.to_string();
+            let selected = panel_size_value(self.options_editor_font_size);
             let combo = cx.new(|cx| {
                 ComboBox::new(theme, editor_size_options(), selected, 120.0, cx)
                     .field_width(88.0)
@@ -777,7 +779,7 @@ impl AppView {
             });
         }
         if let Some(combo) = self.editor_size_combo.clone() {
-            let selected = self.options_editor_font_size.to_string();
+            let selected = panel_size_value(self.options_editor_font_size);
             combo.update(cx, |combo, cx| {
                 combo.set_options(editor_size_options(), cx);
                 combo.set_selected(selected, cx);
@@ -2340,7 +2342,7 @@ impl AppView {
         let preview_meta = format!(
             "{} · {}px",
             resolve_editor_font(&self.options_editor_font_family),
-            self.options_editor_font_size
+            panel_size_value(self.options_editor_font_size)
         );
         div()
             .flex()
@@ -2487,7 +2489,7 @@ impl AppView {
                 },
             ));
         }
-        let size = self.options_editor_font_size.clamp(8, 48) as f32;
+        let size = self.options_editor_font_size.clamp(8.0, 48.0);
         div()
             .id("options-editor-preview")
             .w_full()

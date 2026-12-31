@@ -198,6 +198,32 @@ impl MysqlConnection {
         Ok(connection)
     }
 
+    /// A pooled connection for server-level metadata (`SHOW CHARACTER SET` / `SHOW COLLATION`).
+    /// MySQL-protocol proxies such as MyCat require a current schema even for these statements
+    /// and otherwise answer `3000 No MyCAT Database selected`, so when the session needs a
+    /// database select any visible logical schema first.
+    async fn metadata_connection(&self) -> Result<PoolConnection<MySql>> {
+        let mut connection = self.pool.acquire().await.map_err(map_query_error)?;
+        if self.needs_database() {
+            let databases = sqlx::raw_sql("SHOW DATABASES")
+                .fetch_all(&mut *connection)
+                .await
+                .map_err(map_query_error)?;
+            let database = databases.into_iter().find_map(|row| {
+                row.try_get::<String, _>(0)
+                    .ok()
+                    .filter(|name| !name.is_empty())
+            });
+            if let Some(database) = database {
+                connection
+                    .select_database(&database)
+                    .await
+                    .map_err(map_query_error)?;
+            }
+        }
+        Ok(connection)
+    }
+
     /// The table's columns for encoding edits (a `BIT` value cannot be bound as a string), or an
     /// empty list when the catalog read fails: a write still goes through as before instead of
     /// being refused by an optional metadata lookup.
@@ -966,8 +992,9 @@ impl MysqlConnection {
 
     /// The character-set names through `SHOW CHARACTER SET` (no `INFORMATION_SCHEMA` needed).
     async fn character_sets_via_show(&self) -> Result<Vec<String>> {
+        let mut connection = self.metadata_connection().await?;
         let rows = sqlx::raw_sql("SHOW CHARACTER SET")
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *connection)
             .await
             .map_err(map_query_error)?;
         let mut names: Vec<String> = rows
@@ -980,8 +1007,9 @@ impl MysqlConnection {
 
     /// The collation names through `SHOW COLLATION` (no `INFORMATION_SCHEMA` needed).
     async fn collations_via_show(&self) -> Result<Vec<String>> {
+        let mut connection = self.metadata_connection().await?;
         let rows = sqlx::raw_sql("SHOW COLLATION")
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *connection)
             .await
             .map_err(map_query_error)?;
         let mut names: Vec<String> = rows
@@ -2023,7 +2051,7 @@ impl Connection for MysqlConnection {
     }
 
     async fn character_sets(&self) -> Result<Vec<String>> {
-        if self.catalog_via_show() {
+        if self.catalog_via_show() || self.needs_database() {
             return self.character_sets_via_show().await;
         }
         // No parameters: use the text protocol. `sqlx::query` intends to prepare even when
@@ -2052,7 +2080,7 @@ impl Connection for MysqlConnection {
     }
 
     async fn collations(&self) -> Result<Vec<String>> {
-        if self.catalog_via_show() {
+        if self.catalog_via_show() || self.needs_database() {
             return self.collations_via_show().await;
         }
         // No parameters: use the text protocol, like `character_sets` (issue #62).

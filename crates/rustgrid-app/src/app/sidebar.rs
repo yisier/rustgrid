@@ -3198,6 +3198,7 @@ impl TreePane {
                 this.selected = Some(click_id.clone());
                 let click_count = event.click_count();
                 let modifiers = event.modifiers();
+                let plain_modifiers = !modifiers.shift && !modifiers.platform && !modifiers.control;
                 let _ = app.update(cx, |app, cx| {
                     if app.click_opens(click_count, modifiers) {
                         app.select_object_from_tree(
@@ -3207,13 +3208,23 @@ impl TreePane {
                             Some(is_view),
                             cx,
                         );
-                        app.select_table(
-                            connection_index,
-                            database_name.clone(),
-                            table_name.clone(),
-                            is_view,
-                            cx,
-                        );
+                        if !(plain_modifiers
+                            && app.follow_ddl_selection(
+                                connection_index,
+                                database_index,
+                                &table_name,
+                                is_view,
+                                cx,
+                            ))
+                        {
+                            app.select_table(
+                                connection_index,
+                                database_name.clone(),
+                                table_name.clone(),
+                                is_view,
+                                cx,
+                            );
+                        }
                     } else if app.click_is_plain(click_count) {
                         // A plain click only selects the table (and updates the info pane);
                         // opening its data grid takes a double-click unless 单击模式 is on. It also
@@ -3245,6 +3256,15 @@ impl TreePane {
                             cx,
                         );
                         app.set_info_table(connection_index, database_index, table_name.clone());
+                        if plain_modifiers {
+                            app.follow_ddl_selection(
+                                connection_index,
+                                database_index,
+                                &table_name,
+                                is_view,
+                                cx,
+                            );
+                        }
                     }
                 });
                 cx.notify();

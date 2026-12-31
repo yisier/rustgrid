@@ -35,14 +35,21 @@ impl TableDesignView {
 impl Render for TableDesignView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         if let Some(app) = self.app.upgrade() {
-            let (theme, show_defaults) = {
+            let (theme, show_defaults, editor_font, editor_font_size) = {
                 let app = app.read(cx);
-                (app.theme, app.designer_show_defaults)
+                (
+                    app.theme,
+                    app.designer_show_defaults,
+                    app.editor_font(),
+                    app.editor_font_size(),
+                )
             };
             self.theme = theme;
             // Options → 表格's 展示默认值 reaches designers that are already open through this
             // render, so hiding the column also fixes the selection before the grid is laid out.
             self.sync_show_defaults(show_defaults);
+            // Options → 编辑器's font family/size also reaches open designers' SQL editors.
+            self.set_editor_font(editor_font, editor_font_size, cx);
         }
         self.render_design(window, cx)
     }
@@ -491,26 +498,36 @@ impl TableDesignView {
     }
 
     fn render_body(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
-        let content: AnyElement = if self.loading && self.original.is_none() {
-            div()
-                .p_3()
-                .text_color(rgb(self.theme.text_muted))
-                .child(t!("design.loading").to_string())
-                .into_any_element()
-        } else {
-            match self.tab {
-                DesignerTab::Fields => self.render_fields(cx),
-                DesignerTab::Indexes => self.render_indexes(cx),
-                DesignerTab::ForeignKeys => self.render_foreign_keys(cx),
-                DesignerTab::UniqueKeys => self.render_unique_keys(cx),
-                DesignerTab::Checks => self.render_checks(cx),
-                DesignerTab::Triggers => self.render_triggers(cx),
-                DesignerTab::Options => self.render_options(cx),
-                DesignerTab::Comment => self.render_comment(),
-                DesignerTab::Ddl => self.render_ddl(cx),
-                DesignerTab::Sql => self.render_sql(cx),
-            }
-        };
+        // Charset/collation option lists are only needed by the Fields detail panel and Options
+        // tab; DDL-only table switches skip those queries entirely until one of those tabs opens.
+        if !self.loading
+            && matches!(self.tab, DesignerTab::Fields | DesignerTab::Options)
+            && self.needs_option_catalogs()
+            && !self.option_catalogs_requested
+        {
+            self.load_option_catalogs(cx);
+        }
+        let content: AnyElement =
+            if self.loading && self.original.is_none() && self.tab != DesignerTab::Ddl {
+                div()
+                    .p_3()
+                    .text_color(rgb(self.theme.text_muted))
+                    .child(t!("design.loading").to_string())
+                    .into_any_element()
+            } else {
+                match self.tab {
+                    DesignerTab::Fields => self.render_fields(cx),
+                    DesignerTab::Indexes => self.render_indexes(cx),
+                    DesignerTab::ForeignKeys => self.render_foreign_keys(cx),
+                    DesignerTab::UniqueKeys => self.render_unique_keys(cx),
+                    DesignerTab::Checks => self.render_checks(cx),
+                    DesignerTab::Triggers => self.render_triggers(cx),
+                    DesignerTab::Options => self.render_options(cx),
+                    DesignerTab::Comment => self.render_comment(),
+                    DesignerTab::Ddl => self.render_ddl(cx),
+                    DesignerTab::Sql => self.render_sql(cx),
+                }
+            };
 
         // The bottom half of the view's own box: this body fills everything below the sub-tabs, so
         // its children's bottom edge is the designer's bottom edge. The root records the top-left
@@ -560,8 +577,8 @@ impl TableDesignView {
                         .dialect(dialect)
                         .options(ui::SqlEditorOptions {
                             language: "sql".into(),
-                            font_family: "Consolas".into(),
-                            font_size: 12.0,
+                            font_family: self.editor_font.clone().into(),
+                            font_size: self.editor_font_size,
                             line_number: false,
                             readonly: true,
                         })
@@ -619,8 +636,8 @@ impl TableDesignView {
                         .dialect(dialect)
                         .options(ui::SqlEditorOptions {
                             language: "sql".into(),
-                            font_family: "Consolas".into(),
-                            font_size: 12.0,
+                            font_family: self.editor_font.clone().into(),
+                            font_size: self.editor_font_size,
                             line_number: false,
                             readonly: true,
                         })
@@ -2492,8 +2509,8 @@ impl TableDesignView {
                         .dialect(dialect)
                         .options(ui::SqlEditorOptions {
                             language: "sql".into(),
-                            font_family: "Consolas".into(),
-                            font_size: 12.0,
+                            font_family: self.editor_font.clone().into(),
+                            font_size: self.editor_font_size,
                             line_number: true,
                             readonly: false,
                         })

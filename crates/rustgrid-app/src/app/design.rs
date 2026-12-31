@@ -1083,6 +1083,12 @@ pub(super) struct TableDesignView {
     /// The DDL tab's read-only, syntax-highlighted editor, kept across renders like
     /// [`Self::preview_editor`].
     pub(super) ddl_editor: Option<Entity<ui::SqlEditor>>,
+    /// Editor font/size last synced from Options → 编辑器 (DDL, 预览 and trigger SQL editors
+    /// follow the global SQL editor font settings).
+    pub(super) editor_font: String,
+    pub(super) editor_font_size: f32,
+    /// Whether the lazy charset/collation option catalogs were already requested.
+    pub(super) option_catalogs_requested: bool,
     /// The table's current definition loaded for the DDL tab, lazily when the tab opens. The
     /// server script is stored already formatted for display.
     pub(super) ddl: Loadable<Option<String>>,
@@ -1426,6 +1432,9 @@ impl TableDesignView {
             field_find_query: String::new(),
             preview_editor: None,
             ddl_editor: None,
+            editor_font: "Consolas".to_string(),
+            editor_font_size: 12.0,
+            option_catalogs_requested: false,
             ddl: Loadable::Idle,
             ddl_request_id: 0,
             ddl_copied: false,
@@ -1452,6 +1461,7 @@ impl TableDesignView {
 
             let _ = this.update(cx, |view, cx| {
                 view.loading = false;
+                let ddl_stale = view.original.is_some();
                 match result {
                     Ok(mut schema) => {
                         // The 索引 grid does not list the primary key (see `push_primary_index_last`).
@@ -1476,9 +1486,12 @@ impl TableDesignView {
                         view.field_cell_press = None;
                         view.sync_selected_input(cx);
                         view.sync_option_inputs(cx);
-                        // The schema was just reloaded (initial open or after Save), so any
-                        // loaded DDL is stale; reload it when the DDL tab is the one showing.
-                        view.invalidate_ddl(cx);
+                        // Only a reload (after Save) makes an already loaded DDL stale; the
+                        // initial open may have loaded DDL in parallel while this schema request
+                        // was in flight, and invalidating it would fetch SHOW CREATE twice.
+                        if ddl_stale {
+                            view.invalidate_ddl(cx);
+                        }
                     }
                     Err(error) => view.report_error(error.to_string(), cx),
                 }
@@ -1904,6 +1917,10 @@ impl TableDesignView {
     }
 
     pub(super) fn load_option_catalogs(&mut self, cx: &mut Context<'_, Self>) {
+        if self.option_catalogs_requested || !self.needs_option_catalogs() {
+            return;
+        }
+        self.option_catalogs_requested = true;
         let connection = self.connection.clone();
         let runtime = self.runtime.clone();
         cx.spawn(async move |this, cx| {
@@ -2905,6 +2922,27 @@ impl TableDesignView {
         cx.notify();
     }
 
+    /// Apply the global SQL editor font to the designer's SQL editors (预览, DDL, 触发器).
+    pub(super) fn set_editor_font(&mut self, font: String, size: f32, cx: &mut Context<'_, Self>) {
+        let changed = self.editor_font != font || self.editor_font_size != size;
+        self.editor_font = font;
+        self.editor_font_size = size;
+        if !changed {
+            return;
+        }
+        let font: SharedString = self.editor_font.clone().into();
+        for editor in [
+            self.preview_editor.as_ref(),
+            self.ddl_editor.as_ref(),
+            self.trigger_editor.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            editor.update(cx, |editor, cx| editor.set_font(font.clone(), size, cx));
+        }
+    }
+
     pub(super) fn select_tab(&mut self, tab: DesignerTab, cx: &mut Context<'_, Self>) {
         self.finish_type_edit(cx);
         self.tab = tab;
@@ -2923,6 +2961,11 @@ impl TableDesignView {
             && matches!(self.ddl, Loadable::Idle | Loadable::Failed(_))
         {
             self.load_ddl(cx);
+        }
+        // A designer opened straight on DDL does not fetch the full table schema until a
+        // structure tab is actually opened.
+        if tab != DesignerTab::Ddl && !self.is_new && self.original.is_none() && !self.loading {
+            self.load_schema(cx);
         }
         cx.notify();
     }
@@ -6249,6 +6292,51 @@ impl AppView {
             .unwrap_or_default()
     }
 
+    /// While the active designer is showing its DDL tab, clicking another table in the tree or
+    /// object list switches directly to that table's designer DDL tab. Returns whether the
+    /// selection was handled this way (so callers must not open the table data grid instead).
+    pub(super) fn follow_ddl_selection(
+        &mut self,
+        connection_index: usize,
+        database_index: usize,
+        name: &str,
+        is_view: bool,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        if is_view || !self.driver_supports_table_designer(connection_index) {
+            return false;
+        }
+        let showing_ddl = self
+            .active_design
+            .and_then(|index| self.designs.get(index))
+            .is_some_and(|design| design.read(cx).tab == DesignerTab::Ddl);
+        if !showing_ddl {
+            return false;
+        }
+        let Some(database) = self.database_name(connection_index, database_index) else {
+            return false;
+        };
+        self.open_design_table_on(
+            connection_index,
+            database,
+            name.to_string(),
+            false,
+            true,
+            cx,
+        );
+        if let Some(design) = self
+            .active_design
+            .and_then(|index| self.designs.get(index))
+            .cloned()
+        {
+            if design.read(cx).tab != DesignerTab::Ddl {
+                design.update(cx, |design, cx| design.select_tab(DesignerTab::Ddl, cx));
+            }
+            design.update(cx, |design, cx| design.request_focus(cx));
+        }
+        true
+    }
+
     /// Open the design surface for a table/view/collection picked in the tree or object list
     /// (Ctrl/Cmd+D): the view designer for a view, the collection dialog for a document store, or
     /// the table designer otherwise.
@@ -6329,6 +6417,18 @@ impl AppView {
         is_view: bool,
         cx: &mut Context<'_, Self>,
     ) {
+        self.open_design_table_on(connection_index, database, table, is_view, false, cx);
+    }
+
+    fn open_design_table_on(
+        &mut self,
+        connection_index: usize,
+        database: String,
+        table: String,
+        is_view: bool,
+        ddl_only: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
         if !self.driver_supports_table_designer(connection_index) {
             return;
         }
@@ -6343,6 +6443,12 @@ impl AppView {
                 && Arc::ptr_eq(&design.connection, &connection)
         }) {
             self.activate_design(Some(index), cx);
+            if ddl_only
+                && let Some(design) = self.designs.get(index).cloned()
+                && design.read(cx).tab != DesignerTab::Ddl
+            {
+                design.update(cx, |design, cx| design.select_tab(DesignerTab::Ddl, cx));
+            }
             return;
         }
 
@@ -6356,8 +6462,8 @@ impl AppView {
         let app = cx.weak_entity();
         let runtime = self.runtime.clone();
         let theme = self.theme;
-        let dialect = self.driver_dialect(connection_index);
         let designer = self.table_designer(connection_index);
+        let dialect = self.driver_dialect(connection_index);
         let entity = cx.new(|cx| {
             TableDesignView::new(
                 id,
@@ -6380,9 +6486,13 @@ impl AppView {
         self.active_grid = None;
         self.active_query = None;
         entity.update(cx, |design, cx| {
-            design.load_schema(cx);
-            if design.needs_option_catalogs() {
-                design.load_option_catalogs(cx);
+            if ddl_only {
+                // DDL-only switch: SHOW CREATE TABLE is all the DDL tab needs; the full schema and
+                // option catalogs load lazily only if the user opens a structure/options tab.
+                design.tab = DesignerTab::Ddl;
+                design.load_ddl(cx);
+            } else {
+                design.load_schema(cx);
             }
         });
         cx.notify();
@@ -6438,9 +6548,6 @@ impl AppView {
         // Start with one field so the grid is not empty.
         entity.update(cx, |design, cx| {
             design.add_field(cx);
-            if design.needs_option_catalogs() {
-                design.load_option_catalogs(cx);
-            }
         });
         cx.notify();
     }
@@ -7473,5 +7580,147 @@ mod tests {
         });
         let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_dir_all(&config_path);
+    }
+
+    #[gpui_kit::test]
+    fn ddl_selection_follows_tables_and_designer_fonts_follow_editor(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::AppContext;
+        use rustgrid_core::{
+            Connection, ConnectionConfig, ConnectionProfile, Driver, DriverId, DriverRegistry,
+        };
+        use std::sync::Arc;
+
+        cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!(
+            "rustgrid-designer-ddl-follow-{}-{}",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let db_path = dir.join("designer.db");
+        std::fs::File::create(&db_path).expect("create db file");
+        let connection_config = ConnectionConfig {
+            driver: DriverId::new("sqlite"),
+            host: String::new(),
+            port: 0,
+            username: String::new(),
+            password: None,
+            database: Some(db_path.to_string_lossy().into_owned()),
+            options: Default::default(),
+            settings: Default::default(),
+        };
+        let tokio = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let connection: Arc<dyn Connection> = Arc::from(
+            tokio
+                .block_on(async {
+                    let connection = rustgrid_sqlite::SqliteDriver::new()
+                        .connect(&connection_config)
+                        .await
+                        .expect("connect sqlite");
+                    for table in ["orders", "users"] {
+                        connection
+                            .execute_query(
+                                None,
+                                &format!("CREATE TABLE {table} (id INTEGER PRIMARY KEY)"),
+                            )
+                            .await
+                            .expect("create table");
+                    }
+                    Ok::<_, rustgrid_core::Error>(connection)
+                })
+                .expect("sqlite connection"),
+        );
+        let config = Arc::new(ConfigStore::with_root(&dir));
+        let mut registry = DriverRegistry::new();
+        registry.register(Arc::new(rustgrid_sqlite::SqliteDriver::new()));
+        let app = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.new(|cx| AppView::new(Arc::new(registry), config, Arc::new(Runtime::new()), cx))
+        });
+        let editor = cx.update(|cx| {
+            cx.new(|cx| {
+                ui::SqlEditor::new(cx).options(ui::SqlEditorOptions {
+                    language: "sql".into(),
+                    font_family: "Consolas".into(),
+                    font_size: 12.0,
+                    line_number: false,
+                    readonly: true,
+                })
+            })
+        });
+        let database = DatabaseNode {
+            name: "main".into(),
+            tables: Loadable::Idle,
+            table_statuses: Loadable::Idle,
+            routines: Loadable::Idle,
+            sequences: Loadable::Idle,
+            opened: true,
+            expanded: false,
+            categories: CategoryExpansion::default(),
+            schema_categories: BTreeMap::new(),
+            expanded_schemas: std::collections::BTreeSet::new(),
+            opened_schemas: std::collections::BTreeSet::new(),
+            schemas: None,
+            object_cursor: None,
+            object_pattern: None,
+            namespaces: Loadable::Idle,
+        };
+        app.update(cx, |app, cx| {
+            app.connections.push(ConnectionNode {
+                profile: ConnectionProfile {
+                    id: "sqlite".into(),
+                    name: "sqlite".into(),
+                    driver: DriverId::new("sqlite"),
+                    host: String::new(),
+                    port: 0,
+                    username: String::new(),
+                    database: Some("main".into()),
+                    options: Default::default(),
+                    settings: Default::default(),
+                },
+                password: None,
+                password_saved: false,
+                status: ConnectionStatus::Connected(connection),
+                databases: Loadable::Loaded(vec![database]),
+                expanded: true,
+            });
+            app.open_design_table(0, "main".into(), "orders".into(), false, cx);
+            let first = app.active_design.expect("designer open");
+            app.designs[first].update(cx, |design, cx| {
+                design.ddl_editor = Some(editor.clone());
+                design.select_tab(DesignerTab::Ddl, cx);
+            });
+            assert!(app.follow_ddl_selection(0, 0, "users", false, cx));
+            let second = app.active_design.expect("second designer open");
+            assert_eq!(app.designs[second].read(cx).table, "users");
+            assert_eq!(app.designs[second].read(cx).tab, DesignerTab::Ddl);
+            assert!(!app.designs[second].read(cx).loading);
+            assert!(
+                app.designs[second].read(cx).original.is_none(),
+                "switching DDL tabs must not wait for the full table schema"
+            );
+            // Switching off the DDL tab stops following the selected table.
+            app.designs[second].update(cx, |design, cx| {
+                design.select_tab(DesignerTab::Fields, cx);
+            });
+            assert!(!app.follow_ddl_selection(0, 0, "orders", false, cx));
+
+            // Options → 编辑器 font changes reach open designer SQL editors.
+            app.editor_font_family = "Menlo".into();
+            app.editor_font_size = 18.0;
+            app.apply_editor_font(cx);
+        });
+        cx.update(|cx| {
+            let (family, size) = editor.read(cx).font_for_test();
+            assert_eq!(family.as_ref(), "Menlo");
+            assert_eq!(size, 18.0);
+        });
+        drop(tokio);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

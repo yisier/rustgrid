@@ -2946,11 +2946,25 @@ impl ObjectPane {
             if editing_here {
                 return;
             }
-            let opens = this.click_opens(event.click_count(), event.modifiers(), cx);
+            let modifiers = event.modifiers();
+            let opens = this.click_opens(event.click_count(), modifiers, cx);
             this.commit_pending_rename(cx);
             window.focus(&this.focus, cx);
-            this.hit_object(&hit_key, event.modifiers(), cx);
-            if opens {
+            this.hit_object(&hit_key, modifiers, cx);
+            let plain_modifiers = !modifiers.shift && !modifiers.platform && !modifiers.control;
+            let followed_ddl = plain_modifiers
+                && this.app.upgrade().is_some_and(|app| {
+                    app.update(cx, |app, cx| {
+                        app.follow_ddl_selection(
+                            connection_index,
+                            database_index,
+                            &open_name,
+                            is_view,
+                            cx,
+                        )
+                    })
+                });
+            if opens && !followed_ddl {
                 this.open_object_named(open_name.clone(), cx);
             }
         }))
