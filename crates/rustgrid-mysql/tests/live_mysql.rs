@@ -862,7 +862,9 @@ async fn live_auth_failure_maps_to_authentication() {
 
 /// A freshly created `caching_sha2_password` account has no entry in the server's password
 /// cache, so a login without TLS must take the full-authentication path: ask the server for its
-/// RSA public key and send the RSA-OAEP-encrypted password (issue #165).
+/// RSA public key and send the RSA-OAEP-encrypted password (issue #165). This also runs after a
+/// `FLUSH PRIVILEGES` so the cache is cold even when the server's default plugin differs from the
+/// account's plugin (the auth-switch path, where the follow-up exchange must use the switch nonce).
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires a live MySQL server (set RUSTGRID_MYSQL_PASSWORD)"]
 async fn live_caching_sha2_password_full_auth_without_tls() {
@@ -891,6 +893,10 @@ async fn live_caching_sha2_password_full_auth_without_tls() {
         .save_user(&edit)
         .await
         .expect("create the RSA test user");
+    admin
+        .execute_query(None, "FLUSH PRIVILEGES")
+        .await
+        .expect("clear the server password cache");
 
     let mut login = config();
     login.username = user.to_string();

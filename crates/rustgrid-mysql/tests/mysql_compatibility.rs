@@ -1424,3 +1424,161 @@ async fn table_statuses_fall_back_on_their_own() {
         "table_statuses must not run per-table COUNT(*) statements that hold metadata locks"
     );
 }
+
+/// Serve a MySQL protocol session whose account uses `caching_sha2_password` while the server's
+/// greeting advertises `mysql_native_password`: the client must follow the `AuthSwitchRequest`
+/// (seq 2), answer the switch nonce (seq 3), then complete `caching_sha2_password` full
+/// authentication without TLS (seq 4..7). The RSA-encrypted password at seq 7 is decrypted with
+/// the fixture's private key and must equal the password XOR the **switch** nonce (issue #165).
+fn serve_caching_sha2_full_auth(listener: TcpListener) {
+    use rsa::pkcs1::DecodeRsaPrivateKey;
+    use rsa::{Oaep, RsaPrivateKey};
+    use sha1::Sha1;
+
+    let (mut stream, _) = listener.accept().unwrap();
+    stream.set_nonblocking(false).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+
+    let capabilities: u32 = 1 | 0x200 | 0x8000 | 0x20000 | 0x40000 | 0x80000;
+    let mut greeting = b"\x0a8.0.33\0\x01\0\0\0abcdefgh\0".to_vec();
+    greeting.extend_from_slice(&(capabilities as u16).to_le_bytes());
+    greeting.push(45);
+    greeting.extend_from_slice(&[2, 0]);
+    greeting.extend_from_slice(&((capabilities >> 16) as u16).to_le_bytes());
+    greeting.push(21);
+    greeting.extend_from_slice(&[0; 10]);
+    greeting.extend_from_slice(b"ijklmnopqrst\0mysql_native_password\0");
+    write_packet(&mut stream, 0, &greeting);
+
+    let _login = read_packet(&mut stream); // client HandshakeResponse, seq 1
+
+    // AuthSwitchRequest to caching_sha2_password with a fresh 20-byte nonce.
+    const SWITCH_NONCE: &[u8] = b"ABCDEFGHIJKLMNOPQRST";
+    let mut switch = b"\xfecaching_sha2_password\0".to_vec();
+    switch.extend_from_slice(SWITCH_NONCE);
+    switch.push(0);
+    write_packet(&mut stream, 2, &switch);
+
+    let switch_response = read_packet(&mut stream); // scramble, seq 3
+    assert_eq!(switch_response.len(), 32, "caching_sha2 scramble length");
+
+    // Full authentication without TLS.
+    write_packet(&mut stream, 4, &[0x01, 0x04]);
+    let request = read_packet(&mut stream); // public key request, seq 5
+    assert_eq!(request, vec![0x02], "expected request_public_key");
+
+    let mut public_key = vec![0x01];
+    public_key.extend_from_slice(FIXTURE_PUBLIC_KEY.as_bytes());
+    write_packet(&mut stream, 6, &public_key);
+
+    let encrypted = read_packet(&mut stream); // RSA-OAEP ciphertext, seq 7
+    let private_key = RsaPrivateKey::from_pkcs1_pem(FIXTURE_PRIVATE_KEY).unwrap();
+    let plain = private_key
+        .decrypt(Oaep::<Sha1>::new(), &encrypted)
+        .expect("decrypt the client's RSA-OAEP password");
+    let password: Vec<u8> = plain
+        .into_iter()
+        .enumerate()
+        .map(|(index, byte)| byte ^ SWITCH_NONCE[index % SWITCH_NONCE.len()])
+        .collect();
+    assert_eq!(
+        password, b"Rsa!Passw0rd\0",
+        "the RSA password must be XORed with the auth-switch nonce, not the greeting nonce"
+    );
+
+    write_packet(&mut stream, 8, OK);
+
+    // Statements sent right after authentication (login SETs, the one-shot catalog probe and
+    // the prepare probe).
+    while let Some(packet) = read_packet_opt(&mut stream) {
+        match packet.first().copied() {
+            Some(1) => break,                             // COM_QUIT
+            Some(14) => write_packet(&mut stream, 1, OK), // COM_PING
+            Some(3) => write_packet(&mut stream, 1, OK),  // COM_QUERY: SET / SELECT VERSION()
+            Some(0x16) => write_packet(
+                &mut stream,
+                1,
+                &error_packet(1047, "08S01", "fixture: prepare unsupported"),
+            ),
+            other => panic!("unexpected command {other:?}"),
+        }
+    }
+}
+
+/// A fresh `caching_sha2_password` login without TLS against a server whose greeting names
+/// `mysql_native_password` (so the account's plugin is reached through an auth switch) must use
+/// the switch nonce for the RSA-encrypted password exchange (issue #165).
+#[tokio::test]
+async fn caching_sha2_full_auth_after_auth_switch_uses_switch_nonce() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || serve_caching_sha2_full_auth(listener));
+
+    let mut config = ConnectionConfig {
+        driver: DriverId::new("mysql"),
+        host: "127.0.0.1".to_string(),
+        port,
+        username: "rsauser".to_string(),
+        password: Some("Rsa!Passw0rd".to_string()),
+        database: None,
+        options: BTreeMap::new(),
+        settings: Default::default(),
+    };
+    config.settings.tls.mode = TlsMode::Disabled;
+    config.settings.connect_timeout = Some(5);
+
+    let connected = MysqlDriver::new().connect(&config).await;
+    match connected {
+        Ok(connection) => {
+            connection.close().await.expect("close");
+            drop(connection);
+            server.join().unwrap();
+        }
+        Err(error) => panic!("auth switch + RSA full auth without TLS must connect: {error}"),
+    }
+}
+
+const FIXTURE_PRIVATE_KEY: &str = "-----BEGIN RSA PRIVATE KEY-----
+MIIEpAIBAAKCAQEA8d1saMMM3jsWn4oArchso0qe9rR4hVEcs63puxipr6fCSAK+
+RvmWNSSvgRw77gmbcDw8LG35hVd2KAYyeg3JX4T4iyXOKtjUX57+QRnD8+jhmI1G
+dNSi97f+AeWBs09AJ5IKRyIf6Mi99dFW8Rtizi1xsHtOnkM1N9PRPat+VKr2G6bO
+/w45mxCZhavZBkE/vvkcPg1+yEzf4zPVuJe2KGPfNvYeCU1PiuylUoqB8JbcFv/R
+plzU/t0uay4g98QAaHzgXhUsJdctMeF8q4/+3vVDfJGeHQsA6gOMJ8rR7hxvshBW
+LHe+9/M1xxW1Jm3YadcU5pd3ryINs0A14bKPmwIDAQABAoIBAQDC2QwmFcS/H8Ep
+A+dqGUYUAuCvhVJ2rJK/2gKrPMIvBapJkxQxX473/zb4f4N0T/8OWyhq7qoPFxfU
+RLHTjFnHfvswNmOyNv5YjmDsl1I6pEliOaYiJs+nW23hn0Bu8RCREGEBT2d/hIEs
+kNpG4TYnPYsSjzQV4bT05crysL7Ue1lVVzxFSc6IO8zQ7O0aGvgfmZxhyIb0SVYA
+2WdpXIbDiGqSgsLcv5G0GcfzTsKHxKfarMI/ds/XAbEbYdZb8okFWRnDb/WMqBoy
+I6RC0rvMDBakP5A3Qm2OcNUxnWqoyLxYY/Fgz77WWtf32BjadFQnzgQRHC1n00sb
+zVXpW7IZAoGBAPwcCbuXhIKHj+NZhJSbuJzog0EVMaIITHUCCCXxDxooZkMTgVZF
+g1RJlrt0sjuUGznPx4FE+e5RoE5vusbfE7JQwVfc5jwPh86/azNtIZgz92i7Q87l
+omQEdck9PyGP82r3JL3NRocd9gRV8HQ9IrGF8M0bg46/ekE1lace5rXFAoGBAPWY
+6gDWBD6C9anZJ0+NuIkvXlgzzsqT59U3grODnMyLo5Fjn4A+PMxEeanHs7JTd9vJ
+qce7SDUJ1P1cSlFxRDAC9bo9l81SylHVlgdsrwC/gJ9LCW4Sh9vzWzXBxPxDtVTO
+i/MeGhYgvmK09v41hl8o0ajHDpVeJUe5/M3AreXfAoGAJqBBGX3AbqNId2PKvV4S
+be/t1DXkEdhFppO2HeIOF0rjSBmf8lDaKzrPHk9l010Awt3DylmAFXRqJDpYGoop
+IWPgC48rsz4J57JKQWnSANjNaj1uyS9DryFDzp5UotbES7or5eyihqcff1CPc6++
+Nga4eyRhBqjtmToVgLJqVKUCgYBtKtJhGsB6NOYT4HWr0/gB6q9KD4VM4J+9U9Zi
+Cw+IkE1dk+XTMFcACTP3NtB2ZMmzRZmVMXcwNDWbhQl32BwSJ06owTYXy0QpSgJN
+PI8xiu4WYFlJtyzypOKXK5Fu/H2+u6zTnT7FNTrLT1s2tf4LkG5ZUln2JQn3LwHj
+R1FFCwKBgQCbHXMehSdCSxlFlUMS04aT7JD2KXLxZ1NArSlXspZJoRwlMHSFKYBw
+LIR3MKv6UqEJq88yH5kVuzWS/rzXT6dEiKzfrDuePXuctul9vlklFuhwJfiV+Bcl
+auWBc2vNrqHMuAbtsW0Q6spis69Ndlr+yTGhQyWVqQE7JBtysVTGBQ==
+-----END RSA PRIVATE KEY-----
+";
+
+const FIXTURE_PUBLIC_KEY: &str = "-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA8d1saMMM3jsWn4oArchs
+o0qe9rR4hVEcs63puxipr6fCSAK+RvmWNSSvgRw77gmbcDw8LG35hVd2KAYyeg3J
+X4T4iyXOKtjUX57+QRnD8+jhmI1GdNSi97f+AeWBs09AJ5IKRyIf6Mi99dFW8Rti
+zi1xsHtOnkM1N9PRPat+VKr2G6bO/w45mxCZhavZBkE/vvkcPg1+yEzf4zPVuJe2
+KGPfNvYeCU1PiuylUoqB8JbcFv/RplzU/t0uay4g98QAaHzgXhUsJdctMeF8q4/+
+3vVDfJGeHQsA6gOMJ8rR7hxvshBWLHe+9/M1xxW1Jm3YadcU5pd3ryINs0A14bKP
+mwIDAQAB
+-----END PUBLIC KEY-----
+";

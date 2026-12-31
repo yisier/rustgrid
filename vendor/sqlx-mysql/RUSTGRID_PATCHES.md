@@ -58,6 +58,18 @@ it verbatim; every change since is listed here. Licence: MIT OR Apache-2.0 (the 
     required, so a dead connection still fails the login. `MySqlConnection::session_settings_rejected`
     exposes the rejection, and RustGrid uses it to put the pool on the text protocol: such a server
     (OceanBase 3.x) also disables `COM_STMT_PREPARE` (issue #62).
+11. **Auth-switch nonce is kept for the follow-up exchange** (`src/connection/establish.rs`,
+    upstream sqlx 0.9.1). An `AuthSwitchRequest` carries a fresh 20-byte nonce; the old code only
+    used it for the switch response's scramble and shadowed the binding, so a later
+    `caching_sha2_password` full authentication (non-TLS RSA exchange) XOR-encrypted the password
+    with the greeting's stale nonce and the server rejected the password (issue #165).
+12. **Empty passwords and malformed plugin packets** (`src/connection/auth.rs`, upstream sqlx
+    0.9.1). `mysql_native_password` / `caching_sha2_password` now answer an empty password with an
+    empty auth response (including after an auth switch), and a `caching_sha2_password` packet
+    shorter than two bytes is rejected as a protocol error instead of panicking. The same file
+    also accepts plugin data that is not wrapped in the MySQL `AuthMoreData` `0x01` prefix
+    (MariaDB's `caching_sha2_password` and some proxies send a bare `0x03`/`0x04` status and an
+    unprefixed PEM public key).
 
 ## Removing it
 

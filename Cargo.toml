@@ -188,7 +188,10 @@ self_update = { version = "1.3", default-features = false, features = [
 chacha20poly1305 = "0.11"
 base64 = "0.22"
 russh = { version = "0.63", default-features = false, features = ["ring", "rsa"] }
-sha1 = "0.10"
+sha1 = "0.11"
+# Test fixture only: the MySQL compatibility fake server decrypts the caching_sha2_password
+# OAEP-SHA1 RSA payload the client sends (same version sqlx-mysql uses).
+rsa = "0.10.0-rc.18"
 zstd = "0.13"
 raw-window-handle = "0.6"
 embed-resource = "3"

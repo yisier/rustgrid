@@ -18,3 +18,5 @@ tokio.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true
+rsa.workspace = true
+sha1.workspace = true

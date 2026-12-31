@@ -17,6 +17,13 @@ impl AuthPlugin {
         nonce: &Chain<Bytes, Bytes>,
     ) -> Result<Vec<u8>, Error> {
         match self {
+            // Empty passwords require an empty auth response, including after an auth switch.
+            AuthPlugin::CachingSha2Password | AuthPlugin::MySqlNativePassword
+                if password.is_empty() =>
+            {
+                Ok(Vec::new())
+            }
+
             // https://mariadb.com/kb/en/caching_sha2_password-authentication-plugin/
             AuthPlugin::CachingSha2Password => Ok(scramble_sha256(password, nonce).to_vec()),
 
@@ -41,8 +48,34 @@ impl AuthPlugin {
         nonce: &Chain<Bytes, Bytes>,
     ) -> Result<bool, Error> {
         match self {
-            AuthPlugin::CachingSha2Password if packet[0] == 0x01 => {
-                match packet[1] {
+            AuthPlugin::CachingSha2Password => {
+                if packet.is_empty() {
+                    return Err(err_protocol!(
+                        "expected at least 2 bytes in caching_sha2_password authentication packet but got {}",
+                        packet.len()
+                    ));
+                }
+
+                // MySQL wraps plugin data in an AuthMoreData packet (0x01); MariaDB's
+                // caching_sha2_password and some proxies send the status byte alone.
+                let status = match packet[0] {
+                    0x01 => *packet.get(1).ok_or_else(|| {
+                        err_protocol!(
+                            "expected at least 2 bytes in caching_sha2_password authentication packet but got {}",
+                            packet.len()
+                        )
+                    })?,
+                    byte if packet.len() == 1 => byte,
+                    _ => {
+                        return Err(err_protocol!(
+                            "unexpected packet 0x{:02x} for auth plugin '{}' during authentication",
+                            packet[0],
+                            self.name()
+                        ));
+                    }
+                };
+
+                match status {
                     // fast_auth_success — the server still sends a trailing
                     // OK_Packet, so yield back to the handshake loop and let
                     // it consume the OK on the next iteration.
@@ -140,9 +173,14 @@ async fn encrypt_rsa<'s>(
     stream.write_packet(&[public_key_request_id][..])?;
     stream.flush().await?;
 
-    // server sends a public key response
+    // server sends a public key response: AuthMoreData (0x01) + PEM in MySQL, or the PEM
+    // alone on servers that do not wrap plugin data (e.g. MariaDB's caching_sha2_password)
     let packet = stream.recv_packet().await?;
-    let rsa_pub_key = &packet[1..];
+    let rsa_pub_key = if packet.first() == Some(&0x01) {
+        &packet[1..]
+    } else {
+        &packet[..]
+    };
 
     // xor the password with the given nonce
     let mut pass = to_asciz(password);
