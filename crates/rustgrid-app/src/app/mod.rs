@@ -3550,6 +3550,7 @@ pub struct AppView {
 
 mod backup;
 mod changelog;
+mod cli;
 mod collection;
 mod connection_form;
 mod database;

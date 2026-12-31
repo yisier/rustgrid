@@ -216,6 +216,21 @@ impl AppView {
                         this.open_new_query_for_connection(index, cx);
                     }),
                 ));
+                items = if connected {
+                    items.child(self.context_item(
+                        "ctx-command-line",
+                        t!("main.command_line").to_string(),
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.context_menu = None;
+                            this.open_command_line(index, None, cx);
+                        }),
+                    ))
+                } else {
+                    items.child(self.context_item_disabled(
+                        "ctx-command-line",
+                        t!("main.command_line").to_string(),
+                    ))
+                };
 
                 items = items.child(PopupMenuItem::separator());
                 items =
@@ -519,6 +534,14 @@ impl AppView {
                         cx.listener(move |this, _event, _window, cx| {
                             this.context_menu = None;
                             this.open_new_query_for_database(ci, di, cx);
+                        }),
+                    ))
+                    .child(self.context_item(
+                        "db-command-line",
+                        t!("main.command_line").to_string(),
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.context_menu = None;
+                            this.open_command_line(ci, Some(di), cx);
                         }),
                     ));
                 if key_value {
