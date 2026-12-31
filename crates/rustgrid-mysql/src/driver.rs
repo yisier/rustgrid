@@ -10,11 +10,12 @@ use rustgrid_core::{
     DriverCapability, DriverDescriptor, DriverDialect, DriverIconStyle, DriverId, Error, Result,
     TableDesignerSpec, TlsMode,
 };
-use sqlx::Row;
 use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions, MySqlSslMode};
+use sqlx::{Executor, Row, SqlSafeStr};
 
 use crate::connection::{
-    MYSQL_DEFAULT_STRING_LENGTH, MYSQL_LENGTH_TYPES, MysqlConnection, is_prepare_sticky_proxy,
+    MYSQL_DEFAULT_STRING_LENGTH, MYSQL_LENGTH_TYPES, MysqlConnection, is_mycat_prepare_unsupported,
+    is_prepare_sticky_proxy,
 };
 use crate::engine::Engine;
 use rustgrid_tunnel::Tunnel;
@@ -306,19 +307,22 @@ async fn connect(config: &ConnectionConfig, engine: Engine) -> Result<Box<dyn Co
     // no extra query or connection is needed.
     let text_protocol = Arc::new(AtomicBool::new(false));
     let needs_database = Arc::new(AtomicBool::new(false));
+    let mycat = Arc::new(AtomicBool::new(false));
     // Whether INFORMATION_SCHEMA only restricts a catalog read to one schema when the schema
     // name is a literal in the statement (MySQL before 8.0, MariaDB — issue #139).
     let legacy_catalog = Arc::new(AtomicBool::new(false));
-    // The OceanBase probe runs once per pool, not once per pooled connection.
+    // The OceanBase/MyCat probe runs once per pool, not once per pooled connection.
     let probed = Arc::new(AtomicBool::new(false));
     let after_text_protocol = Arc::clone(&text_protocol);
     let after_needs_database = Arc::clone(&needs_database);
+    let after_mycat = Arc::clone(&mycat);
     let after_legacy_catalog = Arc::clone(&legacy_catalog);
     let after_probed = Arc::clone(&probed);
     pool_options = pool_options.after_connect(move |connection, _metadata| {
         let init_sql = init_sql.clone();
         let text_protocol = Arc::clone(&after_text_protocol);
         let needs_database = Arc::clone(&after_needs_database);
+        let mycat = Arc::clone(&after_mycat);
         let legacy_catalog = Arc::clone(&after_legacy_catalog);
         let probed = Arc::clone(&after_probed);
         Box::pin(async move {
@@ -354,9 +358,30 @@ async fn connect(config: &ConnectionConfig, engine: Engine) -> Result<Box<dyn Co
                 if let Some(version) = version {
                     if is_oceanbase_version(&version) {
                         text_protocol.store(true, Ordering::Relaxed);
-                    } else if engine != Engine::StarRocks && is_legacy_information_schema(&version)
+                    } else {
+                        if is_mycat_version(&version) {
+                            text_protocol.store(true, Ordering::Relaxed);
+                            needs_database.store(true, Ordering::Relaxed);
+                            mycat.store(true, Ordering::Relaxed);
+                        }
+                        if engine != Engine::StarRocks && is_legacy_information_schema(&version) {
+                            legacy_catalog.store(true, Ordering::Relaxed);
+                        }
+                    }
+                }
+                // A MyCat behind another proxy name, or one whose VERSION() hides "mycat", is
+                // recognised by its reply to a one-shot COM_STMT_PREPARE probe
+                // (`1047 - Prepare unsupported!`).
+                if !text_protocol.load(Ordering::Relaxed) && engine != Engine::StarRocks {
+                    let prepared = connection
+                        .prepare(sqlx::AssertSqlSafe("SELECT 1".to_string()).into_sql_str())
+                        .await;
+                    if let Err(error) = prepared
+                        && is_mycat_prepare_unsupported(&error)
                     {
-                        legacy_catalog.store(true, Ordering::Relaxed);
+                        text_protocol.store(true, Ordering::Relaxed);
+                        needs_database.store(true, Ordering::Relaxed);
+                        mycat.store(true, Ordering::Relaxed);
                     }
                 }
             }
@@ -401,6 +426,7 @@ async fn connect(config: &ConnectionConfig, engine: Engine) -> Result<Box<dyn Co
         tunnel,
         text_protocol,
         needs_database,
+        mycat,
         legacy_catalog,
         query_timeout,
     )))
@@ -421,6 +447,11 @@ fn is_starrocks(options: &std::collections::BTreeMap<String, String>) -> bool {
 /// and stays on the text protocol (issue #62).
 fn is_oceanbase_version(version: &str) -> bool {
     version.to_ascii_lowercase().contains("oceanbase")
+}
+
+/// Whether a server version names MyCat (`5.5.8-mycat-1.5.4...`).
+fn is_mycat_version(version: &str) -> bool {
+    version.to_ascii_lowercase().contains("mycat")
 }
 
 /// Whether a server handshake version names an engine whose `INFORMATION_SCHEMA` predates
@@ -558,6 +589,10 @@ mod tests {
         assert!(super::is_oceanbase_version("3.1.4-OceanBase CE"));
         assert!(super::is_oceanbase_version("5.7.25-OceanBase_CE-v4.2.5.5"));
         assert!(!super::is_oceanbase_version("8.0.36"));
+        assert!(super::is_mycat_version(
+            "5.5.8-mycat-1.5.4.SP3-20230426174717"
+        ));
+        assert!(!super::is_mycat_version("5.7.44-log"));
         assert!(!super::is_oceanbase_version("10.11.6-MariaDB"));
     }
 }
