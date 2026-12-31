@@ -16,8 +16,9 @@ export default defineClientConfig({
     // 51.LA pageviews and download/repository click events (production host only).
     initAnalytics()
 
-    // Remember the language the visitor is actually on. The inline script in the site head only
-    // auto-redirects the English home page, so a manual switch in the navbar is never overridden.
+    // Remember the language the visitor is actually on. The inline script in the site head
+    // redirects English pages to the remembered language on a cold load; explicit language
+    // switches in the header update that preference before navigating.
     if (typeof window !== 'undefined') {
       router.afterEach((to) => {
         try {

@@ -47,6 +47,15 @@ const navItems = computed(() => [
   },
 ])
 
+/** Remember the language the visitor explicitly picked, so the head redirect allows the switch. */
+function rememberLocale(target: 'zh' | 'en') {
+  try {
+    window.localStorage.setItem('rg-locale', target)
+  } catch {
+    /* storage unavailable: the link still navigates */
+  }
+}
+
 /** Keep the current page and hash when switching languages. */
 function languageHref(target: 'zh' | 'en'): string {
   let path = route.path || '/'
@@ -137,6 +146,7 @@ function onNavClick(event: MouseEvent, href: string): void {
             hreflang="en"
             lang="en"
             :aria-current="!zh ? 'true' : undefined"
+            @click="rememberLocale('en')"
             >EN</a
           >
           <a
@@ -146,6 +156,7 @@ function onNavClick(event: MouseEvent, href: string): void {
             hreflang="zh-CN"
             lang="zh-CN"
             :aria-current="zh ? 'true' : undefined"
+            @click="rememberLocale('zh')"
             >中文</a
           >
         </div>
