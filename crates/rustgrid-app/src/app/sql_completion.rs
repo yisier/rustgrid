@@ -1115,6 +1115,28 @@ fn prepare_items(items: &mut [CompletionItem], range: Range) {
     }
 }
 
+/// Completion candidates for the command-line prompt: the same context analysis, catalog and
+/// ranking as the SQL editor, returned as `(prefix_start, [(label, detail)])`.
+pub(crate) fn cli_completions(
+    source: &CompletionSource,
+    text: &str,
+    offset: usize,
+) -> (usize, Vec<(String, String)>) {
+    let dialect = source.scope.read().expect("completion scope lock").dialect;
+    let context = sql::completion_context(text, offset, dialect);
+    if context.suppress {
+        return (context.prefix_start, Vec::new());
+    }
+    let items = build_items(source, &context);
+    (
+        context.prefix_start,
+        items
+            .into_iter()
+            .map(|item| (item.label, item.detail.unwrap_or_default()))
+            .collect(),
+    )
+}
+
 /// The muted detail after a column's completion label, matching the compact editor style:
 /// `[type] table  #comment` (for example `[varchar] public.gen_table  #表名称`). The type is
 /// reduced to its base name (`character varying(200)` -> `varchar`, `bigint(20)` -> `bigint`,
@@ -1280,6 +1302,43 @@ fn replacement_range(text: &Rope, context: &sql::SqlCompletionContext, offset: u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cli_completions_follow_the_typed_table_and_column_prefix() {
+        let mut catalog = CompletionCatalog::default();
+        catalog.tables.insert(
+            (0, "appdb".to_string()),
+            vec!["orders".to_string(), "users".to_string()],
+        );
+        catalog.columns.insert(
+            (0, "appdb".to_string(), "orders".to_string()),
+            vec![
+                ("id".to_string(), "bigint".to_string(), String::new()),
+                (
+                    "updated_at".to_string(),
+                    "datetime".to_string(),
+                    String::new(),
+                ),
+            ],
+        );
+        let source = CompletionSource::new(Arc::new(std::sync::RwLock::new(catalog)));
+        *source.scope.write().unwrap() = CompletionScope {
+            connection_index: Some(0),
+            database: Some("appdb".to_string()),
+            dialect: DriverDialect::Mysql,
+            ..CompletionScope::default()
+        };
+
+        let sql = "SELECT * FROM ord";
+        let (start, items) = cli_completions(&source, sql, sql.len());
+        assert_eq!(start, "SELECT * FROM ".len());
+        assert!(items.iter().any(|(label, _)| label == "orders"));
+
+        let sql = "SELECT * FROM orders WHERE up";
+        let (start, items) = cli_completions(&source, sql, sql.len());
+        assert_eq!(start, sql.len() - 2);
+        assert!(items.iter().any(|(label, _)| label == "updated_at"));
+    }
 
     #[test]
     fn replacement_range_covers_the_typed_identifier() {

@@ -3,13 +3,14 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::ScrollHandle;
+use gpui::{ScrollHandle, point, px};
 use rustgrid_core::{
     CellValue, ColumnInfo, Connection, ConnectionProfile, DriverDialect, FilterCondition,
     FilterConjunction, FilterNode, FilterOperator, QueryResult, RoutineDetails, RoutineInfo,
     RoutineKind, SequenceInfo, SortColumn, TableInfo, TableStatus, ViewDetails, is_numeric_literal,
     is_numeric_type,
 };
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Default)]
 pub enum Loadable<T> {
@@ -764,6 +765,110 @@ impl BatchQuery {
     }
 }
 
+/// One completion row shown above the command-line prompt.
+#[derive(Clone)]
+pub struct CliCompletionItem {
+    pub label: String,
+    pub detail: String,
+}
+
+/// The completion popup state of a command-line tab.
+#[derive(Clone)]
+pub struct CliCompletionState {
+    /// Byte offset where the identifier fragment being completed starts.
+    pub prefix_start: usize,
+    pub items: Vec<CliCompletionItem>,
+    pub selected: usize,
+}
+
+impl CliCompletionState {
+    /// Move the highlighted candidate, wrapping at both ends.
+    pub fn step(&mut self, down: bool) {
+        if self.items.is_empty() {
+            return;
+        }
+        let len = self.items.len();
+        self.selected = if down {
+            (self.selected + 1) % len
+        } else {
+            (self.selected + len - 1) % len
+        };
+    }
+
+    /// Replace the typed identifier fragment with the selected candidate.
+    pub fn accept_text(&self, text: &str, index: Option<usize>) -> Option<String> {
+        let selected = index
+            .unwrap_or(self.selected)
+            .min(self.items.len().saturating_sub(1));
+        let item = self.items.get(selected)?;
+        let start = if self.prefix_start <= text.len() && text.is_char_boundary(self.prefix_start) {
+            self.prefix_start
+        } else {
+            text.len()
+        };
+        Some(format!("{}{}", &text[..start], item.label))
+    }
+}
+
+/// The terminal state of an open command-line tab.
+pub struct CliTabState {
+    /// Output/echo lines shown above the live prompt.
+    pub lines: Vec<String>,
+    pub scroll: ScrollHandle,
+    /// Horizontal scrolling for the wide result output (kept separate so the prompt stays put).
+    pub output_scroll: ScrollHandle,
+    pub running: bool,
+    pub history: Vec<String>,
+    pub history_index: Option<usize>,
+    /// Current completion suggestions for the text at the prompt, if any.
+    pub completion: Option<CliCompletionState>,
+    /// Widest output line in terminal columns, cached so scrolling does not rescan the scrollback.
+    pub max_line_width: usize,
+    /// Whether the viewport follows the end of the scrollback. Cleared when the user scrolls away;
+    /// set again by programmatic scroll-to-bottom actions (submit, result, completion, Enter).
+    pub follow_bottom: bool,
+}
+
+impl CliTabState {
+    pub fn new(initial_lines: Vec<String>) -> Self {
+        let max_line_width = initial_lines
+            .iter()
+            .map(|line| UnicodeWidthStr::width(line.as_str()))
+            .max()
+            .unwrap_or(0);
+        Self {
+            lines: initial_lines,
+            scroll: ScrollHandle::new(),
+            output_scroll: ScrollHandle::new(),
+            running: false,
+            history: Vec::new(),
+            history_index: None,
+            completion: None,
+            max_line_width,
+            follow_bottom: true,
+        }
+    }
+
+    /// Append output lines and keep the cached widest-line measurement in sync.
+    pub fn push_lines(&mut self, new_lines: impl IntoIterator<Item = String>) {
+        for line in new_lines {
+            self.max_line_width = self
+                .max_line_width
+                .max(UnicodeWidthStr::width(line.as_str()));
+            self.lines.push(line);
+        }
+    }
+
+    pub fn scroll_to_bottom(&mut self) {
+        self.follow_bottom = true;
+        self.scroll.scroll_to_bottom();
+    }
+
+    pub fn reset_output_scroll(&mut self) {
+        self.output_scroll.set_offset(point(px(0.0), px(0.0)));
+    }
+}
+
 /// An open SQL editor tab. `sql` is the editable document; `caret` and `anchor` are byte
 /// offsets into it, so they can be matched against `TextLayout` indices directly.
 pub struct QueryTab {
@@ -828,6 +933,8 @@ pub struct QueryTab {
     /// `Some` when this tab runs on every connection of a connection-tree group (one result page
     /// per connection) instead of on a single connection.
     pub batch: Option<BatchQuery>,
+    /// `Some` when this tab is an interactive command-line session instead of a SQL editor.
+    pub cli: Option<CliTabState>,
 }
 
 impl QueryTab {
@@ -863,6 +970,7 @@ impl QueryTab {
             view: None,
             sequence: None,
             batch: None,
+            cli: None,
         }
     }
 

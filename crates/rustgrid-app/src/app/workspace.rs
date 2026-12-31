@@ -32,9 +32,9 @@ impl AppView {
         let mut queries = Vec::new();
         let mut saved_active_query = None;
         for (index, tab) in self.queries.iter().enumerate() {
-            // Sequence property pages are transient views of one catalog object, not workspace
-            // documents; they are not saved or restored as query tabs.
-            if tab.sequence.is_some() {
+            // Sequence property pages are transient views of one catalog object, and command-line
+            // sessions have no saved document; neither is saved or restored as query tabs.
+            if tab.sequence.is_some() || tab.cli.is_some() {
                 continue;
             }
             if self.active_query == Some(index) {

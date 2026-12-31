@@ -4865,9 +4865,8 @@ async fn describe_columns(connection: &mut MySqlConnection, sql: &str) -> Result
     Ok(statement.columns().iter().map(column_info).collect())
 }
 
-/// Whether a statement is expected to produce a result set. MySQL has no way to know this
-/// up front on the text protocol, so the leading keyword decides which execution path is used.
-fn returns_result_set(sql: &str) -> bool {
+/// Leading SQL keyword after skipping whitespace and comments.
+fn leading_keyword(sql: &str) -> String {
     let mut rest = sql;
     loop {
         rest = rest.trim_start();
@@ -4891,10 +4890,22 @@ fn returns_result_set(sql: &str) -> bool {
         }
     }
 
-    let keyword: String = rest
-        .chars()
+    rest.chars()
         .take_while(|character| character.is_ascii_alphanumeric() || *character == '_')
-        .collect();
+        .collect()
+}
+
+/// MyCat's `mycat_config ...` statements: depending on the sub-command they return a result set
+/// (`list/show/dump/...`) or an OK packet (`create/drop/...`), so they must be decoded with the
+/// multi-result path rather than guessed from the keyword.
+fn is_mycat_config_statement(sql: &str) -> bool {
+    leading_keyword(sql).eq_ignore_ascii_case("mycat_config")
+}
+
+/// Whether a statement is expected to produce a result set. MySQL has no way to know this
+/// up front on the text protocol, so the leading keyword decides which execution path is used.
+fn returns_result_set(sql: &str) -> bool {
+    let keyword = leading_keyword(sql);
 
     matches!(
         keyword.to_ascii_uppercase().as_str(),
@@ -5011,6 +5022,12 @@ async fn fetch_results(connection: &mut MySqlConnection, sql: &str) -> Result<Ve
 
 /// Run one statement (the caller has already selected the database) and decode its single result.
 async fn execute_one(connection: &mut MySqlConnection, sql: &str) -> Result<QueryResult> {
+    if is_mycat_config_statement(sql) {
+        let mut results = fetch_results(connection, sql).await?;
+        if let Some(result) = results.drain(..).next() {
+            return Ok(result);
+        }
+    }
     if returns_result_set(sql) {
         let rows = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string()))
             .fetch_all(&mut *connection)
@@ -5429,9 +5446,10 @@ mod tests {
     use super::{
         BoundValue, CellKind, EditBind, Engine, FilterBind, column_sql, default_order_clause,
         edit_bind, edit_value_sql, filter_clause, filter_clause_with, format_default, index_sql,
-        is_bit_column_type, is_fractional_type, is_information_schema_text_error, order_clause,
-        parse_bit_value, parse_show_column_type, render_literal, returns_result_set, schema_sql,
-        split_statements, table_options_sql, text_statement, trigger_sql,
+        is_bit_column_type, is_fractional_type, is_information_schema_text_error,
+        is_mycat_config_statement, order_clause, parse_bit_value, parse_show_column_type,
+        render_literal, returns_result_set, schema_sql, split_statements, table_options_sql,
+        text_statement, trigger_sql,
     };
     use rustgrid_core::{
         CellValue, CheckDef, ColumnDef, ColumnInfo, Error, FilterCondition, FilterConjunction,
@@ -6291,6 +6309,11 @@ mod tests {
         assert!(returns_result_set("REPAIR TABLE t"));
         assert!(returns_result_set("CHECKSUM TABLE t"));
         assert!(returns_result_set("EXECUTE stmt"));
+        assert!(is_mycat_config_statement("mycat_config list tables"));
+        assert!(is_mycat_config_statement(
+            "/* hint */\nMYCAT_CONFIG dump all"
+        ));
+        assert!(!is_mycat_config_statement("SELECT * FROM mycat_config"));
 
         assert!(!returns_result_set("UPDATE t SET a = 1"));
         assert!(!returns_result_set("INSERT INTO t VALUES (1)"));

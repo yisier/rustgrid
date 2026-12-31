@@ -148,6 +148,12 @@ gpui::actions!(
     ]
 );
 
+// Command-line prompt actions: Tab completes (opening context candidates when the menu is
+// closed, accepting the highlighted one when open) and Shift+Tab cycles backwards. Bound in
+// `CliInput > Input` so they win over the kit's Input `Tab -> IndentInline` and Root focus
+// traversal bindings, while the prompt owns focus.
+gpui::actions!(cli, [CliTabCompletion, CliPrevCompletion]);
+
 // Workspace-wide commands, handled on the main window's root (`WORKSPACE_CONTEXT`), so they work
 // from any pane.
 gpui::actions!(
@@ -361,6 +367,8 @@ const QUERY_EDITOR_CONTEXT: &str = "QueryEditor";
 /// The editor's own `Input` context as seen from the query editor, for key bindings that must tie
 /// with the kit's text-input bindings and outrank them (later bindings win at equal depth).
 const QUERY_EDITOR_INPUT_CONTEXT: &str = "QueryEditor > Input";
+const CLI_CONTEXT: &str = "CliInput";
+const CLI_INPUT_CONTEXT: &str = "CliInput > Input";
 
 /// The stable settings key for the Queries tab's remembered list layout.
 pub(super) const VIEW_PAGE_QUERIES: &str = "queries";
@@ -2909,6 +2917,8 @@ pub struct AppView {
     /// `ui::SqlEditor` owns the text, undo/redo, multi-cursor and search; `QueryTab::sql` mirrors
     /// it for the run/save/format paths.
     query_editors: Vec<Option<Entity<ui::SqlEditor>>>,
+    /// One command-line prompt input per CLI query tab, keyed by the tab's id.
+    cli_inputs: std::collections::HashMap<u64, Entity<TextInput>>,
     /// Read-only SQL preview editors (routine/view ?? tabs), keyed by tab fingerprint.
     preview_editors: std::collections::HashMap<String, Entity<ui::SqlEditor>>,
     /// The diff highlights last applied to each read-only preview (the transfer window's DDL
@@ -3555,6 +3565,7 @@ pub struct AppView {
 
 mod backup;
 mod changelog;
+mod cli;
 mod collection;
 mod connection_form;
 mod database;
@@ -3847,6 +3858,10 @@ impl AppView {
             // later, wins; the handler lets the keystroke fall through to the kit when no menu is
             // open (see `AppView::render_query_editor`).
             KeyBinding::new("tab", AcceptCompletion, Some(QUERY_EDITOR_INPUT_CONTEXT)),
+            // Tab inside the command-line prompt opens/accepts completions instead of indenting
+            // or moving focus; Shift+Tab cycles backwards through the candidate list.
+            KeyBinding::new("tab", CliTabCompletion, Some(CLI_INPUT_CONTEXT)),
+            KeyBinding::new("shift-tab", CliPrevCompletion, Some(CLI_INPUT_CONTEXT)),
         ]);
         // Every user command's keystrokes: built-in defaults, replaced by the settings' overrides,
         // and re-bound when the Options window applies a change.
@@ -4077,6 +4092,7 @@ impl AppView {
             query_focus_attempts: 0,
             grid_focus_pending: false,
             query_editors: Vec::new(),
+            cli_inputs: std::collections::HashMap::new(),
             preview_editors: std::collections::HashMap::new(),
             preview_decorations: std::collections::HashMap::new(),
             completion_catalog: Arc::new(std::sync::RwLock::new(
@@ -5574,6 +5590,9 @@ impl AppView {
                 input.update(cx, |input, cx| input.set_theme(theme, cx));
             }
         }
+        for input in self.cli_inputs.values() {
+            input.update(cx, |input, cx| input.set_theme(theme, cx));
+        }
         self.form_db_picker.set_theme(theme, cx);
         self.object_search_input
             .update(cx, |input, cx| input.set_theme(theme, cx));
@@ -6215,22 +6234,29 @@ impl Render for AppView {
             }
         }
         if self.query_focus_pending {
-            // Focus the editor itself so the caret is there and typing goes in. The editor is built
-            // on its first render, so a just-opened tab gets it on the next frame.
-            let editor = self
-                .active_query
-                .and_then(|index| self.query_editors.get(index).cloned().flatten());
-            let focused = editor
-                .is_some_and(|editor| editor.update(cx, |editor, cx| editor.focus(window, cx)));
-            if focused || self.active_query.is_none() || self.query_focus_attempts >= 5 {
-                if !focused {
-                    window.focus(&self.query_focus, cx);
-                }
+            // A command-line tab focuses its inline prompt field instead of the SQL editor.
+            if let Some(input) = self.active_cli_input() {
+                input.update(cx, |input, cx| input.focus_state(window, cx));
                 self.query_focus_pending = false;
                 self.query_focus_attempts = 0;
             } else {
-                self.query_focus_attempts += 1;
-                cx.notify();
+                // Focus the editor itself so the caret is there and typing goes in. The editor is
+                // built on its first render, so a just-opened tab gets it on the next frame.
+                let editor = self
+                    .active_query
+                    .and_then(|index| self.query_editors.get(index).cloned().flatten());
+                let focused = editor
+                    .is_some_and(|editor| editor.update(cx, |editor, cx| editor.focus(window, cx)));
+                if focused || self.active_query.is_none() || self.query_focus_attempts >= 5 {
+                    if !focused {
+                        window.focus(&self.query_focus, cx);
+                    }
+                    self.query_focus_pending = false;
+                    self.query_focus_attempts = 0;
+                } else {
+                    self.query_focus_attempts += 1;
+                    cx.notify();
+                }
             }
         }
 

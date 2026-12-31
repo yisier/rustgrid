@@ -353,6 +353,7 @@ impl AppView {
         self.query_info_editors.remove(&removed.id);
         self.batch_error_editors.remove(&removed.id);
         self.sequence_inputs.remove(&removed.id);
+        self.cli_inputs.remove(&removed.id);
         let ddl_key = format!("sequence-ddl-{}", removed.id);
         self.preview_editors.remove(&ddl_key);
         self.preview_decorations.remove(&ddl_key);
