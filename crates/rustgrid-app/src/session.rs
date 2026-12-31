@@ -822,6 +822,8 @@ pub struct CliTabState {
     pub history_index: Option<usize>,
     /// Current completion suggestions for the text at the prompt, if any.
     pub completion: Option<CliCompletionState>,
+    /// Vertical scroll state of the completion popup list.
+    pub completion_scroll: ScrollHandle,
     /// Widest output line in terminal columns, cached so scrolling does not rescan the scrollback.
     pub max_line_width: usize,
     /// Whether the viewport follows the end of the scrollback. Cleared when the user scrolls away;
@@ -844,6 +846,7 @@ impl CliTabState {
             history: Vec::new(),
             history_index: None,
             completion: None,
+            completion_scroll: ScrollHandle::new(),
             max_line_width,
             follow_bottom: true,
         }

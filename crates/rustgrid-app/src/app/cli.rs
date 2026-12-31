@@ -23,6 +23,8 @@ const CLI_MAX_CELL_WIDTH: usize = 80;
 /// Approximate advance width of a character in the editor's monospace font at 12px, used to
 /// size the horizontal scroll range for no-wrap result rows.
 const CLI_CHAR_WIDTH: f32 = 7.25;
+/// Maximum visible height of the completion popup list, matching the SQL editor's popup.
+const CLI_COMPLETION_MAX_HEIGHT: f32 = 240.0;
 /// Fixed line height of the output text, matching the `line_height` set on the output block so
 /// scrolling can window the scrollback without laying out or painting every line.
 const CLI_LINE_HEIGHT: f32 = 16.0;
@@ -352,7 +354,6 @@ impl AppView {
                 prefix_start,
                 items: items
                     .into_iter()
-                    .take(8)
                     .map(|(label, detail)| CliCompletionItem { label, detail })
                     .collect(),
                 selected: 0,
@@ -360,7 +361,12 @@ impl AppView {
         };
         if let Some(cli) = self.queries[query_index].cli.as_mut() {
             let opened = cli.completion.is_none() && completion.is_some();
+            let has_completion = completion.is_some();
             cli.completion = completion;
+            if has_completion {
+                cli.completion_scroll
+                    .set_offset(gpui::point(px(0.0), px(0.0)));
+            }
             if opened {
                 // The popup renders under the prompt row; keep it in view at the bottom of the
                 // scrollback instead of letting it fall below the fold.
@@ -432,6 +438,12 @@ impl AppView {
                     .and_then(|cli| cli.completion.as_mut())
                 {
                     completion.step(false);
+                    let selected = completion.selected;
+                    self.queries
+                        .iter_mut()
+                        .find(|tab| tab.id == query_id)
+                        .and_then(|tab| tab.cli.as_mut())
+                        .map(|cli| cli.completion_scroll.scroll_to_item(selected));
                     cx.notify();
                 }
             } else {
@@ -516,6 +528,8 @@ impl AppView {
             && !completion.items.is_empty()
         {
             completion.step(down);
+            let selected = completion.selected;
+            cli.completion_scroll.scroll_to_item(selected);
             cx.notify();
             return;
         }
@@ -601,6 +615,7 @@ impl AppView {
         let running = cli.running;
         let scroll = cli.scroll.clone();
         let output_scroll = cli.output_scroll.clone();
+        let completion_scroll = cli.completion_scroll.clone();
         // Wide ASCII tables must stay on one line each. The horizontal scroll viewport needs a
         // content width at least as wide as the longest line; GPUI block children otherwise take
         // the viewport width and the overflowing text would never extend the scroll range.
@@ -665,21 +680,18 @@ impl AppView {
                 let popup_width = ((longest_label + longest_detail) as f32 * CLI_CHAR_WIDTH + 72.0)
                     .clamp(280.0, 760.0);
                 let prompt_width = UnicodeWidthStr::width(prompt.as_str()) as f32 * CLI_CHAR_WIDTH;
-                let mut popup = div()
+                let mut rows = div()
+                    .id("cli-completion-list")
                     .flex()
                     .flex_col()
-                    .flex_none()
-                    .ml(px(prompt_width))
-                    .w(px(popup_width))
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(rgb(theme.border))
-                    .bg(rgb(theme.dialog_bg))
-                    .shadow(ui::dialog_shadow())
-                    .p_1();
+                    .w_full()
+                    .max_h(px(CLI_COMPLETION_MAX_HEIGHT))
+                    .overflow_y_scroll()
+                    .restrict_scroll_to_axis()
+                    .track_scroll(&completion_scroll);
                 for (index, item) in completion.items.iter().enumerate() {
                     let is_selected = index == selected;
-                    popup = popup.child(
+                    rows = rows.child(
                         div()
                             .id(SharedString::from(format!(
                                 "cli-completion-{query_id}-{index}"
@@ -729,6 +741,32 @@ impl AppView {
                             ),
                     );
                 }
+                let popup = div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .ml(px(prompt_width))
+                    .w(px(popup_width))
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(rgb(theme.border))
+                    .bg(rgb(theme.dialog_bg))
+                    .shadow(ui::dialog_shadow())
+                    .p_1()
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .w_full()
+                            .max_h(px(CLI_COMPLETION_MAX_HEIGHT))
+                            .child(rows)
+                            .child(
+                                Scrollbar::vertical(&completion_scroll)
+                                    .mode(ScrollbarMode::Scrolling)
+                                    .id("cli-completion-scrollbar"),
+                            ),
+                    );
                 popup.into_any_element()
             });
         let output_view = div().w_full().flex_none().child(
@@ -1577,10 +1615,11 @@ mod tests {
             });
             {
                 let mut catalog = app.completion_catalog.write().expect("catalog lock");
-                catalog.tables.insert(
-                    (0, "appdb".to_string()),
-                    vec!["orders".to_string(), "orders_archive".to_string()],
-                );
+                let mut tables = vec!["orders".to_string(), "orders_archive".to_string()];
+                for index in 0..12 {
+                    tables.push(format!("orders_{index:02}"));
+                }
+                catalog.tables.insert((0, "appdb".to_string()), tables);
                 catalog.columns.insert(
                     (0, "appdb".to_string(), "orders".to_string()),
                     vec![
@@ -1788,7 +1827,10 @@ mod tests {
                 "typing `ord` offers matching tables"
             );
             let count = completion.items.len();
-            assert!(count >= 2);
+            assert!(
+                count > 8,
+                "completion keeps the full ranked list instead of a fixed 8-item limit"
+            );
 
             app.cli_history_step(query_id, true, cx);
             assert_eq!(
