@@ -551,17 +551,20 @@ impl TableDesignView {
                 .child(t!("design.no_changes").to_string())
                 .into_any_element();
         }
+        let dialect = self.dialect;
         let editor = self
             .preview_editor
             .get_or_insert_with(|| {
                 cx.new(|cx| {
-                    ui::SqlEditor::new(cx).options(ui::SqlEditorOptions {
-                        language: "sql".into(),
-                        font_family: "Consolas".into(),
-                        font_size: 12.0,
-                        line_number: false,
-                        readonly: true,
-                    })
+                    ui::SqlEditor::new(cx)
+                        .dialect(dialect)
+                        .options(ui::SqlEditorOptions {
+                            language: "sql".into(),
+                            font_family: "Consolas".into(),
+                            font_size: 12.0,
+                            line_number: false,
+                            readonly: true,
+                        })
                 })
             })
             .clone();
@@ -607,17 +610,20 @@ impl TableDesignView {
                 .child(message)
                 .into_any_element();
         };
+        let dialect = self.dialect;
         let editor = self
             .ddl_editor
             .get_or_insert_with(|| {
                 cx.new(|cx| {
-                    ui::SqlEditor::new(cx).options(ui::SqlEditorOptions {
-                        language: "sql".into(),
-                        font_family: "Consolas".into(),
-                        font_size: 12.0,
-                        line_number: false,
-                        readonly: true,
-                    })
+                    ui::SqlEditor::new(cx)
+                        .dialect(dialect)
+                        .options(ui::SqlEditorOptions {
+                            language: "sql".into(),
+                            font_family: "Consolas".into(),
+                            font_size: 12.0,
+                            line_number: false,
+                            readonly: true,
+                        })
                 })
             })
             .clone();
@@ -2479,9 +2485,11 @@ impl TableDesignView {
             let editor = if let Some(editor) = &self.trigger_editor {
                 editor.clone()
             } else {
+                let dialect = self.dialect;
                 let weak_editor = self.self_weak.clone();
                 let editor = cx.new(|cx| {
                     ui::SqlEditor::new(cx)
+                        .dialect(dialect)
                         .options(ui::SqlEditorOptions {
                             language: "sql".into(),
                             font_family: "Consolas".into(),

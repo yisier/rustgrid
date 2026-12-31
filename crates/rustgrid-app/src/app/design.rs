@@ -900,6 +900,7 @@ pub(super) struct TableDesignView {
     pub(super) id: u64,
     pub(super) connection: Arc<dyn Connection>,
     pub(super) connection_name: String,
+    pub(super) dialect: rustgrid_core::DriverDialect,
     pub(super) database: String,
     pub(super) table: String,
     pub(super) is_view: bool,
@@ -1261,6 +1262,7 @@ impl TableDesignView {
         id: u64,
         connection: Arc<dyn Connection>,
         connection_name: String,
+        dialect: rustgrid_core::DriverDialect,
         database: String,
         table: String,
         is_view: bool,
@@ -1315,6 +1317,7 @@ impl TableDesignView {
             id,
             connection,
             connection_name,
+            dialect,
             database,
             table,
             is_view,
@@ -6353,12 +6356,14 @@ impl AppView {
         let app = cx.weak_entity();
         let runtime = self.runtime.clone();
         let theme = self.theme;
+        let dialect = self.driver_dialect(connection_index);
         let designer = self.table_designer(connection_index);
         let entity = cx.new(|cx| {
             TableDesignView::new(
                 id,
                 connection,
                 connection_name,
+                dialect,
                 database,
                 table,
                 is_view,
@@ -6407,12 +6412,14 @@ impl AppView {
         let app = cx.weak_entity();
         let runtime = self.runtime.clone();
         let theme = self.theme;
+        let dialect = self.driver_dialect(connection_index);
         let designer = self.table_designer(connection_index);
         let entity = cx.new(|cx| {
             TableDesignView::new(
                 id,
                 connection,
                 connection_name,
+                dialect,
                 database,
                 String::new(),
                 false,
@@ -6713,6 +6720,7 @@ mod tests {
                     1,
                     connection.clone(),
                     "sqlite".to_string(),
+                    rustgrid_core::DriverDialect::Sqlite,
                     "main".to_string(),
                     "users".to_string(),
                     false,
@@ -6799,6 +6807,7 @@ mod tests {
                     2,
                     connection.clone(),
                     "sqlite".to_string(),
+                    rustgrid_core::DriverDialect::Sqlite,
                     "main".to_string(),
                     String::new(),
                     false,
@@ -7433,6 +7442,7 @@ mod tests {
                         id,
                         connection.clone(),
                         "test".to_string(),
+                        rustgrid_core::DriverDialect::Sqlite,
                         "main".to_string(),
                         format!("t{id}"),
                         false,
