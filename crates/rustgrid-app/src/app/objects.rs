@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use super::name_search::NameSearch;
 use super::object_columns::{ObjectDetailColumn, ObjectSort, effective_object_sort, view_columns};
 use super::table_paste::PasteTarget;
 use super::*;
@@ -2144,7 +2145,7 @@ impl ObjectPane {
             let mut grid_width = ui::GRID_ITEM_WIDTH;
             let mut detail_widths: Vec<f32> = Vec::new();
             let schema = key.schema.as_deref();
-            let query = key.query.as_str();
+            let search = NameSearch::new(&key.query);
             match self.category {
                 Category::Functions => {
                     if let Some(Loadable::Loaded(routines)) = data.routines.as_ref() {
@@ -2153,8 +2154,7 @@ impl ObjectPane {
                             .enumerate()
                             .filter(|(_, routine)| {
                                 schema.is_none_or(|scope| schema_of(&routine.name) == Some(scope))
-                                    && (query.is_empty()
-                                        || routine.name.to_lowercase().contains(query))
+                                    && search.matches(&routine.name)
                             })
                             .map(|(index, _)| index)
                             .collect();
@@ -2186,8 +2186,7 @@ impl ObjectPane {
                             .enumerate()
                             .filter(|(_, sequence)| {
                                 schema.is_none_or(|scope| schema_of(&sequence.name) == Some(scope))
-                                    && (query.is_empty()
-                                        || sequence.name.to_lowercase().contains(query))
+                                    && search.matches(&sequence.name)
                             })
                             .map(|(index, _)| index)
                             .collect();
@@ -2231,8 +2230,7 @@ impl ObjectPane {
                                 matches!(table.kind, rustgrid_core::ObjectKind::View) == want_view
                                     && schema
                                         .is_none_or(|scope| schema_of(&table.name) == Some(scope))
-                                    && (query.is_empty()
-                                        || table.name.to_lowercase().contains(query))
+                                    && search.matches(&table.name)
                             })
                             .map(|(index, _)| index)
                             .collect();

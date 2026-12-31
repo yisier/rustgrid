@@ -1,3 +1,4 @@
+use super::name_search::name_search_matches;
 use super::*;
 use gpui::HitboxBehavior;
 use gpui_kit::component::Sizable;
@@ -204,10 +205,11 @@ pub(super) fn tree_search_query(text: &str) -> Option<String> {
     (!query.is_empty()).then_some(query)
 }
 
-/// Whether a name contains the search query. `query` is already lower-cased by
-/// [`tree_search_query`]; the name is folded here.
+/// Whether a name matches the search query, ignoring word separators (`asn detail` and
+/// `asndetail` both find `asn_detail`). `query` is already lower-cased by
+/// [`tree_search_query`]; the matcher folds both sides.
 fn tree_search_matches(query: &str, name: &str) -> bool {
-    name.to_lowercase().contains(query)
+    name_search_matches(query, name)
 }
 
 /// Whether a table row matches the search: its bare name, its schema-qualified catalog name
@@ -4834,6 +4836,25 @@ mod nav_tests {
         let query = tree_search_query("shop.users").unwrap();
         assert!(table_search_matches(&query, &plain, "shop"));
         let query = tree_search_query("archive.users").unwrap();
+        assert!(!table_search_matches(&query, &plain, "shop"));
+    }
+
+    #[test]
+    fn word_separators_in_a_search_are_interchangeable() {
+        let plain = table("asn_detail", rustgrid_core::ObjectKind::Table);
+        for text in ["asn detail", "asndetail", "asn_detail", "ASN DETAIL"] {
+            let query = tree_search_query(text).unwrap();
+            assert!(
+                table_search_matches(&query, &plain, "shop"),
+                "{text:?} should find asn_detail"
+            );
+        }
+        // Qualified paths match with spaces or without separators at all.
+        let qualified = table("dbo.asn_detail", rustgrid_core::ObjectKind::Table);
+        let query = tree_search_query("shop dbo asn detail").unwrap();
+        assert!(table_search_matches(&query, &qualified, "shop"));
+        // Word order still matters: `detail asn` is not `asn detail`.
+        let query = tree_search_query("detail asn").unwrap();
         assert!(!table_search_matches(&query, &plain, "shop"));
     }
 

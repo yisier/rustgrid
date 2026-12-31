@@ -3585,6 +3585,7 @@ mod info_pane;
 mod keymap;
 pub(crate) mod line_edit;
 mod list_ops;
+mod name_search;
 mod object_columns;
 mod objects;
 mod options;

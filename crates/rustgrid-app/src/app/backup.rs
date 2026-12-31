@@ -11,6 +11,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 
 use super::info_pane::info_panel;
+use super::name_search::name_search_matches;
 use super::*;
 use gpui_kit::base::SelectableText;
 use rustgrid_backup::BackupManifest;
@@ -4621,11 +4622,11 @@ pub(super) enum ObjectPickerAction {
     Dump,
 }
 
-/// Whether the object list's search shows this entry: a case-insensitive substring of its name, or
-/// the whole list while the box is empty.
+/// Whether the object list's search shows this entry: a case-insensitive match on its name
+/// ignoring word separators (`asn detail` and `asndetail` both find `asn_detail`), or the whole
+/// list while the box is empty.
 pub(super) fn backup_object_visible(entry: &BackupObjectEntry, search: &str) -> bool {
-    let needle = search.trim().to_lowercase();
-    needle.is_empty() || entry.name.to_lowercase().contains(&needle)
+    name_search_matches(search, &entry.name)
 }
 
 /// 全选 / 取消全选 over the entries the search currently shows, so the buttons never change a box

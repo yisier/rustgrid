@@ -36,6 +36,7 @@ use rustgrid_core::{
 use futures_util::StreamExt;
 
 use super::backup::{format_count, format_hms, now_timestamp};
+use super::name_search::NameSearch;
 use super::table_transfer::{
     RowCopyError, copy_table_rows, create_table_from_source, in_schema, is_oracle_lob, schema_of,
     skip_write_columns, target_table_name,
@@ -674,12 +675,12 @@ impl SyncState {
     /// The table indices the list shows: the search filter plus 隐藏一致. The inspector selection
     /// is reconciled separately by [`SyncState::keep_selection_visible`].
     fn visible_indices(&self, mode: SyncMode, same_engine: bool, hide_same: bool) -> Vec<usize> {
-        let needle = self.search.trim().to_lowercase();
+        let search = NameSearch::new(&self.search);
         self.tables
             .iter()
             .enumerate()
             .filter(|(_index, table)| {
-                if !needle.is_empty() && !table.name.to_lowercase().contains(&needle) {
+                if !search.matches(&table.name) {
                     return false;
                 }
                 if !hide_same {

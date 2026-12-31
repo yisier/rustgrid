@@ -1,4 +1,5 @@
 use super::backup::reveal_in_file_manager;
+use super::name_search::NameSearch;
 use super::*;
 
 /// The connection material a group run needs, snapshotted when Run is pressed (the group's live
@@ -3003,17 +3004,11 @@ impl AppView {
     /// The in-scope query files filtered by `search`, ordered by the Queries 详细列表's current
     /// sort. Returns indices into `query_files`.
     pub(super) fn sorted_visible_query_files(&self, cx: &App, search: &str) -> Vec<usize> {
-        let needle = search.trim().to_lowercase();
+        let search = NameSearch::new(search);
         let mut indices: Vec<usize> = self
             .visible_query_files(cx)
             .into_iter()
-            .filter(|index| {
-                needle.is_empty()
-                    || self.query_files[*index]
-                        .name
-                        .to_lowercase()
-                        .contains(&needle)
-            })
+            .filter(|index| search.matches(&self.query_files[*index].name))
             .collect();
         let sort = self.query_sort;
         indices.sort_by(|&a, &b| {
