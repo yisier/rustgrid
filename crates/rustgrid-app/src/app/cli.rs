@@ -753,6 +753,10 @@ impl AppView {
                     .bg(rgb(theme.dialog_bg))
                     .shadow(ui::dialog_shadow())
                     .p_1()
+                    // The popup's padding/border area also owns wheel input, not the console.
+                    .on_scroll(cx.listener(|_this, _event: &ScrollEvent, _window, cx| {
+                        cx.stop_propagation();
+                    }))
                     .child(
                         div()
                             .relative()
@@ -1396,6 +1400,118 @@ mod tests {
         });
         drop(tokio);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui_kit::test]
+    fn completion_popup_scroll_stays_inside_the_popup(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext, VisualTestContext, point, size};
+        use rustgrid_core::{ConnectionProfile, DriverId, DriverRegistry};
+        use rustgrid_postgresql::PostgresDriver;
+        use std::sync::Arc;
+
+        let path = std::env::temp_dir().join(format!(
+            "rustgrid-cli-completion-scroll-{}-{}",
+            std::process::id(),
+            crate::form::now_nanos()
+        ));
+        let config = Arc::new(ConfigStore::with_root(&path));
+        let mut registry = DriverRegistry::new();
+        registry.register(Arc::new(PostgresDriver::new()));
+        let app = cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.new(|cx| AppView::new(Arc::new(registry), config, Arc::new(Runtime::new()), cx))
+        });
+        let query_id = 17;
+        let input = app.update(cx, |app, cx| {
+            app.connections.push(ConnectionNode {
+                profile: ConnectionProfile {
+                    id: "cli-test".into(),
+                    name: "cli-test".into(),
+                    driver: DriverId::new("postgresql"),
+                    host: "localhost".into(),
+                    port: 5432,
+                    username: "postgres".into(),
+                    database: Some("appdb".into()),
+                    options: Default::default(),
+                    settings: Default::default(),
+                },
+                password: None,
+                password_saved: false,
+                status: ConnectionStatus::Disconnected,
+                databases: Loadable::Loaded(Vec::new()),
+                expanded: true,
+            });
+            {
+                let mut catalog = app.completion_catalog.write().expect("catalog lock");
+                catalog.tables.insert(
+                    (0, "appdb".to_string()),
+                    (0..20).map(|index| format!("orders_{index:02}")).collect(),
+                );
+            }
+            let input = app.new_cli_input(query_id, cx);
+            let lines: Vec<String> = (0..80).map(|index| format!("row {index}")).collect();
+            let mut tab = QueryTab::new(query_id);
+            tab.connection_index = Some(0);
+            tab.database = Some("appdb".to_string());
+            tab.cli = Some(CliTabState::new(lines));
+            app.queries.push(tab);
+            app.active_query = Some(0);
+            app.cli_inputs.insert(query_id, input.clone());
+            input
+        });
+        let (handle, _) = crate::app::open_test_window(cx, size(px(800.), px(500.)), app.clone());
+        let mut cx = VisualTestContext::from_window(handle, cx);
+        let draw = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        draw(&mut cx);
+        cx.update(|window, cx| {
+            input.update(cx, |input, cx| input.focus_state(window, cx));
+            let _ = window.draw(cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_input("SELECT * FROM ");
+        draw(&mut cx);
+        cx.simulate_keystrokes("tab");
+        draw(&mut cx);
+        draw(&mut cx);
+        cx.update(|_window, cx| {
+            let cli = app.read(cx).queries[0].cli.as_ref().unwrap();
+            let slightly_above_bottom = -cli.scroll.max_offset().y + px(40.0);
+            cli.scroll.set_offset(point(px(0.0), slightly_above_bottom));
+        });
+        draw(&mut cx);
+        let (popup_center, list_max, outer_before) = cx.update(|_window, cx| {
+            let cli = app.read(cx).queries[0].cli.as_ref().unwrap();
+            (
+                cli.completion_scroll.bounds().center(),
+                cli.completion_scroll.max_offset().y,
+                cli.scroll.offset().y,
+            )
+        });
+        assert!(list_max > px(0.0), "popup list must be scrollable");
+        cx.simulate_mouse_move(popup_center, None, gpui::Modifiers::default());
+        cx.simulate_event(gpui::ScrollEvent {
+            position: popup_center,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-40.0))),
+            ..Default::default()
+        });
+        draw(&mut cx);
+        cx.update(|_window, cx| {
+            let cli = app.read(cx).queries[0].cli.as_ref().unwrap();
+            assert!(
+                cli.completion_scroll.offset().y < px(0.0),
+                "the popup list should scroll under the wheel"
+            );
+            assert_eq!(
+                cli.scroll.offset().y,
+                outer_before,
+                "scrolling the popup must not move the console scrollback"
+            );
+        });
+        let _ = std::fs::remove_dir_all(path);
     }
 
     #[gpui_kit::test]
