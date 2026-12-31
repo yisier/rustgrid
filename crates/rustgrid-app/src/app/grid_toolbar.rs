@@ -624,36 +624,45 @@ impl GridView {
     ) -> impl IntoElement {
         let theme = self.theme;
         let dark = theme.is_dark();
-        let (bg, border, fg, hover_bg, hover_fg) = if primary {
+        let (bg, border, fg) = if primary {
             let on_primary = if dark { theme.window_bg } else { 0xffffff };
-            let hover_bg = if dark { theme.button_hover_bg } else { 0x27272a };
-            (theme.primary, theme.primary, on_primary, hover_bg, on_primary)
+            (theme.primary, theme.primary, on_primary)
         } else {
-            let hover_bg = if dark { theme.button_hover_bg } else { theme.tree_hover_bg };
-            (theme.input_bg, theme.border, theme.text_muted, hover_bg, theme.text)
+            (theme.input_bg, theme.border, theme.text_muted)
         };
-        div()
+        let button = div()
             .id(id)
             .flex()
             .flex_row()
             .items_center()
             .gap_1()
-            .px_2()
+            .px_1()
             .h(px(20.0))
-            .rounded(px(5.0))
+            .rounded(px(6.0))
             .border_1()
             .border_color(rgb(border))
             .bg(rgb(bg))
             .cursor_pointer()
             .text_size(px(12.0))
-            .text_color(rgb(fg))
-            .hover(move |style| style.bg(rgb(hover_bg)).text_color(rgb(hover_fg)))
+            .text_color(rgb(fg));
+        // Match the connection dialog's footer buttons: the primary action fades slightly on
+        // hover, while the secondary button switches to the shared button hover fill.
+        let button = if primary {
+            button.hover(move |style| style.opacity(0.9))
+        } else {
+            button.hover(move |style| {
+                style
+                    .bg(rgb(theme.button_hover_bg))
+                    .text_color(rgb(theme.text))
+            })
+        };
+        button
             .on_click(cx.listener(move |this, _event, _window, cx| action(this, cx)))
             .child(
                 svg()
                     .path(icon)
-                    .w(px(13.0))
-                    .h(px(13.0))
+                    .w(px(12.0))
+                    .h(px(12.0))
                     .flex_none()
                     .text_color(rgb(fg)),
             )
