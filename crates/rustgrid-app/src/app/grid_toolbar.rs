@@ -610,58 +610,78 @@ impl GridView {
             )
     }
 
-    pub(super) fn sort_apply_button(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    /// One floating-panel action button (筛选/排序面板的 应用/清空). 主按钮 uses the app's solid
+    /// `primary` fill with inverted text (black on light, white on dark); 次按钮 is an outlined
+    /// button on `input_bg`, matching `ui::popup_button` used by the other popovers.
+    fn panel_action_button(
+        &self,
+        id: &'static str,
+        icon: &'static str,
+        label: String,
+        primary: bool,
+        cx: &mut Context<'_, Self>,
+        action: impl Fn(&mut Self, &mut Context<'_, Self>) + 'static,
+    ) -> impl IntoElement {
         let theme = self.theme;
+        let dark = theme.is_dark();
+        let (bg, border, fg, hover_bg, hover_fg) = if primary {
+            let on_primary = if dark { theme.window_bg } else { 0xffffff };
+            let hover_bg = if dark { theme.button_hover_bg } else { 0x27272a };
+            (theme.primary, theme.primary, on_primary, hover_bg, on_primary)
+        } else {
+            let hover_bg = if dark { theme.button_hover_bg } else { theme.tree_hover_bg };
+            (theme.input_bg, theme.border, theme.text_muted, hover_bg, theme.text)
+        };
         div()
-            .id("sort-apply")
+            .id(id)
             .flex()
             .flex_row()
             .items_center()
             .gap_1()
             .px_2()
             .h(px(20.0))
+            .rounded(px(5.0))
+            .border_1()
+            .border_color(rgb(border))
+            .bg(rgb(bg))
             .cursor_pointer()
             .text_size(px(12.0))
-            .text_color(rgb(theme.text))
-            .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
-            .on_click(cx.listener(|this, _event, _window, cx| this.sort_apply(cx)))
+            .text_color(rgb(fg))
+            .hover(move |style| style.bg(rgb(hover_bg)).text_color(rgb(hover_fg)))
+            .on_click(cx.listener(move |this, _event, _window, cx| action(this, cx)))
             .child(
                 svg()
-                    .path("icons/check.svg")
+                    .path(icon)
                     .w(px(13.0))
                     .h(px(13.0))
                     .flex_none()
-                    .text_color(rgb(theme.text_muted)),
+                    .text_color(rgb(fg)),
             )
-            .child(t!("grid.apply").to_string())
+            .child(label)
+    }
+
+    pub(super) fn sort_apply_button(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.panel_action_button(
+            "sort-apply",
+            "icons/check.svg",
+            t!("grid.apply").to_string(),
+            true,
+            cx,
+            |this, cx| this.sort_apply(cx),
+        )
     }
 
     /// The sort panel's 清空: drop every rule and apply the empty sort. Same control and label as
     /// the filter builder's 清空.
     fn sort_clear_button(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let theme = self.theme;
-        div()
-            .id("sort-clear")
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .h(px(20.0))
-            .cursor_pointer()
-            .text_size(px(12.0))
-            .text_color(rgb(theme.text_muted))
-            .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
-            .on_click(cx.listener(|this, _event, _window, cx| this.sort_clear(cx)))
-            .child(
-                svg()
-                    .path("icons/cross.svg")
-                    .w(px(12.0))
-                    .h(px(12.0))
-                    .flex_none()
-                    .text_color(rgb(theme.text_muted)),
-            )
-            .child(t!("grid.filter_clear").to_string())
+        self.panel_action_button(
+            "sort-clear",
+            "icons/cross.svg",
+            t!("grid.filter_clear").to_string(),
+            false,
+            cx,
+            |this, cx| this.sort_clear(cx),
+        )
     }
 
     pub(super) fn render_filter_panel(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
@@ -1607,56 +1627,26 @@ impl GridView {
     }
 
     fn filter_apply_button(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let theme = self.theme;
-        div()
-            .id("filter-apply")
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .h(px(20.0))
-            .cursor_pointer()
-            .text_size(px(12.0))
-            .text_color(rgb(theme.text))
-            .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
-            .on_click(cx.listener(|this, _event, _window, cx| this.filter_apply(cx)))
-            .child(
-                svg()
-                    .path("icons/check.svg")
-                    .w(px(13.0))
-                    .h(px(13.0))
-                    .flex_none()
-                    .text_color(rgb(theme.text_muted)),
-            )
-            .child(t!("grid.apply").to_string())
+        self.panel_action_button(
+            "filter-apply",
+            "icons/check.svg",
+            t!("grid.apply").to_string(),
+            true,
+            cx,
+            |this, cx| this.filter_apply(cx),
+        )
     }
 
     /// The filter panel's 清空: drop every condition and apply the empty filter.
     fn filter_clear_button(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let theme = self.theme;
-        div()
-            .id("filter-clear")
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .h(px(20.0))
-            .cursor_pointer()
-            .text_size(px(12.0))
-            .text_color(rgb(theme.text_muted))
-            .hover(move |style| style.bg(rgb(theme.tree_hover_bg)))
-            .on_click(cx.listener(|this, _event, _window, cx| this.filter_clear(cx)))
-            .child(
-                svg()
-                    .path("icons/cross.svg")
-                    .w(px(12.0))
-                    .h(px(12.0))
-                    .flex_none()
-                    .text_color(rgb(theme.text_muted)),
-            )
-            .child(t!("grid.filter_clear").to_string())
+        self.panel_action_button(
+            "filter-clear",
+            "icons/cross.svg",
+            t!("grid.filter_clear").to_string(),
+            false,
+            cx,
+            |this, cx| this.filter_clear(cx),
+        )
     }
 
     pub(super) fn render_grid_controls(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
