@@ -15,7 +15,7 @@ const CURRENT_VERSION: u32 = 3;
 /// loading one drops that old default (a value the user chose differently is kept).
 const DROP_OLD_QUERY_TIMEOUT_BEFORE: u32 = 3;
 const PROFILES_FILE: &str = "connections.json";
-const SETTINGS_VERSION: u32 = 23;
+const SETTINGS_VERSION: u32 = 24;
 const SETTINGS_FILE: &str = "settings.json";
 /// The settings version that introduced 保留对象搜索 as a deliberate choice. Files written before
 /// it kept the old `false` default, so loading turns the switch on once; a file that version or
@@ -305,6 +305,8 @@ pub enum GroupEntry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SettingsFile {
     version: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    recent_sql_files: Vec<PathBuf>,
     #[serde(default)]
     theme: ThemeSetting,
     #[serde(default)]
@@ -505,6 +507,7 @@ fn default_max_statements() -> u32 {
 
 #[derive(Debug, Clone)]
 pub struct AppSettings {
+    pub recent_sql_files: Vec<PathBuf>,
     pub theme: ThemeSetting,
     pub language: LanguageSetting,
     pub show_info_pane: bool,
@@ -588,6 +591,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            recent_sql_files: Vec::new(),
             theme: ThemeSetting::default(),
             language: LanguageSetting::default(),
             show_info_pane: false,
@@ -1039,6 +1043,7 @@ impl ConfigStore {
         let contents = fs::read_to_string(path)?;
         let file: SettingsFile = serde_json::from_str(&contents)?;
         Ok(AppSettings {
+            recent_sql_files: file.recent_sql_files,
             theme: file.theme,
             language: file.language,
             show_info_pane: file.show_info_pane,
@@ -1088,6 +1093,7 @@ impl ConfigStore {
         fs::create_dir_all(&self.root)?;
         let file = SettingsFile {
             version: SETTINGS_VERSION,
+            recent_sql_files: settings.recent_sql_files.clone(),
             theme: settings.theme,
             language: settings.language,
             show_info_pane: settings.show_info_pane,
@@ -1642,6 +1648,24 @@ mod tests {
         assert_eq!(chosen.update_source.value(), "cnb");
         assert_eq!(UpdateSource::from_value("cnb"), UpdateSource::Cnb);
         assert_eq!(UpdateSource::from_value("nonsense"), UpdateSource::Github);
+    }
+
+    #[test]
+    fn recent_sql_files_default_and_round_trip() {
+        let older: SettingsFile = serde_json::from_str(r#"{ "version": 23 }"#).unwrap();
+        assert!(older.recent_sql_files.is_empty());
+        let dir = temp_dir("recent-sql-files");
+        let store = ConfigStore::with_root(&dir);
+        let settings = AppSettings {
+            recent_sql_files: vec![PathBuf::from("first.sql"), PathBuf::from("second.sql")],
+            ..AppSettings::default()
+        };
+        store.save_settings(&settings).unwrap();
+        assert_eq!(
+            store.load_settings().unwrap().recent_sql_files,
+            settings.recent_sql_files
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

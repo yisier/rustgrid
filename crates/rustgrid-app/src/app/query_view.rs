@@ -64,6 +64,31 @@ impl AppView {
             .items_center()
             .gap_0p5()
             .flex_none()
+            .child(self.query_tool_button(
+                "query-open",
+                "icons/folder-open.svg",
+                t!("query.open_file").to_string(),
+                theme.text,
+                theme.text,
+                true,
+                cx.listener(|this, _event, _window, cx| this.begin_open_query(cx)),
+            ))
+            .child(self.query_tool_button(
+                "query-recent",
+                "icons/clock.svg",
+                t!("query.recent_files").to_string(),
+                theme.text,
+                theme.text,
+                !self.recent_sql_files.is_empty(),
+                cx.listener(|this, _event, window, cx| {
+                    this.refresh_query_files(cx);
+                    this.context_menu = Some(ContextMenu {
+                        target: ContextTarget::RecentSqlFiles,
+                        position: window.mouse_position(),
+                    });
+                    cx.notify();
+                }),
+            ))
             .child(
                 self.query_tool_button(
                     "query-save",

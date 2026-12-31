@@ -118,6 +118,19 @@ impl AppView {
         let os = cx.platform_info().os;
 
         match target {
+            ContextTarget::RecentSqlFiles => {
+                for path in &self.recent_sql_files {
+                    let path = path.clone();
+                    let label = self.recent_sql_label(&path);
+                    items = items.child(self.context_item(
+                        "recent-sql-file",
+                        label,
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.open_recent_sql_file(path.clone(), cx);
+                        }),
+                    ));
+                }
+            }
             ContextTarget::Connection(index) => {
                 let index = *index;
                 let status = self.connections.get(index).map(|node| &node.status);

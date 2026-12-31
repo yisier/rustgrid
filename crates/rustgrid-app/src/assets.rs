@@ -96,6 +96,7 @@ impl AssetSource for Assets {
             "icons/moon.svg" => Some(include_bytes!("../assets/icons/moon.svg")),
             "icons/monitor.svg" => Some(include_bytes!("../assets/icons/monitor.svg")),
             "icons/folder.svg" => Some(include_bytes!("../assets/icons/folder.svg")),
+            "icons/folder-open.svg" => Some(include_bytes!("../assets/icons/folder-open.svg")),
             "icons/search.svg" => Some(include_bytes!("../assets/icons/search.svg")),
             "icons/whole-word.svg" => Some(include_bytes!("../assets/icons/whole-word.svg")),
             "icons/replace-all.svg" => Some(include_bytes!("../assets/icons/replace-all.svg")),
