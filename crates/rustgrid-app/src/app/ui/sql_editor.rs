@@ -1104,11 +1104,14 @@ mod tests {
             selected.contains("CREATE TABLE"),
             "a drag over the preview should select the script, selected {selected:?}"
         );
-        cx.simulate_keystrokes("ctrl-c");
+        cx.simulate_keystrokes("secondary-c");
         let copied = cx
             .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
             .unwrap_or_default();
-        assert_eq!(copied, selected, "Ctrl+C should copy the selected script");
+        assert_eq!(
+            copied, selected,
+            "Ctrl/Cmd+C should copy the selected script"
+        );
     }
 
     /// Issue #152: double-clicking Chinese text in the SQL editor must select the whole run of
