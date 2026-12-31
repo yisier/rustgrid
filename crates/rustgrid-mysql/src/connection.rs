@@ -47,6 +47,9 @@ pub struct MysqlConnection {
     /// `information_schema` query. Once seen, every database-scoped statement selects its
     /// database on the session first (`USE`).
     needs_database: Arc<AtomicBool>,
+    /// `true` once the server was identified as MyCat: SQL sent on the connection is rewritten
+    /// to avoid MyCat's DDL table-name parser and schema-qualifier limitations (issue #160).
+    mycat: Arc<AtomicBool>,
     /// `true` once a catalog query was rejected because the server (or the account) has no usable
     /// `INFORMATION_SCHEMA`: MySQL-compatible middlewares such as OceanBase/MyCat and a few
     /// restricted cloud accounts answer `1049 Unknown database 'information_schema'` (issue #91).
@@ -69,12 +72,14 @@ pub struct MysqlConnection {
 }
 
 impl MysqlConnection {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         pool: MySqlPool,
         engine: Engine,
         tunnel: Option<rustgrid_tunnel::Tunnel>,
         text_protocol: Arc<AtomicBool>,
         needs_database: Arc<AtomicBool>,
+        mycat: Arc<AtomicBool>,
         legacy_catalog: Arc<AtomicBool>,
         query_timeout: Option<u64>,
     ) -> Self {
@@ -85,6 +90,7 @@ impl MysqlConnection {
             referential_constraints: AtomicBool::new(true),
             text_protocol,
             needs_database,
+            mycat,
             catalog_via_show: AtomicBool::new(false),
             legacy_catalog,
             _tunnel: tunnel,
@@ -112,8 +118,33 @@ impl MysqlConnection {
     /// selected` to metadata and DDL statements.
     fn mark_text_protocol_for(&self, error: &sqlx::Error) {
         self.text_protocol.store(true, Ordering::Relaxed);
-        if is_mycat_prepare_unsupported(error) || !is_prepare_unsupported_error(error) {
+        if is_mycat_prepare_unsupported(error) {
+            self.mark_mycat();
+        } else if !is_prepare_unsupported_error(error) {
             self.mark_needs_database();
+        }
+    }
+
+    /// Whether the server is MyCat (detected from its greeting/version or from its
+    /// `Prepare unsupported!` reply).
+    fn mycat(&self) -> bool {
+        self.mycat.load(Ordering::Relaxed)
+    }
+
+    fn mark_mycat(&self) {
+        self.mycat.store(true, Ordering::Relaxed);
+        self.needs_database.store(true, Ordering::Relaxed);
+        self.text_protocol.store(true, Ordering::Relaxed);
+    }
+
+    /// Rewrite SQL for MyCat's parser: collapse whitespace outside literals/comments and drop
+    /// the selected logical schema qualifier. Every path that sends user-visible SQL or DDL
+    /// passes through this when [`Self::mycat`] is set.
+    fn sql_for_server(&self, database: Option<&str>, sql: &str) -> String {
+        if self.mycat() {
+            mycat_sql(sql, database)
+        } else {
+            sql.to_string()
         }
     }
 
@@ -348,7 +379,7 @@ impl MysqlConnection {
                 // MyCat is a proxy: select the database on this pinned session before the text
                 // retry, and remember it for later checkouts (otherwise metadata/DDL answers
                 // `3000 No MyCAT Database selected`).
-                self.mark_needs_database();
+                self.mark_mycat();
                 connection.select_database(database).await?;
             }
             let values: Vec<BoundValue> = binds.iter().map(|bind| BoundValue::Text(bind)).collect();
@@ -421,7 +452,7 @@ impl MysqlConnection {
                     // for the rest of the pool (issue #62). MyCat needs a current database first.
                     self.text_protocol.store(true, Ordering::Relaxed);
                     if is_mycat_prepare_unsupported(&error) {
-                        self.mark_needs_database();
+                        self.mark_mycat();
                         connection
                             .select_database(database)
                             .await
@@ -496,7 +527,7 @@ impl MysqlConnection {
                 Err(error) if is_prepare_unsupported_error(&error) => {
                     self.text_protocol.store(true, Ordering::Relaxed);
                     if is_mycat_prepare_unsupported(&error) {
-                        self.mark_needs_database();
+                        self.mark_mycat();
                         if !database.is_empty() {
                             connection
                                 .select_database(database)
@@ -613,7 +644,10 @@ impl MysqlConnection {
         connection: &mut MySqlConnection,
         database: &str,
     ) -> Result<Vec<TableInfo>> {
-        let sql = if self.needs_database() {
+        // MyCat keeps the qualified form used before the early MyCat detection was added:
+        // an unqualified SHOW FULL TABLES broadcasts across its dataNodes and can return the
+        // same table more than once. The duplicate filter below remains as a fallback.
+        let sql = if self.needs_database() && !self.mycat() {
             "SHOW FULL TABLES".to_string()
         } else {
             format!("SHOW FULL TABLES FROM {}", quote_identifier(database))
@@ -621,8 +655,14 @@ impl MysqlConnection {
         let rows = self.text_rows(connection, database, sql).await?;
 
         let mut tables = Vec::with_capacity(rows.len());
+        let mut seen = std::collections::HashSet::new();
         for row in rows {
             let name: String = row.try_get(0).map_err(map_query_error)?;
+            // MyCat can route `SHOW FULL TABLES` to several dataNodes and return the same table
+            // row more than once; the tree lists objects by name, so keep the first occurrence.
+            if !seen.insert(name.clone()) {
+                continue;
+            }
             let table_type: String = row.try_get(1).map_err(map_query_error)?;
             let kind = if table_type.eq_ignore_ascii_case("VIEW") {
                 ObjectKind::View
@@ -789,6 +829,7 @@ impl MysqlConnection {
         };
         let rows = self.text_rows(connection, database, sql).await?;
         let mut statuses = Vec::with_capacity(rows.len());
+        let mut seen = std::collections::HashSet::new();
         for row in &rows {
             let columns = columns_from_row(row);
             let values: Vec<CellValue> = (0..columns.len())
@@ -802,6 +843,9 @@ impl MysqlConnection {
             else {
                 continue;
             };
+            if !seen.insert(name.clone()) {
+                continue;
+            }
             statuses.push((name, table_status_from(&columns, &values)));
         }
         Ok(statuses)
@@ -981,16 +1025,30 @@ impl MysqlConnection {
 /// `USE` in effect for every statement in the run.
 struct MySqlScriptSession {
     connection: PoolConnection<MySql>,
+    mycat: bool,
+    schema: Option<String>,
+}
+
+impl MySqlScriptSession {
+    fn sql_for_server(&self, sql: &str) -> String {
+        if self.mycat {
+            mycat_sql(sql, self.schema.as_deref())
+        } else {
+            sql.to_string()
+        }
+    }
 }
 
 #[async_trait]
 impl ScriptSession for MySqlScriptSession {
     async fn execute(&mut self, sql: &str) -> Result<QueryResult> {
-        execute_one(&mut self.connection, sql).await
+        let sql = self.sql_for_server(sql);
+        execute_one(&mut self.connection, &sql).await
     }
 
     async fn execute_many(&mut self, sql: &str) -> Result<Vec<QueryResult>> {
-        fetch_results(&mut self.connection, sql).await
+        let sql = self.sql_for_server(sql);
+        fetch_results(&mut self.connection, &sql).await
     }
 }
 
@@ -1019,7 +1077,11 @@ impl Connection for MysqlConnection {
                 .await
                 .map_err(map_query_error)?;
         }
-        Ok(Some(Box::new(MySqlScriptSession { connection })))
+        Ok(Some(Box::new(MySqlScriptSession {
+            connection,
+            mycat: self.mycat(),
+            schema: database.map(str::to_string),
+        })))
     }
 
     async fn list_databases(&self) -> Result<Vec<DatabaseInfo>> {
@@ -1253,7 +1315,7 @@ impl Connection for MysqlConnection {
                 Err(error) if is_prepare_unsupported_error(&error) => {
                     self.text_protocol.store(true, Ordering::Relaxed);
                     if is_mycat_prepare_unsupported(&error) {
-                        self.mark_needs_database();
+                        self.mark_mycat();
                         connection
                             .select_database(database)
                             .await
@@ -1434,7 +1496,7 @@ impl Connection for MysqlConnection {
                     Ok(_) => {}
                     Err(error) if is_prepare_unsupported_error(&error) => {
                         if is_mycat_prepare_unsupported(&error) {
-                            self.mark_needs_database();
+                            self.mark_mycat();
                         }
                         retry_text = true;
                         break;
@@ -1515,7 +1577,7 @@ impl Connection for MysqlConnection {
                         Ok(_) => {}
                         Err(error) if is_prepare_unsupported_error(&error) => {
                             if is_mycat_prepare_unsupported(&error) {
-                                self.mark_needs_database();
+                                self.mark_mycat();
                             }
                             retry_text = true;
                             break;
@@ -1546,7 +1608,7 @@ impl Connection for MysqlConnection {
                     Ok(_) => {}
                     Err(error) if is_prepare_unsupported_error(&error) => {
                         if is_mycat_prepare_unsupported(&error) {
-                            self.mark_needs_database();
+                            self.mark_mycat();
                         }
                         retry_text = true;
                         break;
@@ -1647,7 +1709,7 @@ impl Connection for MysqlConnection {
                     Ok(_) => {}
                     Err(error) if is_prepare_unsupported_error(&error) => {
                         if is_mycat_prepare_unsupported(&error) {
-                            self.mark_needs_database();
+                            self.mark_mycat();
                         }
                         retry_text = true;
                         break;
@@ -1677,7 +1739,7 @@ impl Connection for MysqlConnection {
                 .map_err(map_query_error)?;
         }
 
-        execute_one(&mut connection, sql).await
+        execute_one(&mut connection, &self.sql_for_server(database, sql)).await
     }
 
     async fn execute_query_many(
@@ -1694,7 +1756,7 @@ impl Connection for MysqlConnection {
                 .map_err(map_query_error)?;
         }
 
-        fetch_results(&mut connection, sql).await
+        fetch_results(&mut connection, &self.sql_for_server(database, sql)).await
     }
 
     async fn create_database(&self, name: &str, options: &DatabaseOptions) -> Result<()> {
@@ -2640,7 +2702,8 @@ impl Connection for MysqlConnection {
         original: Option<&TableSchema>,
         modified: &TableSchema,
     ) -> String {
-        schema_sql(self.engine, database, table, original, modified)
+        let sql = schema_sql(self.engine, database, table, original, modified);
+        self.sql_for_server(Some(database), &sql)
     }
 
     fn table_schema_trigger_sql(
@@ -2651,6 +2714,9 @@ impl Connection for MysqlConnection {
         modified: &TableSchema,
     ) -> Vec<String> {
         trigger_sql(database, table, original, modified)
+            .into_iter()
+            .map(|sql| self.sql_for_server(Some(database), &sql))
+            .collect()
     }
 
     async fn close(&self) -> Result<()> {
@@ -4204,6 +4270,192 @@ fn bound_text_literal(value: &str) -> String {
     out
 }
 
+/// Rewrite SQL for MyCat's parser.
+///
+/// MyCat 1.5.x/1.6.x routes DDL by extracting the table name up to the first ASCII space, so a
+/// newline directly after the table name stays part of the name and the lookup fails with
+/// `op table not in schema`. It also only strips a `schema.` qualifier when `checkSQLschema` is
+/// enabled, while the logical schema name is usually different from the physical database name.
+/// Collapse whitespace outside literals/comments to single spaces (semantically neutral in MySQL)
+/// and drop the selected logical schema qualifier from table references.
+fn mycat_sql(sql: &str, schema: Option<&str>) -> String {
+    let bytes = sql.as_bytes();
+    let schema = schema.filter(|value| !value.is_empty());
+    let mut out = String::with_capacity(sql.len());
+    let mut index = 0;
+    let mut pending_space = false;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte.is_ascii_whitespace() {
+            pending_space = true;
+            index += 1;
+            continue;
+        }
+        if byte == b'/' && bytes.get(index + 1) == Some(&b'*') {
+            let end = sql[index + 2..]
+                .find("*/")
+                .map(|offset| index + 2 + offset + 2)
+                .unwrap_or(bytes.len());
+            flush_space(&mut out, &mut pending_space);
+            out.push_str(&sql[index..end]);
+            pending_space = true;
+            index = end;
+            continue;
+        }
+        if byte == b'#'
+            || (byte == b'-'
+                && bytes.get(index + 1) == Some(&b'-')
+                && is_line_comment_start(bytes, index + 2))
+        {
+            let end = bytes[index..]
+                .iter()
+                .position(|candidate| *candidate == b'\n' || *candidate == b'\r')
+                .map(|offset| index + offset)
+                .unwrap_or(bytes.len());
+            flush_space(&mut out, &mut pending_space);
+            out.push_str(&sql[index..end]);
+            if end < bytes.len() {
+                index = if bytes[end] == b'\r' && bytes.get(end + 1) == Some(&b'\n') {
+                    end + 2
+                } else {
+                    end + 1
+                };
+                // Keep the newline that terminates the comment; it also separates the next token.
+                out.push('\n');
+                pending_space = false;
+            } else {
+                index = end;
+                pending_space = false;
+            }
+            continue;
+        }
+        if byte == b'\'' || byte == b'"' {
+            let end = quoted_literal_end(bytes, index);
+            flush_space(&mut out, &mut pending_space);
+            out.push_str(&sql[index..end]);
+            index = end;
+            continue;
+        }
+        if byte == b'`' {
+            let (end, content_end) = backtick_token(bytes, index);
+            if let Some(schema) = schema
+                && backtick_equals(&sql[index + 1..content_end], schema)
+                && let Some(next) = schema_qualifier_end(bytes, end)
+            {
+                index = next;
+                continue;
+            }
+            flush_space(&mut out, &mut pending_space);
+            out.push_str(&sql[index..end]);
+            index = end;
+            continue;
+        }
+        if is_identifier_byte(byte) {
+            let start = index;
+            index += 1;
+            while index < bytes.len() && is_identifier_byte(bytes[index]) {
+                index += 1;
+            }
+            if let Some(schema) = schema
+                && sql[start..index].eq_ignore_ascii_case(schema)
+                && let Some(next) = schema_qualifier_end(bytes, index)
+            {
+                index = next;
+                continue;
+            }
+            flush_space(&mut out, &mut pending_space);
+            out.push_str(&sql[start..index]);
+            continue;
+        }
+        flush_space(&mut out, &mut pending_space);
+        out.push(byte as char);
+        index += 1;
+    }
+    out
+}
+
+fn flush_space(out: &mut String, pending_space: &mut bool) {
+    if *pending_space && !out.is_empty() && !out.ends_with(' ') && !out.ends_with('\n') {
+        out.push(' ');
+    }
+    *pending_space = false;
+}
+
+fn is_line_comment_start(bytes: &[u8], position: usize) -> bool {
+    match bytes.get(position) {
+        None => true,
+        Some(byte) => byte.is_ascii_whitespace() || *byte < 0x20,
+    }
+}
+
+fn quoted_literal_end(bytes: &[u8], start: usize) -> usize {
+    let quote = bytes[start];
+    let mut index = start + 1;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'\\' {
+            index += 2;
+            continue;
+        }
+        if byte == quote {
+            if bytes.get(index + 1) == Some(&quote) {
+                index += 2;
+                continue;
+            }
+            return index + 1;
+        }
+        index += 1;
+    }
+    bytes.len()
+}
+
+fn backtick_token(bytes: &[u8], start: usize) -> (usize, usize) {
+    let mut index = start + 1;
+    while index < bytes.len() {
+        if bytes[index] == b'`' {
+            if bytes.get(index + 1) == Some(&b'`') {
+                index += 2;
+                continue;
+            }
+            return (index + 1, index);
+        }
+        index += 1;
+    }
+    (bytes.len(), bytes.len())
+}
+
+fn backtick_equals(content: &str, schema: &str) -> bool {
+    if content.contains("``") {
+        content.replace("``", "`").eq_ignore_ascii_case(schema)
+    } else {
+        content.eq_ignore_ascii_case(schema)
+    }
+}
+
+fn is_identifier_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' || byte >= 0x80
+}
+
+/// Position after the identifier following a `schema.` qualifier, or `None` when the dot does
+/// not introduce an identifier (for example `GRANT ... ON schema.*`).
+fn schema_qualifier_end(bytes: &[u8], position: usize) -> Option<usize> {
+    let mut index = position;
+    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+        index += 1;
+    }
+    if bytes.get(index) != Some(&b'.') {
+        return None;
+    }
+    index += 1;
+    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+        index += 1;
+    }
+    match bytes.get(index) {
+        Some(byte) if *byte == b'`' || is_identifier_byte(*byte) => Some(index),
+        _ => None,
+    }
+}
+
 /// Replace every `?` of a generated statement with the next bound value, leaving `?` inside
 /// backtick-quoted identifiers or single-quoted literals alone. Only statements built by this
 /// module are rendered here, so the placeholders are always the binds given alongside them.
@@ -4531,7 +4783,7 @@ fn is_prepare_unsupported_error(error: &sqlx::Error) -> bool {
 /// unsupported!`. Unlike OceanBase with server-side prepares disabled, MyCat is a routing proxy:
 /// without a current database selected it answers `3000 - No MyCAT Database selected` to metadata
 /// and DDL statements, so it needs the same current-database treatment as other proxies.
-fn is_mycat_prepare_unsupported(error: &sqlx::Error) -> bool {
+pub(crate) fn is_mycat_prepare_unsupported(error: &sqlx::Error) -> bool {
     let sqlx::Error::Database(database_error) = error else {
         return false;
     };
@@ -6161,6 +6413,35 @@ mod tests {
         let prepare_failed =
             sqlx::Error::Database(Box::new(FakeDatabaseError("1047 - Prepare failed")));
         assert!(!super::is_prepare_unsupported_error(&prepare_failed));
+    }
+
+    #[test]
+    fn rewrites_sql_for_mycat() {
+        // A newline directly after the table name becomes a space so MyCat's DDL router reads
+        // the table name correctly.
+        assert_eq!(
+            super::mycat_sql("ALTER TABLE `t`\n  MODIFY COLUMN `a` int;", Some("appdb")),
+            "ALTER TABLE `t` MODIFY COLUMN `a` int;"
+        );
+        // The selected logical schema qualifier is dropped, while string literals and comments
+        // are left intact.
+        assert_eq!(
+            super::mycat_sql(
+                "ALTER TABLE `appdb`.`t`\n  ADD COLUMN `c` int; -- appdb.t\nSELECT * FROM appdb.t WHERE x = 'appdb.t'",
+                Some("appdb")
+            ),
+            "ALTER TABLE `t` ADD COLUMN `c` int; -- appdb.t\nSELECT * FROM t WHERE x = 'appdb.t'"
+        );
+        // A wildcard grant target is not a table reference.
+        assert_eq!(
+            super::mycat_sql("GRANT SELECT ON appdb.* TO 'u'@'%'", Some("appdb")),
+            "GRANT SELECT ON appdb.* TO 'u'@'%'"
+        );
+        // Other schema names stay untouched.
+        assert_eq!(
+            super::mycat_sql("SELECT * FROM other_db.t", Some("appdb")),
+            "SELECT * FROM other_db.t"
+        );
     }
 }
 
