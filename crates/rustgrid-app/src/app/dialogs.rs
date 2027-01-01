@@ -81,6 +81,8 @@ impl AppView {
             Some(DialogKind::Password)
         } else if self.save_query_dialog.is_some() {
             Some(DialogKind::SaveQuery)
+        } else if self.open_query_dialog.is_some() {
+            Some(DialogKind::OpenQuery)
         } else if self.unsaved_confirm.is_some() {
             Some(DialogKind::Unsaved)
         } else if self.export_choice.is_some() {
@@ -119,6 +121,7 @@ impl AppView {
             Some(DialogKind::Collection) => self.open_collection_modal(window, cx),
             Some(DialogKind::Password) => self.open_password_prompt(window, cx),
             Some(DialogKind::SaveQuery) => self.open_save_query_dialog(window, cx),
+            Some(DialogKind::OpenQuery) => self.open_query_picker_dialog(window, cx),
             Some(DialogKind::Error) => self.open_error_dialog(window, cx),
             Some(DialogKind::Confirm) => self.open_confirm_dialog(window, cx),
             Some(DialogKind::Unsaved) => self.open_unsaved_dialog(window, cx),
@@ -986,6 +989,95 @@ impl AppView {
         });
     }
 
+    fn open_query_picker_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let app = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let footer = app.update(cx, |app, cx| {
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_end()
+                    .w_full()
+                    .gap_2()
+                    .h(px(46.0))
+                    .child(app.dialog_button(
+                        "open-query-local",
+                        t!("query.open_local").to_string(),
+                        false,
+                        cx.listener(|this, _, _, cx| this.browse_sql_file(cx)),
+                    ))
+                    .child(app.dialog_button(
+                        "open-query-cancel",
+                        t!("form.cancel").to_string(),
+                        false,
+                        cx.listener(|this, _, _, cx| this.cancel_open_query(cx)),
+                    ))
+                    .child(app.dialog_button(
+                        "open-query-ok",
+                        t!("query.open_file").to_string(),
+                        true,
+                        cx.listener(|this, _, _, cx| this.submit_open_query(cx)),
+                    ))
+                    .into_any_element()
+            });
+            let content_app = app.clone();
+            let on_close = app.downgrade();
+            dialog
+                .entrance(DIALOG_ENTRANCE)
+                .title(t!("query.open_query").to_string())
+                .w(px(460.0))
+                .centered()
+                .content(move |content, _, cx| {
+                    let body = content_app.update(cx, |app, _| {
+                        let mut body = div().flex().flex_col().gap_3().p_4();
+                        for (label, combo) in [
+                            (
+                                t!("info.connection").to_string(),
+                                app.open_connection_combo.as_ref(),
+                            ),
+                            (
+                                t!("query.schema").to_string(),
+                                app.open_database_combo.as_ref(),
+                            ),
+                            (
+                                t!("query.save_title").to_string(),
+                                app.open_query_combo.as_ref(),
+                            ),
+                        ] {
+                            let mut row = div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(div().text_size(px(12.0)).child(label));
+                            if let Some(combo) = combo {
+                                row = row.child(div().w_full().child(combo.clone()));
+                            }
+                            body = body.child(row);
+                        }
+                        if let Some(error) = app
+                            .open_query_dialog
+                            .as_ref()
+                            .and_then(|dialog| dialog.error.as_ref())
+                        {
+                            body = body.child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(app.theme.danger))
+                                    .child(error.clone()),
+                            );
+                        }
+                        body
+                    });
+                    content.child(body)
+                })
+                .footer(footer)
+                .on_close(move |_, _, cx| {
+                    let _ = on_close.update(cx, |app, cx| app.cancel_open_query(cx));
+                })
+        });
+    }
+
     /// Opens the "save query" dialog as a `Root`-managed modal. The dialog body reads its state
     /// back from `AppView` each frame, so the name field and location picker stay live.
     fn open_save_query_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -1124,6 +1216,12 @@ impl AppView {
             .w_full()
             .gap_2()
             .h(px(46.0))
+            .child(self.dialog_button(
+                "save-query-local",
+                t!("query.save_local").to_string(),
+                false,
+                cx.listener(|this, _event, _window, cx| this.save_query_locally(cx)),
+            ))
             .child(self.dialog_button(
                 "save-query-cancel",
                 t!("form.cancel").to_string(),

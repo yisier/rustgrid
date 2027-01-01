@@ -878,8 +878,7 @@ pub struct QueryTab {
     pub id: u64,
     /// The saved query name, once this tab was saved to (or opened from) the saved-query list.
     pub name: Option<String>,
-    /// The `.sql` file this tab is bound to, once it was saved (or opened from the list). While this
-    /// is set, Save overwrites the file in place instead of asking for a name and location again.
+    /// The `.sql` file this tab is bound to. Internal queries save in place; external files prompt.
     pub saved_path: Option<std::path::PathBuf>,
     pub connection_index: Option<usize>,
     pub database: Option<String>,

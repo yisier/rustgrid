@@ -9,7 +9,10 @@ The query editor is a full SQL workspace: write, format, run and keep results as
 - **New Query** (or **Ctrl+Q**) opens an editor tab. It uses the connection and database selected in the tree; both can be changed from the tab's own toolbar.
 - The connection + database pair belongs to that tab, so different tabs can target different servers.
 - A **group query** opened from a connection group runs the same SQL against every member and gives each connection its own result page.
-- Drop a `.sql` file onto the window (or pass it on the command line) to open it in a query tab bound to that file without running it. The file is decoded as UTF-8 (with or without BOM) or falls back to GB18030, and **Ctrl+S** overwrites the same file in place.
+- Drop a `.sql` file onto the window (or pass it on the command line) to open it without running it. The file is decoded as UTF-8 (with or without BOM), falling back to GB18030.
+- **Open** selects a saved query by connection, database and name; **Open Local SQL** chooses a file. **Recent Files** reopens the last ten internal or external files.
+- Recent internal queries show their name and connection / database / schema (or group) instead of their full configuration path.
+- Recent local files show the filename first, followed by its folder.
 
 ## Write and run
 
@@ -31,7 +34,8 @@ The query editor is a full SQL workspace: write, format, run and keep results as
 
 ## Save and reuse
 
-- **Ctrl+S** saves the query. An already-saved tab overwrites its file without a prompt; a new tab asks for a name and a connection / database location.
+- **Ctrl+S** saves the query. An internally saved query overwrites its file; a new query or an edited external file prompts for a name and location.
+- In the save dialog, **Save to Local File** chooses a `.sql` path instead; later saves of that external file prompt again.
 - **Queries** lists saved queries with name, connection and database columns. The list follows the tree selection: a database shows its queries, a connection shows all of its databases, and any other selection shows everything. Click a header to sort, double-click to open, **F2** to rename and the toolbar to delete.
 - Saved queries live under the configuration directory's `queries/` folder and are restored with the same connection when possible.
 
