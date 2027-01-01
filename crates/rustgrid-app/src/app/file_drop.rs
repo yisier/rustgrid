@@ -35,7 +35,7 @@ enum DroppedFile {
 /// the user meant to open the file in the query editor.
 const SQL_EXTENSION: &str = "sql";
 
-fn has_sql_extension(path: &Path) -> bool {
+pub(super) fn has_sql_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case(SQL_EXTENSION))
@@ -68,7 +68,7 @@ fn sql_file_name(path: &Path) -> String {
 
 /// Whether two paths point at the same file, tolerating Windows' case-insensitive paths and
 /// relative-vs-canonical spellings.
-fn same_path(left: &Path, right: &Path) -> bool {
+pub(super) fn same_path(left: &Path, right: &Path) -> bool {
     if left == right {
         return true;
     }
@@ -83,6 +83,12 @@ fn same_path(left: &Path, right: &Path) -> bool {
         (Ok(left), Ok(right)) => left == right,
         _ => false,
     }
+}
+
+fn remember_sql_path(paths: &mut Vec<PathBuf>, path: PathBuf) {
+    paths.retain(|existing| !same_path(existing, &path));
+    paths.insert(0, path);
+    paths.truncate(10);
 }
 
 /// Whether `path` carries one of SQLite's conventional extensions. The header is authoritative for
@@ -230,14 +236,14 @@ impl AppView {
 
     /// Open an external `.sql` file in the query editor: reuse the tab already bound to the file,
     /// otherwise open a new query tab scoped to the current connection/database and fill it with
-    /// the file's text. The tab is bound to the file (Save overwrites it in place) and starts
-    /// clean, since its text matches what is on disk.
+    /// the file's text. The tab starts clean and retains the path for session restore.
     fn open_sql_file(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
         if let Some(index) = self.queries.iter().position(|tab| {
             tab.saved_path
                 .as_deref()
                 .is_some_and(|saved| same_path(saved, &path))
         }) {
+            self.remember_sql_file(path);
             self.activate_query(index, cx);
             return;
         }
@@ -265,7 +271,7 @@ impl AppView {
             tab.sql = sql;
             tab.baseline = tab.sql.clone();
             tab.name = Some(name);
-            tab.saved_path = Some(path);
+            tab.saved_path = Some(path.clone());
             tab.caret = tab.sql.len();
             tab.anchor = tab.caret;
         }
@@ -280,7 +286,41 @@ impl AppView {
         {
             self.connect(index, cx);
         }
+        self.remember_sql_file(path);
         cx.notify();
+    }
+
+    pub(super) fn remember_sql_file(&mut self, path: PathBuf) {
+        remember_sql_path(&mut self.recent_sql_files, path);
+        self.persist_settings();
+    }
+
+    pub(super) fn browse_sql_file(&mut self, cx: &mut Context<'_, Self>) {
+        let title = t!("query.open_file").to_string();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = super::file_dialog::open_dialog(title, "SQL", &["sql"])
+                .pick_file()
+                .await
+            else {
+                return;
+            };
+            let path = handle.path().to_path_buf();
+            let _ = this.update(cx, |app, cx| {
+                if app.open_query_dialog.is_none() {
+                    return;
+                }
+                if has_sql_extension(&path) {
+                    app.cancel_open_query(cx);
+                    app.open_recent_sql_file(path, cx);
+                } else {
+                    if let Some(dialog) = app.open_query_dialog.as_mut() {
+                        dialog.error = Some(t!("file_drop.unsupported").to_string());
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Open a file already known to be a SQLite database.
@@ -571,6 +611,27 @@ impl AppView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_sql_files_are_most_recent_first_unique_and_limited() {
+        let mut paths = Vec::new();
+        for index in 0..11 {
+            remember_sql_path(&mut paths, PathBuf::from(format!("{index}.sql")));
+        }
+        assert_eq!(paths.len(), 10);
+        assert_eq!(paths[0], PathBuf::from("10.sql"));
+        assert!(!paths.contains(&PathBuf::from("0.sql")));
+        remember_sql_path(&mut paths, PathBuf::from("5.sql"));
+        assert_eq!(paths.len(), 10);
+        assert_eq!(paths[0], PathBuf::from("5.sql"));
+        assert_eq!(
+            paths
+                .iter()
+                .filter(|path| **path == PathBuf::from("5.sql"))
+                .count(),
+            1
+        );
+    }
 
     #[test]
     fn a_sqlite_header_is_recognised() {

@@ -489,6 +489,13 @@ struct SaveQueryDialog {
     error: Option<String>,
 }
 
+struct OpenQueryDialog {
+    connection: String,
+    database: String,
+    query: String,
+    error: Option<String>,
+}
+
 /// State of the "new table" name prompt, shown when saving a brand-new table designer.
 struct CreateTableDialog {
     /// `TableDesignView::id` of the designer that requested the name.
@@ -1605,6 +1612,7 @@ enum TestStatus {
 
 #[derive(Clone, PartialEq, Eq)]
 enum ContextTarget {
+    RecentSqlFiles,
     Connection(usize),
     /// A connection group in the tree (新建连接 / 删除分组 / 重命名 / 刷新).
     Group {
@@ -2534,6 +2542,7 @@ enum DialogKind {
     Collection,
     Password,
     SaveQuery,
+    OpenQuery,
     Error,
     Confirm,
     /// "Discard unsaved changes?" confirmation guarding a close/navigate action.
@@ -2867,6 +2876,7 @@ pub struct AppView {
     backup_search_input: Entity<TextInput>,
     /// The open "save query" dialog, if any.
     save_query_dialog: Option<SaveQueryDialog>,
+    open_query_dialog: Option<OpenQueryDialog>,
     query_name_input: Option<Entity<TextInput>>,
     /// The open "export connections" window, if any.
     export_connections_dialog: Option<ConnectionExportDialog>,
@@ -2903,6 +2913,9 @@ pub struct AppView {
     /// The save-query dialog's connection and database pickers.
     save_connection_combo: Option<Entity<ComboBox>>,
     save_database_combo: Option<Entity<ComboBox>>,
+    open_connection_combo: Option<Entity<ComboBox>>,
+    open_database_combo: Option<Entity<ComboBox>>,
+    open_query_combo: Option<Entity<ComboBox>>,
     /// The last database names seen per connection profile id, so the save dialog can offer
     /// databases without opening the connection.
     database_cache: BTreeMap<String, Vec<String>>,
@@ -3392,6 +3405,7 @@ pub struct AppView {
     /// The remembered list layout per page (详细列表 / 平铺网格), keyed by a stable page id and
     /// persisted in settings so each page keeps its own choice.
     view_modes: BTreeMap<String, String>,
+    recent_sql_files: Vec<std::path::PathBuf>,
     /// Remembered expanded databases per connection-profile id, restored when a connection's
     /// database list first loads.
     remembered_db_expansion: BTreeMap<String, Vec<String>>,
@@ -4059,6 +4073,7 @@ impl AppView {
                 })
             },
             save_query_dialog: None,
+            open_query_dialog: None,
             query_name_input: None,
             export_connections_dialog: None,
             export_connections_window: None,
@@ -4085,6 +4100,9 @@ impl AppView {
             key_ttl_input: None,
             save_connection_combo: None,
             save_database_combo: None,
+            open_connection_combo: None,
+            open_database_combo: None,
+            open_query_combo: None,
             database_cache,
             save_query_focus_pending: false,
             query_focus: cx.focus_handle(),
@@ -4414,6 +4432,7 @@ impl AppView {
             info_open: settings.show_info_pane,
             form_open: false,
             view_modes: settings.view_modes.clone(),
+            recent_sql_files: settings.recent_sql_files.into_iter().take(10).collect(),
             remembered_db_expansion,
             info_loaded_for: None,
             info_refresh: false,
@@ -4814,6 +4833,7 @@ impl AppView {
             }
         }
         if let Err(error) = self.config.save_settings(&AppSettings {
+            recent_sql_files: self.recent_sql_files.clone(),
             theme: self.theme_setting,
             language: self.language,
             show_info_pane: self.info_open,
@@ -4857,8 +4877,7 @@ impl AppView {
                 None
             },
         }) {
-            // Preferences failing to persist is not worth a modal; note it in the log line only.
-            let _ = error;
+            eprintln!("Failed to save settings: {error}");
         }
     }
 
@@ -5694,6 +5713,9 @@ impl AppView {
             self.query_schema_combo.as_ref(),
             self.save_connection_combo.as_ref(),
             self.save_database_combo.as_ref(),
+            self.open_connection_combo.as_ref(),
+            self.open_database_combo.as_ref(),
+            self.open_query_combo.as_ref(),
             self.language_combo.as_ref(),
             self.theme_combo.as_ref(),
             self.update_source_combo.as_ref(),
@@ -6115,6 +6137,7 @@ impl Render for AppView {
         self.sync_db_option_combos(cx);
         self.sync_query_combos(cx);
         self.sync_save_dialog_combos(cx);
+        self.sync_open_query_combos(cx);
         self.sync_language_combo(cx);
         self.sync_theme_combo(cx);
         self.sync_editor_combos(cx);
