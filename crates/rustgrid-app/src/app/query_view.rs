@@ -7,7 +7,7 @@ impl AppView {
     pub(super) fn render_query_view(
         &mut self,
         query_index: usize,
-        _window: &Window,
+        window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let (is_routine, is_view, is_sequence) = match self.queries.get(query_index) {
@@ -18,6 +18,13 @@ impl AppView {
             ),
             None => return div().into_any_element(),
         };
+        if self
+            .queries
+            .get(query_index)
+            .is_some_and(|query| query.cli.is_some())
+        {
+            return self.render_cli_view(query_index, window, cx);
+        }
         if is_routine {
             return self.render_routine_view(query_index, cx);
         }

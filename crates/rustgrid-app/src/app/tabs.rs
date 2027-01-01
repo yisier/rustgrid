@@ -1005,7 +1005,18 @@ impl Render for TabBar {
                         .and_then(|connection| app.connections.get(connection))
                         .map(|node| node.profile.name.clone())
                         .unwrap_or_default();
-                    let (icon, icon_color, title) = if let Some(view) = &query.view {
+                    let (icon, icon_color, title) = if query.cli.is_some() {
+                        (
+                            "icons/new_query.svg",
+                            app.theme.icon_queries,
+                            format!(
+                                "{} @{} ({})",
+                                t!("main.command_line"),
+                                query.database.clone().unwrap_or_default(),
+                                connection_name
+                            ),
+                        )
+                    } else if let Some(view) = &query.view {
                         (
                             "icons/views.svg",
                             app.theme.icon_views,

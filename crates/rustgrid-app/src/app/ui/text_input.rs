@@ -216,6 +216,16 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Switches a built field between editable and read-only while keeping its text and focus
+    /// (the command-line prompt holds the running statement in place until the result arrives).
+    pub(crate) fn set_readonly(&mut self, readonly: bool, cx: &mut Context<Self>) {
+        if self.readonly == readonly {
+            return;
+        }
+        self.readonly = readonly;
+        cx.notify();
+    }
+
     /// Enables or disables the field. A disabled field keeps its text but rejects focus and
     /// edits.
     pub(crate) fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
