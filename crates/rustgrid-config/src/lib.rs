@@ -321,7 +321,7 @@ struct SettingsFile {
     editor_font_family: String,
     /// The SQL editor font size in px.
     #[serde(default = "default_editor_font_size")]
-    editor_font_size: u32,
+    editor_font_size: f32,
     /// The navigation panel's (connection tree) font family; empty means the system default.
     #[serde(default)]
     nav_font_family: String,
@@ -436,7 +436,7 @@ struct SettingsFile {
 }
 
 /// The default SQL editor font size, in px (VS Code's default `editor.fontSize`).
-pub const DEFAULT_EDITOR_FONT_SIZE: u32 = 14;
+pub const DEFAULT_EDITOR_FONT_SIZE: f32 = 14.0;
 
 /// The default font size of the navigation and main panels, in px (the app's own UI text size).
 pub const DEFAULT_NAV_FONT_SIZE: f32 = 12.5;
@@ -462,7 +462,7 @@ const LEGACY_RUN_SELECTED_DEFAULT: &str = "secondary-shift-r";
 /// command's keystrokes, so a migrated custom keystroke keeps it alongside.
 const LEGACY_RUN_SELECTED_ENTER: &str = "secondary-enter";
 
-fn default_editor_font_size() -> u32 {
+fn default_editor_font_size() -> f32 {
     DEFAULT_EDITOR_FONT_SIZE
 }
 
@@ -515,7 +515,7 @@ pub struct AppSettings {
     /// The SQL editor font family; empty means the built-in default.
     pub editor_font_family: String,
     /// The SQL editor font size in px.
-    pub editor_font_size: u32,
+    pub editor_font_size: f32,
     /// The navigation panel's font family; empty means the system default.
     pub nav_font_family: String,
     /// The navigation panel's font size in px.

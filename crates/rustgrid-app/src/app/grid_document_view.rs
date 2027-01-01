@@ -1952,7 +1952,7 @@ mod tests {
                 )
             })
         });
-        app.update(cx, |app, _| app.editor_font_size = 13);
+        app.update(cx, |app, _| app.editor_font_size = 13.0);
         let columns = vec![ColumnInfo {
             name: "_id".to_string(),
             data_type: "objectId".to_string(),

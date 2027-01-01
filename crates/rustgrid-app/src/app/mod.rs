@@ -3203,7 +3203,7 @@ pub struct AppView {
     update_source_combo: Option<Entity<ComboBox>>,
     /// The SQL editor font family; empty means the built-in default.
     editor_font_family: String,
-    editor_font_size: u32,
+    editor_font_size: f32,
     /// The navigation panel's font family; empty means the system default.
     nav_font_family: String,
     /// The navigation panel's font size in px.
@@ -3226,7 +3226,7 @@ pub struct AppView {
     options_section: OptionsSection,
     /// Staged editor settings, applied on OK so Cancel discards them.
     options_editor_font_family: String,
-    options_editor_font_size: u32,
+    options_editor_font_size: f32,
     /// The staged 常规 page navigation-panel font family and size, applied on OK.
     options_nav_font_family: String,
     options_nav_font_size: f32,
@@ -4943,7 +4943,7 @@ impl AppView {
 
     /// The SQL editor's font size in px, clamped to a usable range.
     pub(super) fn editor_font_size(&self) -> f32 {
-        self.editor_font_size.clamp(8, 48) as f32
+        self.editor_font_size.clamp(8.0, 48.0)
     }
 
     /// A panel's font family, or `None` for the system default.
@@ -5073,6 +5073,12 @@ impl AppView {
         for editor in self.open_sql_editors() {
             editor.update(cx, |editor, cx| editor.set_font(font.clone(), size, cx));
         }
+        let design_font = font.to_string();
+        for design in &self.designs {
+            design.update(cx, |design, cx| {
+                design.set_editor_font(design_font.clone(), size, cx)
+            });
+        }
     }
 
     /// Apply the 编辑器 settings (font, size, 显示行号, 自动换行) to every open SQL editor, so a
@@ -5107,6 +5113,12 @@ impl AppView {
         for editor in self.preview_editors.values() {
             editor.update(cx, |editor, cx| {
                 editor.set_display_options(font.clone(), size, false, word_wrap, window, cx)
+            });
+        }
+        let design_font = font.to_string();
+        for design in &self.designs {
+            design.update(cx, |design, cx| {
+                design.set_editor_font(design_font.clone(), size, cx)
             });
         }
     }
