@@ -14,6 +14,6 @@ pub mod svg;
 
 pub use geometry::{BoxLayout, BoxMetrics, ColumnMarker, Point, Rect, Size};
 pub use layout::{LayoutOptions, append_below, auto_layout};
-pub use route::{EdgePath, Glyph};
+pub use route::{EdgePath, Glyph, route_edge};
 pub use scene::{Scene, fit_view, zoom_about};
 pub use svg::{SvgPalette, to_svg};

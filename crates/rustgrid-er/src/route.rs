@@ -133,6 +133,28 @@ pub fn route_edges(
         .collect()
 }
 
+/// Route one relation on its own (no lane sharing with the others). Cheap enough to call for
+/// the few lines of a table that is being dragged; a full [`route_edges`] afterwards restores
+/// the fanned-out lanes.
+pub fn route_edge(
+    graph: &ErGraph,
+    metrics: &BoxMetrics,
+    layouts: &[BoxLayout],
+    rects: &[Rect],
+    index: usize,
+) -> EdgePath {
+    let mut lanes = vec![0usize; rects.len()];
+    route_one(
+        graph,
+        metrics,
+        layouts,
+        rects,
+        index,
+        &graph.relations[index],
+        &mut lanes,
+    )
+}
+
 fn route_one(
     graph: &ErGraph,
     metrics: &BoxMetrics,

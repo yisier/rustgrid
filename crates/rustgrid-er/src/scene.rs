@@ -5,7 +5,7 @@ use rustgrid_core::ErGraph;
 
 use crate::geometry::{BoxLayout, BoxMetrics, Point, Rect, bounds};
 use crate::layout::{LayoutOptions, auto_layout};
-use crate::route::{EdgePath, distance_to_polyline, edge_bounds, route_edges};
+use crate::route::{EdgePath, distance_to_polyline, edge_bounds, route_edge, route_edges};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scene {
@@ -78,6 +78,23 @@ impl Scene {
         if let Some(rect) = self.rects.get_mut(index) {
             rect.origin = to;
             self.reroute(graph);
+        }
+    }
+
+    /// Move table `index` while it is being dragged: only its own lines are re-routed, so a
+    /// drag stays cheap on a diagram with thousands of relations. Call [`Self::reroute`] (or
+    /// [`Self::move_table`]) when the drag ends to restore the shared lanes.
+    pub fn drag_table(&mut self, graph: &ErGraph, index: usize, to: Point) {
+        let Some(rect) = self.rects.get_mut(index) else {
+            return;
+        };
+        rect.origin = to;
+        for (edge, relation) in graph.relations.iter().enumerate() {
+            if relation.touches(index) && edge < self.edges.len() {
+                let path = route_edge(graph, &self.metrics, &self.layouts, &self.rects, edge);
+                self.edge_bounds[edge] = edge_bounds(&path).unwrap_or_default();
+                self.edges[edge] = path;
+            }
         }
     }
 
@@ -233,6 +250,45 @@ mod tests {
         assert_eq!(scene.positions()[1], Point::new(400.0, 300.0));
         // Out-of-range indexes are ignored.
         scene.move_table(&graph, 9, Point::default());
+    }
+
+    #[test]
+    fn dragging_reroutes_only_the_touched_lines() {
+        let mut model_tables = Vec::new();
+        for name in ["a", "b", "c", "d"] {
+            let mut table = ErTable::new("", name);
+            table.columns = vec![ErColumn::new("id", "int"), ErColumn::new("ref", "int")];
+            model_tables.push(table);
+        }
+        let key = |child: &str, parent: &str| ErForeignKey {
+            table: child.into(),
+            columns: vec!["ref".into()],
+            referenced_table: parent.into(),
+            referenced_columns: vec!["id".into()],
+            ..ErForeignKey::default()
+        };
+        let graph = ErGraph::build(ErModel {
+            tables: model_tables,
+            foreign_keys: vec![key("b", "a"), key("d", "c")],
+        });
+        let positions = [
+            Point::new(0.0, 0.0),
+            Point::new(400.0, 0.0),
+            Point::new(0.0, 400.0),
+            Point::new(400.0, 400.0),
+        ];
+        let mut scene = Scene::new(&graph, BoxMetrics::default(), &positions);
+        let untouched = scene.edges[1].clone();
+        scene.drag_table(&graph, 1, Point::new(400.0, 150.0));
+        assert_eq!(scene.edges[1], untouched);
+        assert_eq!(
+            scene.edges[0].points.last().unwrap().y,
+            scene.metrics.row_center(150.0, 1, &scene.layouts[1])
+        );
+        // A full reroute afterwards gives the same picture for this simple case.
+        let dragged = scene.edges.clone();
+        scene.reroute(&graph);
+        assert_eq!(scene.edges, dragged);
     }
 
     #[test]
