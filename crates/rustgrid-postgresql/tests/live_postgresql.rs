@@ -1264,3 +1264,68 @@ impl ErGraphExt {
             .any(|r| graph.tables[r.parent].name == name)
     }
 }
+
+/// A schema of 400 tables in a chain loads in a handful of queries: far faster than walking the
+/// designer schema table by table, and with the same tables and relations.
+#[tokio::test]
+#[ignore = "requires a live PostgreSQL (RUSTGRID_PG_*)"]
+async fn er_model_scales_to_hundreds_of_tables() {
+    let config = config();
+    let database = config
+        .database
+        .clone()
+        .unwrap_or_else(|| "postgres".to_string());
+    let connection = PostgresDriver::new()
+        .connect(&config)
+        .await
+        .expect("connect");
+    let mut script =
+        String::from("DROP SCHEMA IF EXISTS rg_er_big CASCADE; CREATE SCHEMA rg_er_big;");
+    for index in 0..400 {
+        script.push_str(&format!(
+            "CREATE TABLE rg_er_big.t{index} (id int PRIMARY KEY, name text, created timestamptz{});",
+            if index > 0 {
+                format!(", prev_id int REFERENCES rg_er_big.t{}(id)", index - 1)
+            } else {
+                String::new()
+            }
+        ));
+    }
+    connection
+        .execute_query_many(Some(&database), &script)
+        .await
+        .expect("create the big schema");
+
+    let started = std::time::Instant::now();
+    let batched = connection
+        .er_model(&database, Some("rg_er_big"))
+        .await
+        .expect("batched model");
+    let batched_time = started.elapsed();
+    let started = std::time::Instant::now();
+    let walked = rustgrid_core::er::collect_from_table_schemas(
+        connection.as_ref(),
+        &database,
+        Some("rg_er_big"),
+    )
+    .await
+    .expect("per-table model");
+    let walked_time = started.elapsed();
+    eprintln!("batched {batched_time:?}, per table {walked_time:?}");
+
+    assert_eq!(batched.tables.len(), 400);
+    assert_eq!(walked.tables.len(), 400);
+    let batched_graph = rustgrid_core::ErGraph::build(batched);
+    let walked_graph = rustgrid_core::ErGraph::build(walked);
+    assert_eq!(batched_graph.relations.len(), 399);
+    assert_eq!(walked_graph.relations.len(), 399);
+    assert!(
+        batched_time < walked_time,
+        "{batched_time:?} vs {walked_time:?}"
+    );
+
+    connection
+        .execute_query_many(Some(&database), "DROP SCHEMA rg_er_big CASCADE;")
+        .await
+        .expect("cleanup");
+}
