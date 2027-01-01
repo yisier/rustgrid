@@ -569,7 +569,7 @@ mod tests {
                 .current_text(cx)
                 .unwrap_or_default()
         });
-        cx.simulate_keystrokes("ctrl-z");
+        cx.simulate_keystrokes("secondary-z");
         let after_undo = cx.update(|_window, cx| {
             view.read(cx)
                 .field

@@ -33,6 +33,12 @@ fn write_packet(stream: &mut TcpStream, sequence: u8, payload: &[u8]) {
 const OK: &[u8] = &[0, 0, 0, 2, 0, 0, 0];
 const EOF: &[u8] = &[0xfe, 0, 0, 2, 0];
 
+/// Whether `sql` is a logged prepare other than the driver's one-shot `SELECT 1`, which
+/// `after_connect` sends to recognise MyCat by the way it rejects `COM_STMT_PREPARE`.
+fn is_unexpected_prepare(sql: &str) -> bool {
+    sql.starts_with("PREPARE") && sql != "PREPARE SELECT 1"
+}
+
 fn serve(listener: TcpListener, reject_sql_mode: bool, oceanbase: bool) -> Vec<String> {
     let (mut stream, _) = listener.accept().unwrap();
     stream
@@ -109,6 +115,15 @@ fn serve(listener: TcpListener, reject_sql_mode: bool, oceanbase: bool) -> Vec<S
                     write_packet(&mut stream, 1, OK);
                 }
                 queries.push(sql);
+            }
+            // The driver's MyCat probe. Any error not worded like MyCat's keeps the pool as is.
+            22 => {
+                assert_eq!(&packet[1..], b"SELECT 1", "only the probe may be prepared");
+                write_packet(
+                    &mut stream,
+                    1,
+                    &error_packet(1295, "HY000", "Not available in this fixture"),
+                );
             }
             command => panic!("unexpected protocol command {command}; SHOW must use COM_QUERY"),
         }
@@ -899,7 +914,7 @@ async fn catalog_selects_the_database_then_falls_back_after_unknown_command() {
     assert_eq!(
         queries
             .iter()
-            .filter(|sql| sql.starts_with("PREPARE"))
+            .filter(|sql| is_unexpected_prepare(sql))
             .count(),
         1,
         "the prepared catalog query is not retried after selecting the database: {queries:#?}"
@@ -979,7 +994,7 @@ async fn mysql_5_7_catalog_uses_show_and_text_without_prepares() {
     connection.close().await.unwrap();
     let queries = proxy.stop();
     assert!(
-        queries.iter().all(|sql| !sql.starts_with("PREPARE")),
+        queries.iter().all(|sql| !is_unexpected_prepare(sql)),
         "MySQL 5.7 must not prepare catalog reads: {queries:#?}"
     );
     assert!(
@@ -1041,7 +1056,7 @@ async fn magnus_proxy_greeting_uses_the_show_catalog_path() {
     connection.close().await.unwrap();
     let queries = proxy.stop();
     assert!(
-        queries.iter().all(|sql| !sql.starts_with("PREPARE")),
+        queries.iter().all(|sql| !is_unexpected_prepare(sql)),
         "a Magnus-fronted catalog must never prepare: {queries:#?}"
     );
     assert!(
@@ -1084,7 +1099,7 @@ async fn proxy_hiding_mysql_57_behind_8_x_greeting_uses_show_catalog_path() {
         "the catalog must use SHOW after the backend reports 5.7: {queries:#?}"
     );
     assert!(
-        queries.iter().all(|sql| !sql.starts_with("PREPARE")),
+        queries.iter().all(|sql| !is_unexpected_prepare(sql)),
         "the legacy backend must not be prepared: {queries:#?}"
     );
 }
@@ -1125,7 +1140,7 @@ async fn page_runs_as_one_text_statement_after_the_proxy_fallback() {
     assert_eq!(
         queries
             .iter()
-            .filter(|sql| sql.starts_with("PREPARE"))
+            .filter(|sql| is_unexpected_prepare(sql))
             .count(),
         1,
         "only the catalog probe is prepared (the database is selected with COM_INIT_DB): {queries:#?}"
@@ -1233,7 +1248,7 @@ async fn backup_object_lists_use_the_text_protocol() {
     assert_eq!(
         queries
             .iter()
-            .filter(|sql| sql.starts_with("PREPARE"))
+            .filter(|sql| is_unexpected_prepare(sql))
             .count(),
         1,
         "only the catalog probe is prepared (the database is selected with COM_INIT_DB): {queries:#?}"
@@ -1304,7 +1319,7 @@ async fn writes_use_the_text_protocol_after_the_proxy_fallback() {
     assert_eq!(
         queries
             .iter()
-            .filter(|sql| sql.starts_with("PREPARE"))
+            .filter(|sql| is_unexpected_prepare(sql))
             .count(),
         1,
         "only the catalog probe is prepared (the database is selected with COM_INIT_DB): {queries:#?}"

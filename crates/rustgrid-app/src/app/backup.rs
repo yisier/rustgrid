@@ -5544,13 +5544,13 @@ mod log_selection_tests {
                 "log text should be selectable"
             );
         });
-        cx.simulate_keystrokes("ctrl-c");
+        cx.simulate_keystrokes("secondary-c");
         let copied = cx
             .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
             .unwrap_or_default();
         assert!(
             copied.contains("hello world"),
-            "Ctrl+C should copy the selected log text, copied {copied:?}"
+            "Ctrl/Cmd+C should copy the selected log text, copied {copied:?}"
         );
     }
 }
