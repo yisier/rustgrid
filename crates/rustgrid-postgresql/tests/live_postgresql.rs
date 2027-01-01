@@ -1265,6 +1265,68 @@ impl ErGraphExt {
     }
 }
 
+/// A schema that keeps its references by convention only (no FOREIGN KEY at all, as in an
+/// application-managed or SQLite-imported database) still gets lines: inferred from the column
+/// names and PostgreSQL's own type names (`bigint`, `text`, `character varying`).
+#[tokio::test]
+#[ignore = "requires a live PostgreSQL (RUSTGRID_PG_*)"]
+async fn er_model_without_foreign_keys_infers_links_from_column_names() {
+    let config = config();
+    let database = config
+        .database
+        .clone()
+        .unwrap_or_else(|| "postgres".to_string());
+    let connection = PostgresDriver::new()
+        .connect(&config)
+        .await
+        .expect("connect");
+    let script = "DROP SCHEMA IF EXISTS rg_er_virtual CASCADE; CREATE SCHEMA rg_er_virtual; \
+        CREATE TABLE rg_er_virtual.clans (id bigint PRIMARY KEY, name text); \
+        CREATE TABLE rg_er_virtual.players (id text PRIMARY KEY, name text, clan_id bigint); \
+        CREATE TABLE rg_er_virtual.player_telegram (player_id text PRIMARY KEY, \
+            chat_id bigint, telegram_id bigint); \
+        CREATE TABLE rg_er_virtual.raids (id bigint PRIMARY KEY, clan_id bigint, \
+            leader_player_id character varying(64)); \
+        CREATE TABLE rg_er_virtual.reminders (id bigint PRIMARY KEY, chat_id bigint);";
+    connection
+        .execute_query_many(Some(&database), script)
+        .await
+        .expect("create the fixture");
+
+    let model = connection
+        .er_model(&database, Some("rg_er_virtual"))
+        .await
+        .expect("er model");
+    assert!(model.foreign_keys.is_empty());
+    let graph = rustgrid_core::ErGraph::build(model).with_inferred();
+    let mut links: Vec<String> = graph
+        .relations
+        .iter()
+        .map(|r| {
+            assert!(r.inferred);
+            format!(
+                "{}.{}->{}",
+                graph.tables[r.child].name, r.child_columns[0], graph.tables[r.parent].name
+            )
+        })
+        .collect();
+    links.sort();
+    assert_eq!(
+        links,
+        [
+            "player_telegram.player_id->players",
+            "players.clan_id->clans",
+            "raids.clan_id->clans",
+            "raids.leader_player_id->players",
+        ]
+    );
+
+    connection
+        .execute_query_many(Some(&database), "DROP SCHEMA rg_er_virtual CASCADE;")
+        .await
+        .expect("cleanup");
+}
+
 /// A schema of 400 tables in a chain loads in a handful of queries: far faster than walking the
 /// designer schema table by table, and with the same tables and relations.
 #[tokio::test]

@@ -57,7 +57,13 @@ pub(crate) struct ErTabState {
     pub(crate) load: ErLoad,
     /// Bumped by every (re)load so a stale result never lands in a newer view.
     pub(crate) generation: u64,
-    /// Every table of the database/schema.
+    /// Every table of the database/schema with its declared foreign keys only.
+    declared: ErGraph,
+    /// Whether inferred (column-name) relationships are drawn. `None` until the user picks:
+    /// then they are drawn exactly when the database declares no foreign key at all, the case
+    /// where the diagram would otherwise show no line.
+    inferred_choice: Option<bool>,
+    /// `declared`, plus the inferred relationships while they are shown.
     full: ErGraph,
     /// Which of `full`'s tables the diagram shows.
     keep: Vec<bool>,
@@ -94,6 +100,8 @@ impl ErTabState {
         Self {
             load: ErLoad::Loading,
             generation,
+            declared: ErGraph::default(),
+            inferred_choice: None,
             full: ErGraph::default(),
             keep: Vec::new(),
             scene: Scene::new(&graph, BoxMetrics::default(), &[]),
@@ -155,7 +163,8 @@ impl ErTabState {
             .selected
             .and_then(|index| self.full.tables.get(index))
             .map(|table| table.qualified_name());
-        self.full = ErGraph::build(model);
+        self.declared = ErGraph::build(model);
+        self.full = self.compose();
         self.keep = self
             .full
             .tables
@@ -177,6 +186,36 @@ impl ErTabState {
         self.rebuild(first_load);
         if first_load {
             self.fit_pending = true;
+        }
+    }
+
+    /// Whether the inferred relationships are drawn now.
+    pub(crate) fn inferred_shown(&self) -> bool {
+        self.inferred_choice
+            .unwrap_or(self.declared.relations.is_empty())
+    }
+
+    /// How many relationships the diagram draws, and how many of those are inferred.
+    pub(crate) fn relation_counts(&self) -> (usize, usize) {
+        (self.graph.relations.len(), self.graph.inferred_count())
+    }
+
+    /// Draw or hide the inferred relationships. Tables, the subset and the arrangement stay; only
+    /// the lines change.
+    pub(crate) fn set_inferred_shown(&mut self, shown: bool) {
+        self.inferred_choice = Some(shown);
+        let full = self.compose();
+        if full != self.full {
+            self.full = full;
+            self.rebuild(false);
+        }
+    }
+
+    fn compose(&self) -> ErGraph {
+        if self.inferred_shown() {
+            self.declared.clone().with_inferred()
+        } else {
+            self.declared.clone()
         }
     }
 
@@ -464,6 +503,9 @@ impl ErTabState {
             relation.parent_columns.join(", "),
             relation.cardinality().label()
         );
+        if relation.inferred {
+            label.push_str(&format!(" · {}", t!("er.inferred_label")));
+        }
         if !relation.on_delete.is_empty() {
             label.push_str(&format!(" · ON DELETE {}", relation.on_delete));
         }
@@ -515,6 +557,7 @@ pub(super) fn svg_palette(theme: Theme) -> SvgPalette {
         primary_key: theme.warning,
         foreign_key: theme.primary,
         line: theme.text_muted,
+        inferred_line: theme.sql_string,
     }
 }
 
@@ -754,6 +797,70 @@ mod tests {
             &[("orders", "customers"), ("lines", "orders")],
         ));
         state
+    }
+
+    /// `players.clan_id` names `clans` but no foreign key declares it.
+    fn undeclared() -> ErModel {
+        let mut clans = ErTable::new("public", "clans");
+        clans.columns = vec![ErColumn::new("id", "bigint")];
+        clans.columns[0].primary_key = true;
+        let mut players = ErTable::new("public", "players");
+        players.columns = vec![
+            ErColumn::new("id", "text"),
+            ErColumn::new("clan_id", "bigint"),
+        ];
+        players.columns[0].primary_key = true;
+        ErModel {
+            tables: vec![clans, players],
+            foreign_keys: vec![],
+        }
+    }
+
+    #[test]
+    fn a_database_without_foreign_keys_draws_inferred_links() {
+        let mut state = ErTabState::new(1);
+        state.set_model(undeclared());
+        assert!(state.inferred_shown());
+        assert_eq!(state.relation_counts(), (1, 1));
+        assert!(state.scene().edges[0].inferred);
+        assert!(
+            state
+                .relation_label(0)
+                .is_some_and(|label| label.starts_with("players (clan_id) → clans (id)"))
+        );
+    }
+
+    #[test]
+    fn declared_keys_keep_inferred_links_off_until_asked() {
+        let mut state = loaded();
+        assert!(!state.inferred_shown());
+        assert_eq!(state.relation_counts(), (2, 0));
+        // `ref` columns name no table, so turning inference on adds nothing here.
+        state.set_inferred_shown(true);
+        assert!(state.inferred_shown());
+        assert_eq!(state.relation_counts(), (2, 0));
+    }
+
+    #[test]
+    fn toggling_inferred_links_keeps_the_arrangement_and_the_choice() {
+        let mut state = ErTabState::new(1);
+        state.set_model(undeclared());
+        // Drag `players` somewhere of the user's choosing (zoom 1, no pan: screen = diagram).
+        let origin = state.scene().rects[1].origin;
+        state.pointer_down(ErPoint::new(origin.x + 5.0, origin.y + 5.0));
+        state.pointer_drag(ErPoint::new(905.0, 45.0));
+        state.pointer_up();
+        let moved = state.scene().rects[1].origin;
+        assert_eq!(moved, ErPoint::new(900.0, 40.0));
+        state.set_inferred_shown(false);
+        assert_eq!(state.relation_counts(), (0, 0));
+        assert_eq!(state.scene().rects[1].origin, moved);
+        // A refresh keeps the user's choice instead of the automatic default.
+        state.set_model(undeclared());
+        assert!(!state.inferred_shown());
+        state.set_inferred_shown(true);
+        assert_eq!(state.relation_counts(), (1, 1));
+        assert_eq!(state.scene().rects[1].origin, moved);
     }
 
     #[test]

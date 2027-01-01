@@ -37,6 +37,8 @@ pub struct EdgePath {
     pub child_glyphs: Vec<Glyph>,
     /// Non-identifying relations are drawn dashed.
     pub dashed: bool,
+    /// Inferred from column names, not declared: drawn dotted in its own colour.
+    pub inferred: bool,
 }
 
 /// Which way a line leaves a box.
@@ -233,6 +235,7 @@ fn route_one(
         parent_glyphs: end_glyphs(parent_edge, parent_side.sign(), relation.parent_end),
         child_glyphs: end_glyphs(child_edge, child_side.sign(), relation.child_end),
         dashed: !relation.identifying,
+        inferred: relation.inferred,
     }
 }
 

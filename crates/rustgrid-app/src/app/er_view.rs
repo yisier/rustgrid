@@ -16,11 +16,20 @@ const ER_TOOLBAR_HEIGHT: f32 = 34.0;
 const ER_PICKER_WIDTH: f32 = 248.0;
 const ER_PICKER_ROW_HEIGHT: f32 = 24.0;
 
+/// How a line is stroked: declared identifying links solid, declared non-identifying ones
+/// dashed, inferred ones dotted (as in Navicat/DBeaver, where virtual keys look distinct).
+#[derive(Clone, Copy, PartialEq)]
+enum ErDash {
+    Solid,
+    Dashed,
+    Dotted,
+}
+
 /// A line or glyph to paint, in canvas-local screen pixels.
 enum ErStroke {
     Line {
         points: Vec<ErPoint>,
-        dashed: bool,
+        dash: ErDash,
         color: u32,
         width: f32,
     },
@@ -42,7 +51,7 @@ fn paint_strokes(window: &mut Window, bounds: Bounds<Pixels>, strokes: &[ErStrok
         match stroke {
             ErStroke::Line {
                 points,
-                dashed,
+                dash,
                 color,
                 width,
             } => {
@@ -50,8 +59,10 @@ fn paint_strokes(window: &mut Window, bounds: Bounds<Pixels>, strokes: &[ErStrok
                     continue;
                 }
                 let mut builder = PathBuilder::stroke(px(*width));
-                if *dashed {
-                    builder = builder.dash_array(&[px(5.0), px(3.0)]);
+                match dash {
+                    ErDash::Solid => {}
+                    ErDash::Dashed => builder = builder.dash_array(&[px(5.0), px(3.0)]),
+                    ErDash::Dotted => builder = builder.dash_array(&[px(2.0), px(3.0)]),
                 }
                 builder.move_to(local(&bounds, points[0]));
                 for p in &points[1..] {
@@ -175,6 +186,7 @@ impl AppView {
             .is_some_and(|er| er.load == ErLoad::Ready && !er.full().tables.is_empty());
         let zoom = self.er_tab(query_id).map(|er| er.zoom).unwrap_or(1.0);
         let picker_open = self.er_tab(query_id).is_some_and(|er| er.picker_open);
+        let inferred_shown = self.er_tab(query_id).is_some_and(|er| er.inferred_shown());
         let center = move |app: &AppView| -> (ErPoint, f32, f32) {
             let bounds = app.er_tab(query_id).and_then(|er| er.canvas.get());
             let (w, h) = bounds
@@ -231,6 +243,27 @@ impl AppView {
                 cx.listener(move |this, _event, _window, cx| {
                     if let Some(er) = this.er_tab_mut(query_id) {
                         er.auto_layout();
+                    }
+                    cx.notify();
+                }),
+            ))
+            .child(ui::toolbar_item(
+                "er-inferred",
+                "icons/er_inferred.svg",
+                t!("er.inferred").to_string(),
+                ready,
+                if inferred_shown {
+                    Theme {
+                        text: theme.brand,
+                        ..theme
+                    }
+                } else {
+                    theme
+                },
+                cx.listener(move |this, _event, _window, cx| {
+                    if let Some(er) = this.er_tab_mut(query_id) {
+                        let shown = er.inferred_shown();
+                        er.set_inferred_shown(!shown);
                     }
                     cx.notify();
                 }),
@@ -323,6 +356,12 @@ impl AppView {
                     relations = er.graph().relations.len()
                 )
                 .to_string();
+                let (_, inferred) = er.relation_counts();
+                if inferred > 0 {
+                    summary.push_str(" (");
+                    summary.push_str(&t!("er.inferred_summary", count = inferred));
+                    summary.push(')');
+                }
                 if !er.full().unresolved.is_empty() {
                     summary.push_str("  ·  ");
                     summary.push_str(&t!("er.unresolved", count = er.full().unresolved.len()));
@@ -580,12 +619,24 @@ impl AppView {
         for edge_index in scene.visible_edges(&viewport) {
             let edge = &scene.edges[edge_index];
             let hot = er.relation_highlighted(edge_index) || er.hovered_edge == Some(edge_index);
-            let color = if hot { theme.brand } else { theme.text_muted };
+            let color = if hot {
+                theme.brand
+            } else if edge.inferred {
+                theme.sql_string
+            } else {
+                theme.text_muted
+            };
             let width = if hot { line_width * 1.6 } else { line_width };
             let target = if hot { &mut highlighted } else { &mut strokes };
             target.push(ErStroke::Line {
                 points: edge.points.iter().map(|&p| er.to_screen(p)).collect(),
-                dashed: edge.dashed,
+                dash: if edge.inferred {
+                    ErDash::Dotted
+                } else if edge.dashed {
+                    ErDash::Dashed
+                } else {
+                    ErDash::Solid
+                },
                 color,
                 width,
             });
@@ -593,7 +644,7 @@ impl AppView {
                 match *glyph {
                     Glyph::Line(a, b) => target.push(ErStroke::Line {
                         points: vec![er.to_screen(a), er.to_screen(b)],
-                        dashed: false,
+                        dash: ErDash::Solid,
                         color,
                         width,
                     }),

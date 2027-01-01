@@ -204,6 +204,8 @@ pub struct ErRelation {
     pub identifying: bool,
     pub on_delete: String,
     pub on_update: String,
+    /// Suggested by column names ([`crate::er_infer`]) rather than declared by a foreign key.
+    pub inferred: bool,
 }
 
 impl ErRelation {
@@ -386,6 +388,7 @@ impl ErGraph {
                 identifying,
                 on_delete: key.on_delete,
                 on_update: key.on_update,
+                inferred: false,
             });
         }
         Self {

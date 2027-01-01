@@ -28,6 +28,7 @@ impl AssetSource for Assets {
             "icons/zoom_out.svg" => Some(include_bytes!("../assets/icons/zoom_out.svg")),
             "icons/fit_view.svg" => Some(include_bytes!("../assets/icons/fit_view.svg")),
             "icons/auto_layout.svg" => Some(include_bytes!("../assets/icons/auto_layout.svg")),
+            "icons/er_inferred.svg" => Some(include_bytes!("../assets/icons/er_inferred.svg")),
             "icons/open_table.svg" => Some(include_bytes!("../assets/icons/open_table.svg")),
             "icons/design_table.svg" => Some(include_bytes!("../assets/icons/design_table.svg")),
             "icons/add_field.svg" => Some(include_bytes!("../assets/icons/add_field.svg")),

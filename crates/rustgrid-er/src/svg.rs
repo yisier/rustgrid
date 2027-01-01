@@ -21,6 +21,8 @@ pub struct SvgPalette {
     pub primary_key: u32,
     pub foreign_key: u32,
     pub line: u32,
+    /// Lines of inferred (undeclared) relationships.
+    pub inferred_line: u32,
 }
 
 impl Default for SvgPalette {
@@ -36,6 +38,7 @@ impl Default for SvgPalette {
             primary_key: 0xd97706,
             foreign_key: 0x2563eb,
             line: 0x52525b,
+            inferred_line: 0x0d9488,
         }
     }
 }
@@ -98,15 +101,25 @@ pub fn to_svg(graph: &ErGraph, scene: &Scene, palette: &SvgPalette, title: &str)
             .iter()
             .map(|p| format!("{:.1},{:.1}", p.x, p.y))
             .collect();
-        let dash = if edge.dashed {
+        let dash = if edge.inferred {
+            " stroke-dasharray=\"1.5 3\""
+        } else if edge.dashed {
             " stroke-dasharray=\"5 3\""
         } else {
             ""
         };
         let relation = &graph.relations[edge.relation];
+        if edge.inferred {
+            // An inferred link gets its own colour (glyphs included) and a dotted line.
+            let _ = writeln!(
+                svg,
+                "<g class=\"inferred\" stroke=\"{}\">",
+                hex(palette.inferred_line)
+            );
+        }
         let _ = writeln!(
             svg,
-            "<polyline points=\"{}\"{dash}><title>{}</title></polyline>",
+            "<polyline points=\"{}\"{dash}><title>{}{}</title></polyline>",
             points.join(" "),
             escape_xml(&format!(
                 "{} ({}) → {} ({})",
@@ -114,7 +127,8 @@ pub fn to_svg(graph: &ErGraph, scene: &Scene, palette: &SvgPalette, title: &str)
                 relation.child_columns.join(", "),
                 graph.tables[relation.parent].qualified_name(),
                 relation.parent_columns.join(", ")
-            ))
+            )),
+            if edge.inferred { " · inferred" } else { "" }
         );
         for glyph in edge.parent_glyphs.iter().chain(&edge.child_glyphs) {
             match *glyph {
@@ -135,6 +149,9 @@ pub fn to_svg(graph: &ErGraph, scene: &Scene, palette: &SvgPalette, title: &str)
                     );
                 }
             }
+        }
+        if edge.inferred {
+            svg.push_str("</g>\n");
         }
     }
     svg.push_str("</g>\n");
@@ -301,6 +318,35 @@ mod tests {
             "non-identifying line is dashed"
         );
         // Balanced groups.
+        assert_eq!(svg.matches("<g").count(), svg.matches("</g>").count());
+    }
+
+    #[test]
+    fn inferred_lines_are_dotted_and_coloured() {
+        let mut clans = ErTable::new("", "clans");
+        clans.columns = vec![ErColumn::new("id", "bigint")];
+        clans.columns[0].primary_key = true;
+        let mut players = ErTable::new("", "players");
+        players.columns = vec![ErColumn::new("clan_id", "bigint")];
+        let graph = ErGraph::build(ErModel {
+            tables: vec![clans, players],
+            foreign_keys: vec![],
+        })
+        .with_inferred();
+        let scene = Scene::auto(&graph, BoxMetrics::default(), &LayoutOptions::default());
+        assert!(scene.edges[0].inferred);
+        let palette = SvgPalette::default();
+        let svg = to_svg(&graph, &scene, &palette, "game");
+        assert!(svg.contains(&format!(
+            "<g class=\"inferred\" stroke=\"#{:06x}\">",
+            palette.inferred_line
+        )));
+        assert!(svg.contains("stroke-dasharray=\"1.5 3\""));
+        assert!(svg.contains("(clan_id) → clans (id) · inferred</title>"));
+        assert!(
+            !svg.contains(">FK<"),
+            "an inferred link is not marked as a foreign key"
+        );
         assert_eq!(svg.matches("<g").count(), svg.matches("</g>").count());
     }
 
