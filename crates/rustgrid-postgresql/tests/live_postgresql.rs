@@ -1163,3 +1163,231 @@ async fn sequences_round_trip() {
         .await;
     connection.close().await.unwrap();
 }
+
+/// The ER model comes from four `pg_catalog` queries scoped to one schema: partitions fold into
+/// their parent, unique indexes count as unique keys, cross-schema references keep their schema.
+#[tokio::test]
+#[ignore = "requires a live PostgreSQL (RUSTGRID_PG_*)"]
+async fn er_model_reads_a_schema_in_batches() {
+    let config = config();
+    let database = config
+        .database
+        .clone()
+        .unwrap_or_else(|| "postgres".to_string());
+    let connection = PostgresDriver::new()
+        .connect(&config)
+        .await
+        .expect("connect");
+    let script = "DROP SCHEMA IF EXISTS rg_er CASCADE; DROP SCHEMA IF EXISTS rg_er_ref CASCADE; \
+        CREATE SCHEMA rg_er_ref; CREATE TABLE rg_er_ref.tenants (id int PRIMARY KEY); \
+        CREATE SCHEMA rg_er; \
+        CREATE TABLE rg_er.customers (id int PRIMARY KEY, email text NOT NULL); \
+        CREATE UNIQUE INDEX customers_email_uq ON rg_er.customers (email); \
+        COMMENT ON TABLE rg_er.customers IS 'people who buy'; \
+        CREATE TABLE rg_er.orders (id int PRIMARY KEY, \
+            customer_id int NOT NULL REFERENCES rg_er.customers(id) ON DELETE CASCADE, \
+            tenant_id int REFERENCES rg_er_ref.tenants(id), \
+            amount numeric(12,2)); \
+        COMMENT ON COLUMN rg_er.orders.amount IS 'gross'; \
+        CREATE TABLE rg_er.profiles (customer_id int UNIQUE REFERENCES rg_er.customers(id), bio text); \
+        CREATE TABLE rg_er.events (id int, at date NOT NULL, order_id int REFERENCES rg_er.orders(id), \
+            PRIMARY KEY (id, at)) PARTITION BY RANGE (at); \
+        CREATE TABLE rg_er.events_2026 PARTITION OF rg_er.events \
+            FOR VALUES FROM ('2026-01-01') TO ('2027-01-01'); \
+        CREATE VIEW rg_er.recent AS SELECT * FROM rg_er.orders;";
+    connection
+        .execute_query_many(Some(&database), script)
+        .await
+        .expect("create the ER fixture");
+
+    let model = connection
+        .er_model(&database, Some("rg_er"))
+        .await
+        .expect("er model");
+    let names: Vec<&str> = model.tables.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, vec!["customers", "events", "orders", "profiles"]);
+    assert!(model.tables.iter().all(|t| t.schema == "rg_er"));
+    assert_eq!(model.tables[0].comment, "people who buy");
+    assert_eq!(model.tables[0].unique_keys, vec![vec!["email".to_string()]]);
+    assert_eq!(model.tables[1].primary_key(), vec!["id", "at"]);
+    let amount = model.tables[2].column("amount").unwrap();
+    assert_eq!(amount.data_type, "numeric(12,2)");
+    assert_eq!(amount.comment, "gross");
+
+    let graph = rustgrid_core::ErGraph::build(model);
+    assert_eq!(graph.relations.len(), 3, "{:?}", graph.relations);
+    assert_eq!(graph.unresolved.len(), 1);
+    assert_eq!(graph.unresolved[0].referenced_schema, "rg_er_ref");
+    let orders = graph
+        .relations
+        .iter()
+        .find(|r| graph.tables[r.child].name == "orders")
+        .unwrap();
+    assert_eq!(orders.on_delete, "CASCADE");
+    assert_eq!(orders.parent_end, rustgrid_core::Multiplicity::ExactlyOne);
+    let profiles = graph
+        .relations
+        .iter()
+        .find(|r| graph.tables[r.child].name == "profiles")
+        .unwrap();
+    assert_eq!(profiles.cardinality(), rustgrid_core::Cardinality::OneToOne);
+
+    // Without a schema the whole database is read, both schemas included.
+    let all = connection
+        .er_model(&database, None)
+        .await
+        .expect("er model");
+    assert!(
+        all.tables
+            .iter()
+            .any(|t| t.schema == "rg_er_ref" && t.name == "tenants")
+    );
+    assert!(ErGraphExt::resolves(&all, "tenants"));
+
+    connection
+        .execute_query_many(
+            Some(&database),
+            "DROP SCHEMA rg_er CASCADE; DROP SCHEMA rg_er_ref CASCADE;",
+        )
+        .await
+        .expect("cleanup");
+}
+
+struct ErGraphExt;
+impl ErGraphExt {
+    /// Whether some relation of `model` points at the table `name`.
+    fn resolves(model: &rustgrid_core::ErModel, name: &str) -> bool {
+        let graph = rustgrid_core::ErGraph::build(model.clone());
+        graph
+            .relations
+            .iter()
+            .any(|r| graph.tables[r.parent].name == name)
+    }
+}
+
+/// A schema that keeps its references by convention only (no FOREIGN KEY at all, as in an
+/// application-managed or SQLite-imported database) still gets lines: inferred from the column
+/// names and PostgreSQL's own type names (`bigint`, `text`, `character varying`).
+#[tokio::test]
+#[ignore = "requires a live PostgreSQL (RUSTGRID_PG_*)"]
+async fn er_model_without_foreign_keys_infers_links_from_column_names() {
+    let config = config();
+    let database = config
+        .database
+        .clone()
+        .unwrap_or_else(|| "postgres".to_string());
+    let connection = PostgresDriver::new()
+        .connect(&config)
+        .await
+        .expect("connect");
+    let script = "DROP SCHEMA IF EXISTS rg_er_virtual CASCADE; CREATE SCHEMA rg_er_virtual; \
+        CREATE TABLE rg_er_virtual.clans (id bigint PRIMARY KEY, name text); \
+        CREATE TABLE rg_er_virtual.players (id text PRIMARY KEY, name text, clan_id bigint); \
+        CREATE TABLE rg_er_virtual.player_telegram (player_id text PRIMARY KEY, \
+            chat_id bigint, telegram_id bigint); \
+        CREATE TABLE rg_er_virtual.raids (id bigint PRIMARY KEY, clan_id bigint, \
+            leader_player_id character varying(64)); \
+        CREATE TABLE rg_er_virtual.reminders (id bigint PRIMARY KEY, chat_id bigint);";
+    connection
+        .execute_query_many(Some(&database), script)
+        .await
+        .expect("create the fixture");
+
+    let model = connection
+        .er_model(&database, Some("rg_er_virtual"))
+        .await
+        .expect("er model");
+    assert!(model.foreign_keys.is_empty());
+    let graph = rustgrid_core::ErGraph::build(model).with_inferred();
+    let mut links: Vec<String> = graph
+        .relations
+        .iter()
+        .map(|r| {
+            assert!(r.inferred);
+            format!(
+                "{}.{}->{}",
+                graph.tables[r.child].name, r.child_columns[0], graph.tables[r.parent].name
+            )
+        })
+        .collect();
+    links.sort();
+    assert_eq!(
+        links,
+        [
+            "player_telegram.player_id->players",
+            "players.clan_id->clans",
+            "raids.clan_id->clans",
+            "raids.leader_player_id->players",
+        ]
+    );
+
+    connection
+        .execute_query_many(Some(&database), "DROP SCHEMA rg_er_virtual CASCADE;")
+        .await
+        .expect("cleanup");
+}
+
+/// A schema of 400 tables in a chain loads in a handful of queries: far faster than walking the
+/// designer schema table by table, and with the same tables and relations.
+#[tokio::test]
+#[ignore = "requires a live PostgreSQL (RUSTGRID_PG_*)"]
+async fn er_model_scales_to_hundreds_of_tables() {
+    let config = config();
+    let database = config
+        .database
+        .clone()
+        .unwrap_or_else(|| "postgres".to_string());
+    let connection = PostgresDriver::new()
+        .connect(&config)
+        .await
+        .expect("connect");
+    let mut script =
+        String::from("DROP SCHEMA IF EXISTS rg_er_big CASCADE; CREATE SCHEMA rg_er_big;");
+    for index in 0..400 {
+        script.push_str(&format!(
+            "CREATE TABLE rg_er_big.t{index} (id int PRIMARY KEY, name text, created timestamptz{});",
+            if index > 0 {
+                format!(", prev_id int REFERENCES rg_er_big.t{}(id)", index - 1)
+            } else {
+                String::new()
+            }
+        ));
+    }
+    connection
+        .execute_query_many(Some(&database), &script)
+        .await
+        .expect("create the big schema");
+
+    let started = std::time::Instant::now();
+    let batched = connection
+        .er_model(&database, Some("rg_er_big"))
+        .await
+        .expect("batched model");
+    let batched_time = started.elapsed();
+    let started = std::time::Instant::now();
+    let walked = rustgrid_core::er::collect_from_table_schemas(
+        connection.as_ref(),
+        &database,
+        Some("rg_er_big"),
+    )
+    .await
+    .expect("per-table model");
+    let walked_time = started.elapsed();
+    eprintln!("batched {batched_time:?}, per table {walked_time:?}");
+
+    assert_eq!(batched.tables.len(), 400);
+    assert_eq!(walked.tables.len(), 400);
+    let batched_graph = rustgrid_core::ErGraph::build(batched);
+    let walked_graph = rustgrid_core::ErGraph::build(walked);
+    assert_eq!(batched_graph.relations.len(), 399);
+    assert_eq!(walked_graph.relations.len(), 399);
+    assert!(
+        batched_time < walked_time,
+        "{batched_time:?} vs {walked_time:?}"
+    );
+
+    connection
+        .execute_query_many(Some(&database), "DROP SCHEMA rg_er_big CASCADE;")
+        .await
+        .expect("cleanup");
+}

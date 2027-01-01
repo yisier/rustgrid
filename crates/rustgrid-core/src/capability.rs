@@ -39,6 +39,10 @@ pub enum DriverCapability {
     /// actions instead of letting the user stage edits the driver has to refuse; writes go
     /// through the SQL editor.
     ReadOnlyGrid,
+    /// Tables, columns and foreign keys can be read as an entity-relationship model
+    /// ([`Connection::er_model`](crate::Connection::er_model)), so the UI offers the ER diagram.
+    /// Engines without foreign keys (key-value, document stores, ClickHouse) leave it out.
+    EntityRelationships,
 }
 
 /// The set of capabilities an engine supports.

@@ -33,8 +33,9 @@ impl AppView {
         let mut saved_active_query = None;
         for (index, tab) in self.queries.iter().enumerate() {
             // Sequence property pages are transient views of one catalog object, and command-line
-            // sessions have no saved document; neither is saved or restored as query tabs.
-            if tab.sequence.is_some() || tab.cli.is_some() {
+            // sessions and ER diagrams have no saved document; none is saved or restored as a
+            // query tab.
+            if tab.sequence.is_some() || tab.cli.is_some() || tab.er.is_some() {
                 continue;
             }
             if self.active_query == Some(index) {

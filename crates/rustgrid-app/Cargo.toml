@@ -15,6 +15,7 @@ path = "src/main.rs"
 rustgrid-core.workspace = true
 rustgrid-backup.workspace = true
 rustgrid-export.workspace = true
+rustgrid-er.workspace = true
 rustgrid-import.workspace = true
 rustgrid-mysql.workspace = true
 rustgrid-sqlite.workspace = true

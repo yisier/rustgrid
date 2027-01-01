@@ -7,7 +7,8 @@ use rustgrid_core::{
     ConnectionFormSpec, ConnectionHomePage, ConnectionPage, ConnectionStandardField,
     DatabaseEditorSpec, DefaultSuggestion, DesignerColumnOption, DesignerFieldColumn,
     DesignerIndexColumn, DesignerIndexKind, DesignerTab, Driver, DriverCapabilities,
-    DriverDescriptor, DriverDialect, DriverIconStyle, DriverId, Error, Result, TableDesignerSpec,
+    DriverCapability, DriverDescriptor, DriverDialect, DriverIconStyle, DriverId, Error, Result,
+    TableDesignerSpec,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
@@ -144,8 +145,9 @@ impl Driver for SqliteDriver {
             icon: "icons/sqlite.svg",
             // A slightly brighter blue than the logo's #003b57 so it stays legible on dark themes.
             icon_style: DriverIconStyle::Brand(0x0f80cc),
-            // SQLite has no databases, server accounts, routines or schemas of its own.
-            capabilities: DriverCapabilities::none(),
+            // SQLite has no databases, server accounts, routines or schemas of its own; its
+            // foreign keys feed the ER diagram.
+            capabilities: DriverCapabilities::none().with(DriverCapability::EntityRelationships),
             database_editor: DatabaseEditorSpec::default(),
             // A file-based engine: the 常规 page edits one database file, and there is no TLS or
             // tunnel (a local file has no network endpoint), only 高级.

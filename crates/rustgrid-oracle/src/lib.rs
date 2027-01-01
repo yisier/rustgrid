@@ -8,6 +8,7 @@
 mod backup;
 mod connection;
 mod driver;
+mod er;
 mod helpers;
 mod routine;
 mod schema;

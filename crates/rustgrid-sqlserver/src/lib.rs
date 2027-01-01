@@ -1,5 +1,6 @@
 mod connection;
 mod driver;
+mod er;
 mod helpers;
 mod pool;
 mod sequence;

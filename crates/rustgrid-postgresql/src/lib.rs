@@ -1,6 +1,7 @@
 mod backup;
 mod connection;
 mod driver;
+mod er;
 mod extension;
 mod helpers;
 mod routine;

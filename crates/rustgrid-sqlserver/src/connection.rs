@@ -8,12 +8,12 @@ use rustgrid_core::read_only::{READ_ONLY_ERROR, sql_is_read_only};
 use rustgrid_core::spatial::decode_sqlserver_spatial;
 use rustgrid_core::{
     BackupObjectKind, CellValue, CheckDef, ColumnDef, ColumnInfo, Connection, DatabaseInfo,
-    DatabaseOptions, DriverDialect, DriverId, Error, FilterNode, ForeignKeyDef, IndexColumnDef,
-    IndexDef, ObjectDump, ObjectKind, ObjectPrivilegeRow, PageRequest, PrivilegeCatalog,
-    QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind, RowInsert,
-    RowUpdate, SequenceInfo, ServerSecurableGrant, TableInfo, TableOptions, TablePage, TableSchema,
-    TableStatus, TriggerDef, UniqueKeyDef, UserAccount, UserDetails, UserEdit, UserEditSection,
-    UserMapping, ViewDetails, ViewEdit, ViewInfo,
+    DatabaseOptions, DriverDialect, DriverId, ErModel, Error, FilterNode, ForeignKeyDef,
+    IndexColumnDef, IndexDef, ObjectDump, ObjectKind, ObjectPrivilegeRow, PageRequest,
+    PrivilegeCatalog, QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind,
+    RowInsert, RowUpdate, SequenceInfo, ServerSecurableGrant, TableInfo, TableOptions, TablePage,
+    TableSchema, TableStatus, TriggerDef, UniqueKeyDef, UserAccount, UserDetails, UserEdit,
+    UserEditSection, UserMapping, ViewDetails, ViewEdit, ViewInfo,
 };
 use tiberius::{QueryItem, Row, ToSql};
 
@@ -1523,6 +1523,10 @@ impl Connection for SqlServerConnection {
         Vec::new()
     }
 
+    async fn er_model(&self, database: &str, schema: Option<&str>) -> Result<ErModel> {
+        crate::er::er_model(self, database, schema).await
+    }
+
     async fn table_schema(&self, database: &str, table: &str) -> Result<TableSchema> {
         let (schema_name, table) = self.resolve_object(database, table).await?;
         let db = quote_identifier(database);
@@ -2926,7 +2930,7 @@ fn split_schema(name: &str) -> Option<(&str, &str)> {
     }
 }
 
-fn normalize_action(action: &str) -> String {
+pub(crate) fn normalize_action(action: &str) -> String {
     let action = action.replace('_', " ").to_ascii_uppercase();
     if action == "NO ACTION" {
         String::new()
@@ -2951,7 +2955,7 @@ fn table_status_from_overview_row(row: &[CellValue]) -> (String, TableStatus) {
     )
 }
 
-fn text_cell(row: &[CellValue], index: usize) -> String {
+pub(crate) fn text_cell(row: &[CellValue], index: usize) -> String {
     match row.get(index) {
         None | Some(CellValue::Null) => String::new(),
         Some(value) => value.as_display(),
@@ -2968,7 +2972,7 @@ fn u64_cell(row: &[CellValue], index: usize) -> Option<u64> {
     }
 }
 
-fn int_cell(row: &[CellValue], index: usize) -> Option<i64> {
+pub(crate) fn int_cell(row: &[CellValue], index: usize) -> Option<i64> {
     match row.get(index) {
         Some(CellValue::Int(value)) => Some(*value),
         Some(CellValue::Uint(value)) => i64::try_from(*value).ok(),
@@ -2977,7 +2981,7 @@ fn int_cell(row: &[CellValue], index: usize) -> Option<i64> {
     }
 }
 
-fn bool_cell(row: &[CellValue], index: usize) -> bool {
+pub(crate) fn bool_cell(row: &[CellValue], index: usize) -> bool {
     match row.get(index) {
         Some(CellValue::Bool(value)) => *value,
         Some(CellValue::Int(value)) => *value != 0,
@@ -3029,7 +3033,7 @@ fn display_type(
 }
 
 /// Reconstruct a column's `(base type, length, scale)` from `sys.types` metadata.
-fn parse_sys_type(
+pub(crate) fn parse_sys_type(
     type_name: &str,
     max_length: i64,
     precision: i64,

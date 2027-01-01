@@ -420,3 +420,79 @@ async fn designer_round_trips_a_table() {
     connection.close().await.unwrap();
     let _ = std::fs::remove_file(&path);
 }
+
+#[tokio::test]
+async fn reads_the_er_model_in_batched_queries() {
+    let path = std::env::temp_dir().join(format!(
+        "rustgrid-sqlite-er-{}-{:?}.db",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    std::fs::File::create(&path).expect("create the test database file");
+    let path = path.to_string_lossy().into_owned();
+    let connection = SqliteDriver::new()
+        .connect(&config(&path))
+        .await
+        .expect("connect");
+    for sql in [
+        "CREATE TABLE customers (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE)",
+        "CREATE TABLE orders (\
+            id INTEGER PRIMARY KEY, \
+            customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE, \
+            note TEXT)",
+        "CREATE TABLE order_lines (\
+            order_id INTEGER NOT NULL, line_no INTEGER NOT NULL, sku TEXT, \
+            PRIMARY KEY (order_id, line_no), \
+            FOREIGN KEY (order_id) REFERENCES orders)",
+        "CREATE TABLE profiles (\
+            customer_id INTEGER UNIQUE REFERENCES customers(id), bio TEXT)",
+        "CREATE TABLE categories (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES categories(id))",
+        "CREATE VIEW recent AS SELECT * FROM orders",
+    ] {
+        connection.execute_query(None, sql).await.expect(sql);
+    }
+
+    let model = connection.er_model(&path, None).await.expect("er model");
+    let names: Vec<&str> = model.tables.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "categories",
+            "customers",
+            "order_lines",
+            "orders",
+            "profiles"
+        ],
+        "tables only, sorted; the view is left out"
+    );
+    let lines = &model.tables[2];
+    assert_eq!(lines.primary_key(), vec!["order_id", "line_no"]);
+    assert_eq!(lines.columns[2].data_type, "TEXT");
+    assert!(lines.columns[2].nullable);
+    assert!(!lines.columns[0].nullable);
+    assert_eq!(model.tables[1].unique_keys, vec![vec!["email".to_string()]]);
+
+    let graph = rustgrid_core::ErGraph::build(model);
+    assert!(graph.unresolved.is_empty(), "{:?}", graph.unresolved);
+    assert_eq!(graph.relations.len(), 4);
+    let find = |child: &str| {
+        graph
+            .relations
+            .iter()
+            .find(|r| graph.tables[r.child].name == child)
+            .unwrap_or_else(|| panic!("relation from {child}"))
+    };
+    let orders = find("orders");
+    assert_eq!(graph.tables[orders.parent].name, "customers");
+    assert_eq!(orders.on_delete, "CASCADE");
+    assert_eq!(orders.parent_end, rustgrid_core::Multiplicity::ExactlyOne);
+    // `REFERENCES orders` without columns targets the parent's primary key.
+    let lines = find("order_lines");
+    assert_eq!(lines.parent_columns, vec!["id"]);
+    assert!(lines.identifying);
+    let profiles = find("profiles");
+    assert_eq!(profiles.cardinality(), rustgrid_core::Cardinality::OneToOne);
+    assert!(find("categories").is_self_reference());
+    let _ = std::fs::remove_file(&path);
+}

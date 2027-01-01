@@ -7,7 +7,7 @@ use oracledb::{Connection as OracleRawConnection, ToDbValue};
 use rustgrid_core::read_only::{READ_ONLY_ERROR, sql_is_read_only};
 use rustgrid_core::{
     BackupObjectKind, ColumnInfo, Connection, DatabaseInfo, DatabaseOptions, DriverDialect,
-    DriverId, Error, FilterNode, ObjectDump, ObjectKind, ObjectPrivilegeRow, PageRequest,
+    DriverId, ErModel, Error, FilterNode, ObjectDump, ObjectKind, ObjectPrivilegeRow, PageRequest,
     PrivilegeCatalog, QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo, RoutineKind,
     RowInsert, RowUpdate, SequenceInfo, TableInfo, TablePage, TableSchema, TableStatus,
     UserAccount, UserDetails, UserEdit, UserEditSection, ViewDetails, ViewEdit,
@@ -1087,6 +1087,14 @@ impl Connection for OracleConnection {
     async fn restore_object(&self, database: &str, object: &ObjectDump) -> Result<()> {
         ensure_writable(self.read_only)?;
         crate::backup::restore_object(self, database, object).await
+    }
+
+    async fn er_model(&self, database: &str, schema: Option<&str>) -> Result<ErModel> {
+        match crate::er::er_model(self, schema).await {
+            Ok(model) => Ok(model),
+            // A restricted dictionary view: fall back to the designer's per-table reads.
+            Err(_) => rustgrid_core::er::collect_from_table_schemas(self, database, schema).await,
+        }
     }
 
     async fn table_schema(&self, database: &str, table: &str) -> Result<TableSchema> {

@@ -2932,6 +2932,8 @@ pub struct AppView {
     query_editors: Vec<Option<Entity<ui::SqlEditor>>>,
     /// One command-line prompt input per CLI query tab, keyed by the tab's id.
     cli_inputs: std::collections::HashMap<u64, Entity<TextInput>>,
+    /// The table-picker search field of each ER diagram tab, keyed by the tab's id.
+    er_inputs: std::collections::HashMap<u64, Entity<TextInput>>,
     /// Read-only SQL preview editors (routine/view ?? tabs), keyed by tab fingerprint.
     preview_editors: std::collections::HashMap<String, Entity<ui::SqlEditor>>,
     /// The diff highlights last applied to each read-only preview (the transfer window's DDL
@@ -3588,6 +3590,8 @@ mod design;
 mod design_view;
 mod dialogs;
 mod dump;
+mod er_diagram;
+mod er_view;
 mod export;
 mod extension_manager;
 mod file_dialog;
@@ -3652,6 +3656,7 @@ mod widgets;
 mod window_geometry;
 mod workspace;
 
+pub(crate) use er_diagram::ErTabState;
 use info_pane::{InfoPane, SidebarHost};
 
 /// A configured shortcut, formatted for display: `"secondary-r"` reads `Ctrl+R` on Windows/Linux
@@ -4111,6 +4116,7 @@ impl AppView {
             grid_focus_pending: false,
             query_editors: Vec::new(),
             cli_inputs: std::collections::HashMap::new(),
+            er_inputs: std::collections::HashMap::new(),
             preview_editors: std::collections::HashMap::new(),
             preview_decorations: std::collections::HashMap::new(),
             completion_catalog: Arc::new(std::sync::RwLock::new(

@@ -4,6 +4,7 @@ members = [
     "crates/rustgrid-core",
     "crates/rustgrid-backup",
     "crates/rustgrid-export",
+    "crates/rustgrid-er",
     "crates/rustgrid-import",
     "crates/rustgrid-mysql",
     "crates/rustgrid-sqlite",
@@ -44,6 +45,7 @@ authors = ["yisier"]
 rustgrid-core = { path = "crates/rustgrid-core" }
 rustgrid-backup = { path = "crates/rustgrid-backup" }
 rustgrid-export = { path = "crates/rustgrid-export" }
+rustgrid-er = { path = "crates/rustgrid-er" }
 rustgrid-import = { path = "crates/rustgrid-import" }
 rustgrid-mysql = { path = "crates/rustgrid-mysql" }
 rustgrid-sqlite = { path = "crates/rustgrid-sqlite" }

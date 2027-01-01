@@ -2,6 +2,8 @@ pub mod capability;
 pub mod descriptor;
 pub mod dialect;
 pub mod driver;
+pub mod er;
+pub mod er_infer;
 pub mod error;
 pub mod extension;
 pub mod model;
@@ -35,6 +37,11 @@ pub use driver::{
     Connection, DatabaseEditorSpec, Driver, ScriptSession, UserEditorSpec, Watch, WatchEvent,
     WatchSpec,
 };
+pub use er::{
+    Cardinality, CatalogColumn, CatalogKeyColumn, CatalogKeyKind, ErColumn, ErForeignKey, ErGraph,
+    ErModel, ErRelation, ErTable, Multiplicity,
+};
+pub use er_infer::infer_relations;
 pub use error::{Error, Result};
 pub use extension::{ExtensionChange, ExtensionInfo, ExtensionVersionInfo};
 pub use model::{

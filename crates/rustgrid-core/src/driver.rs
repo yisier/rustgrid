@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use crate::capability::DriverCapabilities;
 use crate::descriptor::{ConnectionFormSpec, DriverDescriptor, DriverIconStyle, TableDesignerSpec};
 use crate::dialect::DriverDialect;
+use crate::er::{ErModel, collect_from_table_schemas};
 use crate::error::{Error, Result};
 use crate::extension::{ExtensionChange, ExtensionInfo};
 use crate::model::{
@@ -821,6 +822,16 @@ pub trait Connection: Send + Sync {
 
     /// Introspect the full definition of an existing table (or view).
     async fn table_schema(&self, database: &str, table: &str) -> Result<TableSchema>;
+
+    /// The entity-relationship model of `database` (restricted to `schema` on schema-qualified
+    /// engines): every table with its columns, keys and foreign keys, for the ER diagram.
+    ///
+    /// The default walks [`Self::list_tables`] + [`Self::table_schema`], one round trip per
+    /// table. Drivers with a queryable catalog override it with a few batched queries so a schema
+    /// of hundreds of tables loads in one go.
+    async fn er_model(&self, database: &str, schema: Option<&str>) -> Result<ErModel> {
+        collect_from_table_schemas(self, database, schema).await
+    }
 
     /// Build the DDL script that turns `original` into `modified`. When `original` is `None`
     /// the script creates the table; when it is `Some` it alters the table to match `modified`.

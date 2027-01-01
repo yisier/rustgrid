@@ -520,6 +520,19 @@ impl AppView {
                         }),
                     ));
                 }
+                // The database row draws every user schema at once (Navicat-style). Schema engines
+                // also offer a one-schema diagram on each schema row, but a PostgreSQL database
+                // whose tree is shown flat has no schema row, so this entry must not depend on it.
+                if self.driver_supports(ci, DriverCapability::EntityRelationships) {
+                    items = items.child(self.context_item(
+                        "db-er-diagram",
+                        t!("database.er_diagram").to_string(),
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.context_menu = None;
+                            this.open_er_diagram(ci, di, None, cx);
+                        }),
+                    ));
+                }
                 if self.driver_supports(ci, DriverCapability::Extensions) {
                     items = items.child(self.context_item(
                         "db-extensions",
@@ -732,7 +745,19 @@ impl AppView {
                         false,
                         window,
                         cx,
-                    ))
+                    ));
+                if self.driver_supports(ci, DriverCapability::EntityRelationships) {
+                    let er_schema = schema.clone();
+                    items = items.child(self.context_item(
+                        "schema-er-diagram",
+                        t!("database.er_diagram").to_string(),
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.context_menu = None;
+                            this.open_er_diagram(ci, di, Some(er_schema.clone()), cx);
+                        }),
+                    ));
+                }
+                items = items
                     .child(PopupMenuItem::separator())
                     .child(self.context_item(
                         "schema-delete",

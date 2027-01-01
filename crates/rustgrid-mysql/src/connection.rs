@@ -6,7 +6,7 @@ use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use futures_util::TryStreamExt;
 use rustgrid_core::{
     BackupObjectKind, CellValue, CheckDef, ColumnDef, ColumnInfo, Connection, DatabaseInfo,
-    DatabaseOptions, DriverId, Error, FilterCondition, FilterConjunction, FilterNode,
+    DatabaseOptions, DriverId, ErModel, Error, FilterCondition, FilterConjunction, FilterNode,
     FilterOperator, ForeignKeyDef, IndexColumnDef, IndexDef, ObjectDump, ObjectKind,
     ObjectPrivilegeRow, PageRequest, PrivilegeCatalog, QueryResult, Result, RoutineDetails,
     RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, ScriptSession, SequenceInfo,
@@ -27,7 +27,7 @@ use crate::engine::Engine;
 pub struct MysqlConnection {
     pub(crate) pool: MySqlPool,
     /// Which MySQL-protocol engine (MySQL, MariaDB or StarRocks) this connection targets.
-    engine: Engine,
+    pub(crate) engine: Engine,
     /// Whether `INFORMATION_SCHEMA.COLUMNS` has `GENERATION_EXPRESSION` (MySQL 5.7.6+ / MariaDB
     /// 10.2+). Older servers reject the whole column query with `1054`, so the first failure flips
     /// this off and later schema loads leave the column out instead of failing again.
@@ -35,7 +35,7 @@ pub struct MysqlConnection {
     /// Whether `INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS` exists (MySQL 5.1.10+). Older servers
     /// reject the foreign-key query with `1109`, so the first failure flips this off and later
     /// schema loads read the keys from `KEY_COLUMN_USAGE` and their rules from the DDL.
-    referential_constraints: AtomicBool,
+    pub(crate) referential_constraints: AtomicBool,
     /// `true` once a catalog query was rejected with `1047 ER_UNKNOWN_COM_ERROR`. MySQL-protocol
     /// middlewares (UDAL/TeleDB DBProxy, MyCAT, ...) run their own SQL parser and can refuse
     /// server-side prepares altogether, so this session then runs every generated statement
@@ -100,7 +100,7 @@ impl MysqlConnection {
 
     /// Whether this session already met a server that rejects server-side prepares (a
     /// MySQL-protocol proxy): every generated statement is rendered for the text protocol instead.
-    fn text_protocol(&self) -> bool {
+    pub(crate) fn text_protocol(&self) -> bool {
         self.text_protocol.load(Ordering::Relaxed)
     }
 
@@ -160,7 +160,7 @@ impl MysqlConnection {
 
     /// Whether this session already met a server that cannot read `INFORMATION_SCHEMA` for the
     /// logged-in account: every catalog read then uses `SHOW` (issue #91).
-    fn catalog_via_show(&self) -> bool {
+    pub(crate) fn catalog_via_show(&self) -> bool {
         self.catalog_via_show.load(Ordering::Relaxed)
     }
 
@@ -187,7 +187,10 @@ impl MysqlConnection {
 
     /// Acquire one pooled connection for an operation on `database`, selecting the database first
     /// when a middleware already demanded one (see [`Self::needs_database`]).
-    async fn database_connection(&self, database: &str) -> Result<PoolConnection<MySql>> {
+    pub(crate) async fn database_connection(
+        &self,
+        database: &str,
+    ) -> Result<PoolConnection<MySql>> {
         let mut connection = self.pool.acquire().await.map_err(map_query_error)?;
         if self.needs_database() {
             connection
@@ -456,7 +459,7 @@ impl MysqlConnection {
     /// Run one metadata query with the protocol the session has settled on. A MySQL-protocol
     /// proxy (UDAL) accepts text statements after the database is selected but rewrites some
     /// prepared catalog queries; Navicat and DBX read all table metadata over the text protocol.
-    async fn metadata_rows(
+    pub(crate) async fn metadata_rows(
         &self,
         connection: &mut MySqlConnection,
         database: &str,
@@ -2322,6 +2325,10 @@ impl Connection for MysqlConnection {
         result
     }
 
+    async fn er_model(&self, database: &str, schema: Option<&str>) -> Result<ErModel> {
+        crate::er::er_model(self, database, schema).await
+    }
+
     async fn table_schema(&self, database: &str, table: &str) -> Result<TableSchema> {
         if self.needs_database() || self.catalog_via_show() {
             return self.table_schema_via_show(database, table).await;
@@ -3327,7 +3334,7 @@ fn foreign_key_rules(ddl: &str, name: &str) -> (String, String) {
 }
 
 /// Normalize a referential action (`NO ACTION` becomes an empty, i.e. default, rule).
-fn normalize_rule(rule: &str) -> String {
+pub(crate) fn normalize_rule(rule: &str) -> String {
     if rule.eq_ignore_ascii_case("NO ACTION") {
         String::new()
     } else {

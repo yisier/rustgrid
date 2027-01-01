@@ -57,12 +57,15 @@ impl Driver for OdbcDriver {
         false
     }
 
-    /// Dameng (DM8) has sequences and the Oracle-compatible catalogs to read and alter them;
-    /// the other ODBC engines keep the capability off.
+    /// Dameng (DM8) has sequences and the Oracle-compatible catalogs to read and alter them, and
+    /// its designer reads foreign keys, so the ER diagram works through the per-table path; the
+    /// other ODBC engines keep both capabilities off.
     fn capabilities_for(&self, profile: &ConnectionProfile) -> DriverCapabilities {
         let capabilities = self.descriptor().capabilities;
         if engine_hint(profile) == "dameng" {
-            capabilities.with(DriverCapability::Sequences)
+            capabilities
+                .with(DriverCapability::Sequences)
+                .with(DriverCapability::EntityRelationships)
         } else {
             capabilities
         }

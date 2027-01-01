@@ -937,6 +937,8 @@ pub struct QueryTab {
     pub batch: Option<BatchQuery>,
     /// `Some` when this tab is an interactive command-line session instead of a SQL editor.
     pub cli: Option<CliTabState>,
+    /// `Some` when this tab shows an ER diagram of its database/schema instead of a SQL editor.
+    pub er: Option<crate::app::ErTabState>,
 }
 
 impl QueryTab {
@@ -973,6 +975,7 @@ impl QueryTab {
             sequence: None,
             batch: None,
             cli: None,
+            er: None,
         }
     }
 

@@ -21,6 +21,13 @@ impl AppView {
         if self
             .queries
             .get(query_index)
+            .is_some_and(|query| query.er.is_some())
+        {
+            return self.render_er_view(query_index, window, cx);
+        }
+        if self
+            .queries
+            .get(query_index)
             .is_some_and(|query| query.cli.is_some())
         {
             return self.render_cli_view(query_index, window, cx);

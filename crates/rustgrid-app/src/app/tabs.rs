@@ -1005,7 +1005,19 @@ impl Render for TabBar {
                         .and_then(|connection| app.connections.get(connection))
                         .map(|node| node.profile.name.clone())
                         .unwrap_or_default();
-                    let (icon, icon_color, title) = if query.cli.is_some() {
+                    let (icon, icon_color, title) = if query.er.is_some() {
+                        let scope = match (query.database.as_deref(), query.schema.as_deref()) {
+                            (Some(database), Some(schema)) if !schema.is_empty() => {
+                                format!("{database}.{schema}")
+                            }
+                            (database, _) => database.unwrap_or_default().to_string(),
+                        };
+                        (
+                            "icons/er_diagram.svg",
+                            app.theme.icon_tables,
+                            format!("{} @{} ({})", t!("er.title"), scope, connection_name),
+                        )
+                    } else if query.cli.is_some() {
                         (
                             "icons/new_query.svg",
                             app.theme.icon_queries,
