@@ -93,7 +93,8 @@ impl Driver for MysqlDriver {
             capabilities: DriverCapabilities::none()
                 .with(DriverCapability::DatabaseManagement)
                 .with(DriverCapability::Users)
-                .with(DriverCapability::Routines),
+                .with(DriverCapability::Routines)
+                .with(DriverCapability::EntityRelationships),
             database_editor: self.database_editor(),
             connection_form: ConnectionFormSpec {
                 options: vec![ConnectionFieldSpec {
@@ -201,7 +202,8 @@ impl Driver for MariaDbDriver {
                 .with(DriverCapability::DatabaseManagement)
                 .with(DriverCapability::Users)
                 .with(DriverCapability::Routines)
-                .with(DriverCapability::Sequences),
+                .with(DriverCapability::Sequences)
+                .with(DriverCapability::EntityRelationships),
             database_editor: self.database_editor(),
             connection_form: Default::default(),
             order: 60,
@@ -558,6 +560,12 @@ mod tests {
         );
         assert!(!driver.supports_table_designer(&starrocks));
         assert!(!driver.supports_backup(&starrocks));
+        assert!(
+            !driver
+                .capabilities_for(&starrocks)
+                .has(DriverCapability::EntityRelationships),
+            "StarRocks has no foreign keys"
+        );
 
         let mysql = profile(None);
         assert!(driver.capabilities_for(&mysql).has(DriverCapability::Users));
@@ -568,6 +576,11 @@ mod tests {
         );
         assert!(driver.supports_table_designer(&mysql));
         assert!(driver.supports_backup(&mysql));
+        assert!(
+            driver
+                .capabilities_for(&mysql)
+                .has(DriverCapability::EntityRelationships)
+        );
     }
 
     #[test]

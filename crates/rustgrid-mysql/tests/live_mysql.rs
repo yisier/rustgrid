@@ -1265,3 +1265,105 @@ async fn live_mariadb_sequences_round_trip() {
         .await;
     connection.close().await.expect("close");
 }
+
+/// The ER model is read with a few batched `information_schema` queries: tables only (no views),
+/// composite keys in constraint order, unique keys, rules, and cross-database references left
+/// unresolved.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires a live MySQL server (set RUSTGRID_MYSQL_PASSWORD)"]
+async fn live_er_model_reads_keys_in_batches() {
+    let driver = rustgrid_mysql::MysqlDriver::new();
+    let connection = driver
+        .connect(&config())
+        .await
+        .expect("connect to the live server");
+    let db = "rustgrid_er_live";
+    let other = "rustgrid_er_live_other";
+    for sql in [
+        format!("DROP DATABASE IF EXISTS {db}"),
+        format!("DROP DATABASE IF EXISTS {other}"),
+        format!("CREATE DATABASE {db}"),
+        format!("CREATE DATABASE {other}"),
+        format!("CREATE TABLE {other}.tenants (id INT PRIMARY KEY) ENGINE=InnoDB"),
+        format!(
+            "CREATE TABLE {db}.customers (id INT PRIMARY KEY, email VARCHAR(190) NOT NULL, \
+             UNIQUE KEY uq_email (email)) ENGINE=InnoDB COMMENT='people who buy'"
+        ),
+        format!(
+            "CREATE TABLE {db}.orders (id INT PRIMARY KEY, customer_id INT NOT NULL, \
+             tenant_id INT NULL, \
+             CONSTRAINT fk_orders_customer FOREIGN KEY (customer_id) REFERENCES customers(id) \
+               ON DELETE CASCADE, \
+             CONSTRAINT fk_orders_tenant FOREIGN KEY (tenant_id) REFERENCES {other}.tenants(id)) \
+             ENGINE=InnoDB"
+        ),
+        format!(
+            "CREATE TABLE {db}.order_lines (order_id INT NOT NULL, line_no INT NOT NULL, \
+             sku VARCHAR(20) NULL COMMENT 'stock unit', PRIMARY KEY (order_id, line_no), \
+             CONSTRAINT fk_lines_order FOREIGN KEY (order_id) REFERENCES orders(id)) ENGINE=InnoDB"
+        ),
+        format!(
+            "CREATE TABLE {db}.pairs (a INT NOT NULL, b INT NOT NULL, PRIMARY KEY (a, b), \
+             KEY ix_ba (b, a)) ENGINE=InnoDB"
+        ),
+        format!(
+            "CREATE TABLE {db}.pair_notes (id INT PRIMARY KEY, a INT NOT NULL, b INT NOT NULL, \
+             CONSTRAINT fk_notes_pair FOREIGN KEY (b, a) REFERENCES pairs(b, a)) ENGINE=InnoDB"
+        ),
+        format!("CREATE VIEW {db}.recent AS SELECT * FROM {db}.orders"),
+    ] {
+        connection
+            .execute_query(None, &sql)
+            .await
+            .unwrap_or_else(|error| panic!("{sql}: {error}"));
+    }
+
+    let model = connection.er_model(db, None).await.expect("er model");
+    // Tables only (no view), in the server's collation order.
+    let mut names: Vec<&str> = model.tables.iter().map(|t| t.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        vec!["customers", "order_lines", "orders", "pair_notes", "pairs"]
+    );
+    let table = |name: &str| model.tables.iter().find(|t| t.name == name).unwrap();
+    assert_eq!(table("customers").comment, "people who buy");
+    assert_eq!(
+        table("customers").unique_keys,
+        vec![vec!["email".to_string()]]
+    );
+    let lines = table("order_lines");
+    assert_eq!(lines.primary_key(), vec!["order_id", "line_no"]);
+    assert_eq!(lines.columns[2].data_type, "varchar(20)");
+    assert_eq!(lines.columns[2].comment, "stock unit");
+    assert!(lines.columns[2].nullable);
+
+    let graph = rustgrid_core::ErGraph::build(model);
+    assert_eq!(graph.relations.len(), 3, "{:?}", graph.relations);
+    assert_eq!(graph.unresolved.len(), 1, "the other database's table");
+    assert_eq!(graph.unresolved[0].referenced_schema, other);
+    let relation = |name: &str| {
+        graph
+            .relations
+            .iter()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    assert_eq!(relation("fk_orders_customer").on_delete, "CASCADE");
+    assert_eq!(
+        relation("fk_orders_customer").parent_end,
+        rustgrid_core::Multiplicity::ExactlyOne
+    );
+    assert!(relation("fk_lines_order").identifying);
+    let notes = relation("fk_notes_pair");
+    assert_eq!(notes.child_columns, vec!["b", "a"]);
+    assert_eq!(notes.parent_columns, vec!["b", "a"]);
+
+    for sql in [
+        format!("DROP DATABASE {db}"),
+        format!("DROP DATABASE {other}"),
+    ] {
+        connection.execute_query(None, &sql).await.expect("cleanup");
+    }
+    connection.close().await.expect("close");
+}

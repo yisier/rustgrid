@@ -1,6 +1,7 @@
 mod connection;
 mod driver;
 mod engine;
+mod er;
 mod routine;
 mod sequence;
 mod user;
