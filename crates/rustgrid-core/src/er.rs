@@ -501,6 +501,147 @@ impl ErGraph {
     }
 }
 
+/// One column row of a batched catalog query (see [`ErModel::from_catalog`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CatalogColumn {
+    pub schema: String,
+    pub table: String,
+    pub name: String,
+    pub data_type: String,
+    pub nullable: bool,
+    pub comment: String,
+}
+
+/// What a key constraint is, for [`CatalogKeyColumn`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CatalogKeyKind {
+    Primary,
+    Unique,
+    Foreign {
+        referenced_schema: String,
+        referenced_table: String,
+        referenced_column: String,
+        on_delete: String,
+        on_update: String,
+    },
+}
+
+/// One column of one key constraint, as a batched catalog query returns it: one row per
+/// (constraint, column), with the column's position inside the constraint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogKeyColumn {
+    pub schema: String,
+    pub table: String,
+    pub constraint: String,
+    pub kind: CatalogKeyKind,
+    pub column: String,
+    /// 1-based (or any ascending) position of the column inside the constraint.
+    pub position: i64,
+}
+
+impl ErModel {
+    /// Assemble a model from the flat rows of batched catalog queries, the shape every driver's
+    /// `information_schema`/system-catalog reads produce:
+    ///
+    /// * `tables` — `(schema, table, comment)` in display order; only these tables are kept, so
+    ///   column or key rows of views or other objects are ignored;
+    /// * `columns` — in ordinal order within each table;
+    /// * `keys` — one row per constraint column, in any order.
+    pub fn from_catalog(
+        tables: Vec<(String, String, String)>,
+        columns: Vec<CatalogColumn>,
+        keys: Vec<CatalogKeyColumn>,
+    ) -> ErModel {
+        let mut index: HashMap<(String, String), usize> = HashMap::with_capacity(tables.len());
+        let mut model = ErModel {
+            tables: Vec::with_capacity(tables.len()),
+            foreign_keys: Vec::new(),
+        };
+        for (schema, name, comment) in tables {
+            if index.contains_key(&(schema.clone(), name.clone())) {
+                continue;
+            }
+            index.insert((schema.clone(), name.clone()), model.tables.len());
+            let mut table = ErTable::new(schema, name);
+            table.comment = comment;
+            model.tables.push(table);
+        }
+        for column in columns {
+            if let Some(&table) = index.get(&(column.schema, column.table)) {
+                model.tables[table].columns.push(ErColumn {
+                    name: column.name,
+                    data_type: column.data_type,
+                    nullable: column.nullable,
+                    primary_key: false,
+                    foreign_key: false,
+                    comment: column.comment,
+                });
+            }
+        }
+
+        // Group the key rows by constraint, keeping the first-seen order of constraints so the
+        // result is deterministic for a deterministic query.
+        let mut groups: Vec<(usize, String, Vec<CatalogKeyColumn>)> = Vec::new();
+        let mut group_of: HashMap<(usize, String), usize> = HashMap::new();
+        for key in keys {
+            let Some(&table) = index.get(&(key.schema.clone(), key.table.clone())) else {
+                continue;
+            };
+            let slot = *group_of
+                .entry((table, key.constraint.clone()))
+                .or_insert_with(|| {
+                    groups.push((table, key.constraint.clone(), Vec::new()));
+                    groups.len() - 1
+                });
+            groups[slot].2.push(key);
+        }
+        for (table, constraint, mut rows) in groups {
+            rows.sort_by_key(|row| row.position);
+            let columns: Vec<String> = rows.iter().map(|row| row.column.clone()).collect();
+            match &rows[0].kind {
+                CatalogKeyKind::Primary => {
+                    for column in &mut model.tables[table].columns {
+                        if columns.iter().any(|key| *key == column.name) {
+                            column.primary_key = true;
+                        }
+                    }
+                }
+                CatalogKeyKind::Unique => model.tables[table].unique_keys.push(columns),
+                CatalogKeyKind::Foreign {
+                    referenced_schema,
+                    referenced_table,
+                    on_delete,
+                    on_update,
+                    ..
+                } => {
+                    let referenced_columns = rows
+                        .iter()
+                        .map(|row| match &row.kind {
+                            CatalogKeyKind::Foreign {
+                                referenced_column, ..
+                            } => referenced_column.clone(),
+                            _ => String::new(),
+                        })
+                        .collect();
+                    let owner = &model.tables[table];
+                    model.foreign_keys.push(ErForeignKey {
+                        name: constraint,
+                        schema: owner.schema.clone(),
+                        table: owner.name.clone(),
+                        columns,
+                        referenced_schema: referenced_schema.clone(),
+                        referenced_table: referenced_table.clone(),
+                        referenced_columns,
+                        on_delete: on_delete.clone(),
+                        on_update: on_update.clone(),
+                    });
+                }
+            }
+        }
+        model
+    }
+}
+
 /// Convert a designer [`TableSchema`] into an [`ErTable`] + its foreign keys.
 pub fn er_table_from_schema(
     schema_name: &str,
@@ -914,6 +1055,112 @@ mod tests {
         assert_eq!(keys[0].schema, "app");
         assert_eq!(keys[0].table, "users");
         assert_eq!(keys[0].on_delete, "CASCADE");
+    }
+
+    fn key(
+        table: &str,
+        constraint: &str,
+        kind: CatalogKeyKind,
+        column: &str,
+        position: i64,
+    ) -> CatalogKeyColumn {
+        CatalogKeyColumn {
+            schema: "s".into(),
+            table: table.into(),
+            constraint: constraint.into(),
+            kind,
+            column: column.into(),
+            position,
+        }
+    }
+
+    fn catalog_column(table: &str, name: &str, nullable: bool) -> CatalogColumn {
+        CatalogColumn {
+            schema: "s".into(),
+            table: table.into(),
+            name: name.into(),
+            data_type: "int".into(),
+            nullable,
+            comment: String::new(),
+        }
+    }
+
+    fn foreign(table: &str, column: &str) -> CatalogKeyKind {
+        CatalogKeyKind::Foreign {
+            referenced_schema: "s".into(),
+            referenced_table: table.into(),
+            referenced_column: column.into(),
+            on_delete: "CASCADE".into(),
+            on_update: String::new(),
+        }
+    }
+
+    #[test]
+    fn assembles_a_model_from_catalog_rows() {
+        let tables = vec![
+            (
+                "s".to_string(),
+                "lines".to_string(),
+                "order lines".to_string(),
+            ),
+            ("s".to_string(), "orders".to_string(), String::new()),
+            (
+                "s".to_string(),
+                "orders".to_string(),
+                "duplicate row".to_string(),
+            ),
+        ];
+        let columns = vec![
+            catalog_column("lines", "order_id", false),
+            catalog_column("lines", "line_no", false),
+            catalog_column("lines", "sku", true),
+            catalog_column("orders", "id", false),
+            catalog_column("orders", "tenant", false),
+            catalog_column("a_view", "x", true),
+        ];
+        let keys = vec![
+            // Composite FK delivered out of order.
+            key(
+                "lines",
+                "fk_lines_orders",
+                foreign("orders", "tenant"),
+                "line_no",
+                2,
+            ),
+            key(
+                "lines",
+                "fk_lines_orders",
+                foreign("orders", "id"),
+                "order_id",
+                1,
+            ),
+            key("lines", "pk_lines", CatalogKeyKind::Primary, "line_no", 2),
+            key("lines", "pk_lines", CatalogKeyKind::Primary, "order_id", 1),
+            key("lines", "uq_sku", CatalogKeyKind::Unique, "sku", 1),
+            key("orders", "pk_orders", CatalogKeyKind::Primary, "id", 1),
+            key("a_view", "pk", CatalogKeyKind::Primary, "x", 1),
+        ];
+        let model = ErModel::from_catalog(tables, columns, keys);
+        assert_eq!(model.tables.len(), 2);
+        assert_eq!(model.tables[0].comment, "order lines");
+        assert_eq!(model.tables[0].primary_key(), vec!["order_id", "line_no"]);
+        assert_eq!(model.tables[0].unique_keys, vec![vec!["sku".to_string()]]);
+        assert_eq!(model.tables[1].primary_key(), vec!["id"]);
+        assert_eq!(model.foreign_keys.len(), 1);
+        let fk = &model.foreign_keys[0];
+        assert_eq!(fk.columns, vec!["order_id", "line_no"]);
+        assert_eq!(fk.referenced_columns, vec!["id", "tenant"]);
+        assert_eq!(fk.on_delete, "CASCADE");
+        assert_eq!((fk.schema.as_str(), fk.table.as_str()), ("s", "lines"));
+
+        let graph = ErGraph::build(model);
+        assert_eq!(graph.relations.len(), 1);
+        assert!(graph.relations[0].identifying);
+        assert_eq!(
+            graph.relations[0].child_end,
+            Multiplicity::ZeroOrOne,
+            "FK = PK"
+        );
     }
 
     #[test]

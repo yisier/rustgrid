@@ -37,7 +37,8 @@ pub use driver::{
     WatchSpec,
 };
 pub use er::{
-    Cardinality, ErColumn, ErForeignKey, ErGraph, ErModel, ErRelation, ErTable, Multiplicity,
+    Cardinality, CatalogColumn, CatalogKeyColumn, CatalogKeyKind, ErColumn, ErForeignKey, ErGraph,
+    ErModel, ErRelation, ErTable, Multiplicity,
 };
 pub use error::{Error, Result};
 pub use extension::{ExtensionChange, ExtensionInfo, ExtensionVersionInfo};

@@ -2,11 +2,12 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 use rustgrid_core::{
-    BackupObjectKind, CellValue, ColumnDef, ColumnInfo, Connection, DatabaseInfo, DatabaseOptions,
-    DriverId, Error, FilterCondition, FilterConjunction, FilterNode, FilterOperator, ForeignKeyDef,
-    IndexColumnDef, IndexDef, ObjectDump, ObjectKind, PageRequest, QueryResult, Result, RowInsert,
-    RowUpdate, ScriptSession, TableInfo, TableOptions, TablePage, TableSchema, TableStatus,
-    TriggerDef, ViewDetails, ViewEdit, ViewInfo,
+    BackupObjectKind, CatalogColumn, CatalogKeyColumn, CatalogKeyKind, CellValue, ColumnDef,
+    ColumnInfo, Connection, DatabaseInfo, DatabaseOptions, DriverId, ErModel, Error,
+    FilterCondition, FilterConjunction, FilterNode, FilterOperator, ForeignKeyDef, IndexColumnDef,
+    IndexDef, ObjectDump, ObjectKind, PageRequest, QueryResult, Result, RowInsert, RowUpdate,
+    ScriptSession, TableInfo, TableOptions, TablePage, TableSchema, TableStatus, TriggerDef,
+    ViewDetails, ViewEdit, ViewInfo,
 };
 use sqlx::error::DatabaseError;
 use sqlx::sqlite::{SqliteColumn, SqliteRow};
@@ -31,6 +32,154 @@ pub struct SqliteConnection {
 impl SqliteConnection {
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }
+    }
+
+    /// The ER model in four catalog queries, whatever the number of tables: SQLite's
+    /// table-valued `pragma_*` functions join against `sqlite_master` (SQLite 3.16+).
+    async fn er_model_batched(&self) -> Result<ErModel> {
+        let table_rows = sqlx::query(
+            "SELECT name FROM sqlite_master \
+             WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_query_error)?;
+        let tables: Vec<(String, String, String)> = table_rows
+            .iter()
+            .map(|row| {
+                let name: String = row.try_get(0).map_err(map_query_error)?;
+                Ok((String::new(), name, String::new()))
+            })
+            .collect::<Result<_>>()?;
+
+        let column_rows = sqlx::query(
+            "SELECT m.name, p.name, p.type, p.\"notnull\", p.pk \
+             FROM sqlite_master AS m \
+             JOIN pragma_table_info(m.name) AS p \
+             WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%' \
+             ORDER BY m.name, p.cid",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_query_error)?;
+        let mut columns = Vec::with_capacity(column_rows.len());
+        let mut keys = Vec::new();
+        // Each table's primary key, for foreign keys that name no parent columns.
+        let mut primary: HashMap<String, Vec<(i64, String)>> = HashMap::new();
+        for row in &column_rows {
+            let table: String = row.try_get(0).map_err(map_query_error)?;
+            let name: String = row.try_get(1).map_err(map_query_error)?;
+            let data_type: String = row.try_get(2).unwrap_or_default();
+            let not_null: i64 = row.try_get(3).unwrap_or(0);
+            let pk: i64 = row.try_get(4).unwrap_or(0);
+            if pk > 0 {
+                primary
+                    .entry(table.clone())
+                    .or_default()
+                    .push((pk, name.clone()));
+                keys.push(CatalogKeyColumn {
+                    schema: String::new(),
+                    table: table.clone(),
+                    constraint: "PRIMARY".into(),
+                    kind: CatalogKeyKind::Primary,
+                    column: name.clone(),
+                    position: pk,
+                });
+            }
+            columns.push(CatalogColumn {
+                schema: String::new(),
+                table,
+                name,
+                data_type,
+                // A primary-key column is NOT NULL even when not declared so (except the rowid
+                // quirk of non-integer keys, which the diagram does not need to show).
+                nullable: not_null == 0 && pk == 0,
+                comment: String::new(),
+            });
+        }
+        for key in primary.values_mut() {
+            key.sort();
+        }
+
+        let unique_rows = sqlx::query(
+            "SELECT m.name, il.name, ii.seqno, ii.name \
+             FROM sqlite_master AS m \
+             JOIN pragma_index_list(m.name) AS il \
+             JOIN pragma_index_info(il.name) AS ii \
+             WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%' \
+               AND il.\"unique\" = 1 AND il.origin <> 'pk' \
+             ORDER BY m.name, il.name, ii.seqno",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_query_error)?;
+        for row in &unique_rows {
+            let table: String = row.try_get(0).map_err(map_query_error)?;
+            let index: String = row.try_get(1).map_err(map_query_error)?;
+            let position: i64 = row.try_get(2).unwrap_or(0);
+            // An expression index has no column name.
+            let Some(column) = row.try_get::<Option<String>, _>(3).unwrap_or(None) else {
+                continue;
+            };
+            keys.push(CatalogKeyColumn {
+                schema: String::new(),
+                table,
+                constraint: format!("unique:{index}"),
+                kind: CatalogKeyKind::Unique,
+                column,
+                position,
+            });
+        }
+
+        let fk_rows = sqlx::query(
+            "SELECT m.name, f.id, f.seq, f.\"table\", f.\"from\", f.\"to\", f.on_update, f.on_delete \
+             FROM sqlite_master AS m \
+             JOIN pragma_foreign_key_list(m.name) AS f \
+             WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%' \
+             ORDER BY m.name, f.id, f.seq",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_query_error)?;
+        for row in &fk_rows {
+            let table: String = row.try_get(0).map_err(map_query_error)?;
+            let id: i64 = row.try_get(1).unwrap_or(0);
+            let seq: i64 = row.try_get(2).unwrap_or(0);
+            let parent: String = row.try_get(3).map_err(map_query_error)?;
+            let from: String = row.try_get(4).map_err(map_query_error)?;
+            let to: Option<String> = row.try_get(5).unwrap_or(None);
+            let on_update: Option<String> = row.try_get(6).unwrap_or(None);
+            let on_delete: Option<String> = row.try_get(7).unwrap_or(None);
+            // `REFERENCES parent` without columns targets the parent's primary key.
+            let referenced_column = to.unwrap_or_else(|| {
+                primary
+                    .get(&parent)
+                    .or_else(|| {
+                        primary
+                            .iter()
+                            .find(|(name, _)| name.eq_ignore_ascii_case(&parent))
+                            .map(|(_, key)| key)
+                    })
+                    .and_then(|key| key.get(seq as usize))
+                    .map(|(_, name)| name.clone())
+                    .unwrap_or_default()
+            });
+            keys.push(CatalogKeyColumn {
+                schema: String::new(),
+                table,
+                constraint: format!("fk_{id}"),
+                kind: CatalogKeyKind::Foreign {
+                    referenced_schema: String::new(),
+                    referenced_table: parent,
+                    referenced_column,
+                    on_delete: normalize_rule(&on_delete.unwrap_or_default()),
+                    on_update: normalize_rule(&on_update.unwrap_or_default()),
+                },
+                column: from,
+                position: seq,
+            });
+        }
+        Ok(ErModel::from_catalog(tables, columns, keys))
     }
 
     async fn scalar_u64(&self, sql: String, binds: &[String]) -> Result<u64> {
@@ -212,6 +361,15 @@ impl Connection for SqliteConnection {
             });
         }
         Ok(databases)
+    }
+
+    async fn er_model(&self, database: &str, schema: Option<&str>) -> Result<ErModel> {
+        match self.er_model_batched().await {
+            Ok(model) => Ok(model),
+            // A SQLite build without the table-valued pragma functions (before 3.16): read the
+            // tables one by one instead.
+            Err(_) => rustgrid_core::er::collect_from_table_schemas(self, database, schema).await,
+        }
     }
 
     async fn list_tables(&self, _database: &str) -> Result<Vec<TableInfo>> {
