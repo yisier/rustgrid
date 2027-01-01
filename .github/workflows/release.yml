@@ -371,9 +371,12 @@ jobs:
           } > release-notes.md
           cat release-notes.md
 
-      # Credit everyone who committed between the previous release tag and this one. The list comes
-      # from the compare API so commit author emails map to their GitHub accounts; bot accounts are
-      # skipped. `changelog.rs` only checks for the marker above, so the extra section is safe.
+      # Credit everyone who committed between the previous release tag and this one, ordered by
+      # lines changed (insertions + deletions). Commit SHAs map to GitHub logins through the
+      # compare API; merge commits and bots are skipped. The avatar grid is built explicitly (not
+      # GitHub's native @mention Contributors list) because GitHub orders that list by account,
+      # not by this release's contribution volume. `changelog.rs` only checks for the marker above,
+      # so the extra section is safe.
       - name: Add contributors to the release notes
         env:
           GH_TOKEN: ${{ github.token }}
@@ -390,21 +393,56 @@ jobs:
             echo "No previous release tag; skipping the contributors section."
             exit 0
           fi
-          echo "Collecting contributors from ${previous}..${GITHUB_REF_NAME}"
-          logins=$(gh api \
+          tmp=$(mktemp -d)
+          gh api \
             "repos/${GITHUB_REPOSITORY}/compare/${previous}...${GITHUB_REF_NAME}" \
             --paginate \
-            --jq '.commits[].author | select(. != null) | .login' \
-            | grep -v '\[bot\]$' | sort -fu || true)
+            --jq '.commits[] | "\(.sha)\t\(.author.login // "")"' \
+            > "$tmp/commit-logins.tsv"
+          git log --no-merges --format='@@%H' --numstat "${previous}..${GITHUB_REF_NAME}" |
+            awk -F'\t' '
+              NR == FNR { login[$1] = $2; next }
+              /^@@/ { sha = substr($0, 3); next }
+              NF >= 3 {
+                who = login[sha]
+                if (who == "" || who ~ /\[bot\]$/) next
+                if ($1 ~ /^[0-9]+$/) add[who] += $1
+                if ($2 ~ /^[0-9]+$/) del[who] += $2
+              }
+              END {
+                for (who in add)
+                  printf "%s\t%d\t%d\t%d\n", who, add[who], del[who], add[who] + del[who]
+              }
+            ' "$tmp/commit-logins.tsv" - |
+            sort -t$'\t' -k4,4nr -k1,1f > "$tmp/stats.tsv"
+          mapfile -t logins < <(cut -f1 "$tmp/stats.tsv")
+          count=${#logins[@]}
+          if [ "$count" -eq 0 ]; then
+            echo "No contributors found; skipping the contributors section."
+            exit 0
+          fi
           {
             echo
             echo "### Contributors"
             echo
-            while IFS= read -r login; do
-              [ -n "$login" ] || continue
-              echo "- [@${login}](https://github.com/${login})"
-            done <<< "$logins"
+            echo "<p>"
+            for login in "${logins[@]}"; do
+              printf '<a href="https://github.com/%s"><img src="https://github.com/%s.png?size=80" width="40" height="40" alt="%s" title="%s"></a>\n' \
+                "$login" "$login" "$login" "$login"
+            done
+            echo "</p>"
+            echo
+            if [ "$count" -eq 1 ]; then
+              printf '[%s](https://github.com/%s)\n' "${logins[0]}" "${logins[0]}"
+            elif [ "$count" -eq 2 ]; then
+              printf '[%s](https://github.com/%s) and [%s](https://github.com/%s)\n' \
+                "${logins[0]}" "${logins[0]}" "${logins[1]}" "${logins[1]}"
+            else
+              printf '[%s](https://github.com/%s), [%s](https://github.com/%s), and %d other contributors\n' \
+                "${logins[0]}" "${logins[0]}" "${logins[1]}" "${logins[1]}" "$((count - 2))"
+            fi
           } >> release-notes.md
+          rm -rf "$tmp"
           cat release-notes.md
 
       - name: Create GitHub Release
