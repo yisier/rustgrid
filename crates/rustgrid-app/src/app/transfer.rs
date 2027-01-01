@@ -158,12 +158,49 @@ impl AppView {
         }
     }
 
+    /// Whether the clipboard currently holds a pasted database connection URL (a JDBC URL, an
+    /// R2DBC URL, or a plain `scheme://` DSN such as a `DATABASE_URL` environment variable line),
+    /// so the 粘贴连接 (URL) menu items can grey themselves out instead of being clickable no-ops.
+    pub(super) fn clipboard_has_connection_url(&self, cx: &mut Context<'_, Self>) -> bool {
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .is_some_and(|text| transfer::looks_like_connection_url(&text))
+    }
+
+    /// Paste a JDBC/R2DBC/plain-DSN database connection URL (`Ctrl+V`/`Cmd+V` on the connection
+    /// tree, when the clipboard does not hold a DataGrip payload) as one new connection. Mirrors
+    /// `paste_datagrip_connections`: silently does nothing when the clipboard holds no matching
+    /// text, so an ordinary paste on the tree stays a no-op rather than an error dialog.
+    pub(super) fn paste_connection_url(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        if !transfer::looks_like_connection_url(&text) {
+            return;
+        }
+        let group = self.single_selected_group(cx);
+        match transfer::parse(&text, SourceFormat::ConnectionUrl) {
+            Ok(parsed) => self.apply_imported_connections(parsed, group, cx),
+            Err(error) => {
+                self.error_dialog = Some(
+                    t!(
+                        "connection.import_failed",
+                        error = transfer_error_text(&error)
+                    )
+                    .to_string(),
+                );
+                cx.notify();
+            }
+        }
+    }
+
     /// Turn parsed transfer entries into live, disconnected connections and persist them. Entries
     /// whose engine is not registered (or that the parser skipped) are counted and reported, and a
     /// file that carried a tree layout restores its groups and ordering. `target_group`, when
     /// `Some`, files a layout-free result under that group instead of the tree's root — today only
-    /// `paste_datagrip_connections` passes one; every file-based import (`.rgc`/`.ncx`/`.json`, and
-    /// a DataGrip `.idea/dataSources.xml`) still passes `None` and lands at the root.
+    /// `paste_datagrip_connections` and `paste_connection_url` pass one; every file-based import
+    /// (`.rgc`/`.ncx`/`.json`, and a DataGrip `.idea/dataSources.xml`) still passes `None` and
+    /// lands at the root.
     fn apply_imported_connections(
         &mut self,
         parsed: ParsedConnections,
@@ -854,7 +891,8 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> PopupMenuItem {
-        let can_paste = self.clipboard_has_datagrip(cx);
+        let can_paste_datagrip = self.clipboard_has_datagrip(cx);
+        let can_paste_url = self.clipboard_has_connection_url(cx);
         let entries = [
             ConnectionImportKind::RustGrid,
             ConnectionImportKind::Navicat,
@@ -871,10 +909,18 @@ impl AppView {
         }
         items.push(
             PopupMenuItem::new(t!("connection.paste_datagrip").to_string())
-                .disabled(!can_paste)
+                .disabled(!can_paste_datagrip)
                 .on_click(cx.listener(|this, _event, _window, cx| {
                     this.context_menu = None;
                     this.paste_datagrip_connections(cx);
+                })),
+        );
+        items.push(
+            PopupMenuItem::new(t!("connection.paste_url").to_string())
+                .disabled(!can_paste_url)
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.context_menu = None;
+                    this.paste_connection_url(cx);
                 })),
         );
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
@@ -960,7 +1006,33 @@ impl AppView {
         } else {
             row.text_color(rgb(theme.text_muted))
         };
-        flyout.child(row.child(label)).into_any_element()
+        let flyout = flyout.child(row.child(label));
+
+        let label_url = t!("connection.paste_url").to_string();
+        let row = div()
+            .id("import-connections-paste-url")
+            .flex()
+            .items_center()
+            .w_full()
+            .h(px(26.0))
+            .px_3()
+            .text_size(px(12.5));
+        let row = if self.clipboard_has_connection_url(cx) {
+            row.cursor_pointer()
+                .hover(move |style| {
+                    style
+                        .bg(rgb(theme.tree_hover_bg))
+                        .text_color(rgb(theme.tree_selected_text))
+                })
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.connect_menu_open = false;
+                    this.import_submenu = false;
+                    this.paste_connection_url(cx);
+                }))
+        } else {
+            row.text_color(rgb(theme.text_muted))
+        };
+        flyout.child(row.child(label_url)).into_any_element()
     }
 }
 
@@ -973,6 +1045,9 @@ fn transfer_error_text(error: &TransferError) -> String {
     match error {
         TransferError::Parse(message) => message.clone(),
         TransferError::DataGrip(issue) => datagrip_issue_text(issue),
+        TransferError::UnsupportedPostgresHostaddr => {
+            t!("connection.url_unsupported_postgres_hostaddr").to_string()
+        }
     }
 }
 

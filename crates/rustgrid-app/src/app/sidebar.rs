@@ -4088,17 +4088,20 @@ impl Render for TreePane {
                     // wins while it is focused and `TreePaste` only fires when the tree pane itself
                     // has focus — never both for the same keystroke.
                     //
-                    // One handler covers both paste targets: a DataGrip "Copy DataSource" payload
-                    // imports connections; otherwise the remembered table (structure + data) is
-                    // duplicated. Prefer DataGrip when both could apply so an OS clipboard paste
-                    // is never swallowed by an in-app table clipboard.
+                    // One handler covers all three paste targets: a DataGrip "Copy DataSource"
+                    // payload or a pasted database connection URL (JDBC/R2DBC/plain DSN) imports
+                    // connections; otherwise the remembered table (structure + data) is
+                    // duplicated. Prefer a connection payload when it could apply so an OS
+                    // clipboard paste is never swallowed by an in-app table clipboard.
                     .on_action(cx.listener(|this, _: &TreePaste, _window, cx| {
-                        // Resolving the DataGrip paste destination may read the tree's selection.
+                        // Resolving the paste destination may read the tree's selection.
                         let app = this.app.clone();
                         cx.defer(move |cx| {
                             let _ = app.update(cx, |app, cx| {
                                 if app.clipboard_has_datagrip(cx) {
                                     app.paste_datagrip_connections(cx);
+                                } else if app.clipboard_has_connection_url(cx) {
+                                    app.paste_connection_url(cx);
                                 } else {
                                     app.paste_table_clipboard_from_tree(cx);
                                 }
