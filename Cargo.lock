@@ -8094,6 +8094,7 @@ dependencies = [
  "rustgrid-clickhouse",
  "rustgrid-config",
  "rustgrid-core",
+ "rustgrid-er",
  "rustgrid-export",
  "rustgrid-import",
  "rustgrid-mongodb",
@@ -8174,6 +8175,13 @@ dependencies = [
  "serde",
  "sqlparser",
  "thiserror 2.0.20",
+]
+
+[[package]]
+name = "rustgrid-er"
+version = "0.2.1"
+dependencies = [
+ "rustgrid-core",
 ]
 
 [[package]]

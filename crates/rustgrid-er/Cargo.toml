@@ -1,0 +1,12 @@
+[package]
+name = "rustgrid-er"
+description = "Engine-agnostic ER diagram geometry: box metrics, automatic layout, edge routing and SVG export."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+rustgrid-core.workspace = true
