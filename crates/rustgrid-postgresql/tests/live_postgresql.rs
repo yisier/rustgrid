@@ -1163,3 +1163,104 @@ async fn sequences_round_trip() {
         .await;
     connection.close().await.unwrap();
 }
+
+/// The ER model comes from four `pg_catalog` queries scoped to one schema: partitions fold into
+/// their parent, unique indexes count as unique keys, cross-schema references keep their schema.
+#[tokio::test]
+#[ignore = "requires a live PostgreSQL (RUSTGRID_PG_*)"]
+async fn er_model_reads_a_schema_in_batches() {
+    let config = config();
+    let database = config
+        .database
+        .clone()
+        .unwrap_or_else(|| "postgres".to_string());
+    let connection = PostgresDriver::new()
+        .connect(&config)
+        .await
+        .expect("connect");
+    let script = "DROP SCHEMA IF EXISTS rg_er CASCADE; DROP SCHEMA IF EXISTS rg_er_ref CASCADE; \
+        CREATE SCHEMA rg_er_ref; CREATE TABLE rg_er_ref.tenants (id int PRIMARY KEY); \
+        CREATE SCHEMA rg_er; \
+        CREATE TABLE rg_er.customers (id int PRIMARY KEY, email text NOT NULL); \
+        CREATE UNIQUE INDEX customers_email_uq ON rg_er.customers (email); \
+        COMMENT ON TABLE rg_er.customers IS 'people who buy'; \
+        CREATE TABLE rg_er.orders (id int PRIMARY KEY, \
+            customer_id int NOT NULL REFERENCES rg_er.customers(id) ON DELETE CASCADE, \
+            tenant_id int REFERENCES rg_er_ref.tenants(id), \
+            amount numeric(12,2)); \
+        COMMENT ON COLUMN rg_er.orders.amount IS 'gross'; \
+        CREATE TABLE rg_er.profiles (customer_id int UNIQUE REFERENCES rg_er.customers(id), bio text); \
+        CREATE TABLE rg_er.events (id int, at date NOT NULL, order_id int REFERENCES rg_er.orders(id), \
+            PRIMARY KEY (id, at)) PARTITION BY RANGE (at); \
+        CREATE TABLE rg_er.events_2026 PARTITION OF rg_er.events \
+            FOR VALUES FROM ('2026-01-01') TO ('2027-01-01'); \
+        CREATE VIEW rg_er.recent AS SELECT * FROM rg_er.orders;";
+    connection
+        .execute_query_many(Some(&database), script)
+        .await
+        .expect("create the ER fixture");
+
+    let model = connection
+        .er_model(&database, Some("rg_er"))
+        .await
+        .expect("er model");
+    let names: Vec<&str> = model.tables.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, vec!["customers", "events", "orders", "profiles"]);
+    assert!(model.tables.iter().all(|t| t.schema == "rg_er"));
+    assert_eq!(model.tables[0].comment, "people who buy");
+    assert_eq!(model.tables[0].unique_keys, vec![vec!["email".to_string()]]);
+    assert_eq!(model.tables[1].primary_key(), vec!["id", "at"]);
+    let amount = model.tables[2].column("amount").unwrap();
+    assert_eq!(amount.data_type, "numeric(12,2)");
+    assert_eq!(amount.comment, "gross");
+
+    let graph = rustgrid_core::ErGraph::build(model);
+    assert_eq!(graph.relations.len(), 3, "{:?}", graph.relations);
+    assert_eq!(graph.unresolved.len(), 1);
+    assert_eq!(graph.unresolved[0].referenced_schema, "rg_er_ref");
+    let orders = graph
+        .relations
+        .iter()
+        .find(|r| graph.tables[r.child].name == "orders")
+        .unwrap();
+    assert_eq!(orders.on_delete, "CASCADE");
+    assert_eq!(orders.parent_end, rustgrid_core::Multiplicity::ExactlyOne);
+    let profiles = graph
+        .relations
+        .iter()
+        .find(|r| graph.tables[r.child].name == "profiles")
+        .unwrap();
+    assert_eq!(profiles.cardinality(), rustgrid_core::Cardinality::OneToOne);
+
+    // Without a schema the whole database is read, both schemas included.
+    let all = connection
+        .er_model(&database, None)
+        .await
+        .expect("er model");
+    assert!(
+        all.tables
+            .iter()
+            .any(|t| t.schema == "rg_er_ref" && t.name == "tenants")
+    );
+    assert!(ErGraphExt::resolves(&all, "tenants"));
+
+    connection
+        .execute_query_many(
+            Some(&database),
+            "DROP SCHEMA rg_er CASCADE; DROP SCHEMA rg_er_ref CASCADE;",
+        )
+        .await
+        .expect("cleanup");
+}
+
+struct ErGraphExt;
+impl ErGraphExt {
+    /// Whether some relation of `model` points at the table `name`.
+    fn resolves(model: &rustgrid_core::ErModel, name: &str) -> bool {
+        let graph = rustgrid_core::ErGraph::build(model.clone());
+        graph
+            .relations
+            .iter()
+            .any(|r| graph.tables[r.parent].name == name)
+    }
+}

@@ -6,11 +6,11 @@ use async_trait::async_trait;
 use futures_util::TryStreamExt;
 use rustgrid_core::{
     BackupObjectKind, CellValue, ColumnInfo, Connection, DatabaseInfo, DatabaseOptions, DriverId,
-    Error, ExtensionChange, ExtensionInfo, FilterNode, ObjectDump, ObjectKind, ObjectPrivilegeRow,
-    PageRequest, PrivilegeCatalog, QueryResult, Result, RoutineDetails, RoutineEdit, RoutineInfo,
-    RoutineKind, RowInsert, RowUpdate, ScriptSession, SequenceInfo, TableInfo, TablePage,
-    TableSchema, TableStatus, UserAccount, UserDetails, UserEdit, UserEditSection, ViewDetails,
-    ViewEdit,
+    ErModel, Error, ExtensionChange, ExtensionInfo, FilterNode, ObjectDump, ObjectKind,
+    ObjectPrivilegeRow, PageRequest, PrivilegeCatalog, QueryResult, Result, RoutineDetails,
+    RoutineEdit, RoutineInfo, RoutineKind, RowInsert, RowUpdate, ScriptSession, SequenceInfo,
+    TableInfo, TablePage, TableSchema, TableStatus, UserAccount, UserDetails, UserEdit,
+    UserEditSection, ViewDetails, ViewEdit,
 };
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Column, Either, Executor, Row, SqlSafeStr, Statement, TypeInfo};
@@ -1187,6 +1187,11 @@ impl Connection for PostgresConnection {
 
     async fn restore_object(&self, database: &str, object: &ObjectDump) -> Result<()> {
         crate::backup::restore_object(self, database, object).await
+    }
+
+    async fn er_model(&self, database: &str, schema: Option<&str>) -> Result<ErModel> {
+        let pool = self.pool(Some(database)).await?;
+        crate::er::er_model(&pool, schema).await
     }
 
     async fn table_schema(&self, database: &str, table: &str) -> Result<TableSchema> {
