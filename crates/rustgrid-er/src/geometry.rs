@@ -368,7 +368,7 @@ mod tests {
 
         let huge = metrics.measure(&table(
             "t",
-            &[(&"x".repeat(200), &"character varying(1000)".to_string())],
+            &[(&"x".repeat(200), "character varying(1000)")],
         ));
         assert_eq!(huge.size.width, metrics.max_width);
         assert!(huge.type_cells > 0, "the type always keeps some room");

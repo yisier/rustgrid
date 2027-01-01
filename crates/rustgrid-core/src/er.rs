@@ -601,7 +601,7 @@ impl ErModel {
             match &rows[0].kind {
                 CatalogKeyKind::Primary => {
                     for column in &mut model.tables[table].columns {
-                        if columns.iter().any(|key| *key == column.name) {
+                        if columns.contains(&column.name) {
                             column.primary_key = true;
                         }
                     }

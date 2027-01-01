@@ -325,9 +325,7 @@ impl AppView {
                 .to_string();
                 if !er.full().unresolved.is_empty() {
                     summary.push_str("  ·  ");
-                    summary.push_str(
-                        &t!("er.unresolved", count = er.full().unresolved.len()).to_string(),
-                    );
+                    summary.push_str(&t!("er.unresolved", count = er.full().unresolved.len()));
                 }
                 (summary, er.notice.clone())
             }
