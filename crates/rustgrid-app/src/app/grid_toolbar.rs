@@ -419,27 +419,28 @@ impl GridView {
             list = list.child(card);
         }
 
-        let footer = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .h(px(26.0))
-            .flex_none()
-            .child(self.sort_apply_button(cx))
-            .child(self.sort_clear_button(cx));
-
-        div()
+        let mut panel = div()
             .flex()
             .flex_col()
             .flex_none()
             .bg(rgb(theme.header_bg))
             .border_b_1()
             .border_color(rgb(theme.border))
-            .child(list)
-            .child(footer)
-            .into_any_element()
+            .child(list);
+        if !self.state.sort_draft.is_empty() {
+            let footer = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .h(px(26.0))
+                .flex_none()
+                .child(self.sort_apply_button(cx))
+                .child(self.sort_clear_button(cx));
+            panel = panel.child(footer);
+        }
+        panel.into_any_element()
     }
 
     pub(super) fn render_sort_rule(
@@ -610,9 +611,10 @@ impl GridView {
             )
     }
 
-    /// One floating-panel action button (筛选/排序面板的 应用/清空). 主按钮 uses the app's solid
-    /// `primary` fill with inverted text (black on light, white on dark); 次按钮 is an outlined
-    /// button on `input_bg`, matching `ui::popup_button` used by the other popovers.
+    /// One compact floating-panel action button (筛选/排序面板的 应用/清空). 主按钮 uses the app's
+    /// solid `primary` fill with inverted text (black on light, white on dark); 次按钮 is an
+    /// outlined button on `input_bg`. Kept slightly below `ui::popup_button` XSmall (18px, 11px
+    /// label/icon) so the two footer buttons stay lightweight inside the 26px panel footer.
     fn panel_action_button(
         &self,
         id: &'static str,
@@ -635,15 +637,15 @@ impl GridView {
             .flex()
             .flex_row()
             .items_center()
-            .gap_1()
-            .px_1()
-            .h(px(20.0))
-            .rounded(px(6.0))
+            .gap(px(3.0))
+            .px(px(3.0))
+            .h(px(18.0))
+            .rounded(px(5.0))
             .border_1()
             .border_color(rgb(border))
             .bg(rgb(bg))
             .cursor_pointer()
-            .text_size(px(12.0))
+            .text_size(px(11.0))
             .text_color(rgb(fg));
         // Match the connection dialog's footer buttons: the primary action fades slightly on
         // hover, while the secondary button switches to the shared button hover fill.
@@ -661,8 +663,8 @@ impl GridView {
             .child(
                 svg()
                     .path(icon)
-                    .w(px(12.0))
-                    .h(px(12.0))
+                    .w(px(11.0))
+                    .h(px(11.0))
                     .flex_none()
                     .text_color(rgb(fg)),
             )
@@ -806,27 +808,28 @@ impl GridView {
                 .child(row),
         );
 
-        let footer = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .h(px(26.0))
-            .flex_none()
-            .child(self.filter_apply_button(cx))
-            .child(self.filter_clear_button(cx));
-
-        div()
+        let mut panel = div()
             .flex()
             .flex_col()
             .flex_none()
             .bg(rgb(theme.header_bg))
             .border_b_1()
             .border_color(rgb(theme.border))
-            .child(list)
-            .child(footer)
-            .into_any_element()
+            .child(list);
+        if !self.state.filter_draft.is_empty() {
+            let footer = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .h(px(26.0))
+                .flex_none()
+                .child(self.filter_apply_button(cx))
+                .child(self.filter_clear_button(cx));
+            panel = panel.child(footer);
+        }
+        panel.into_any_element()
     }
 
     /// Drag the divider on the filter block's right edge to resize it.
