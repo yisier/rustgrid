@@ -257,7 +257,8 @@ impl Driver for SqlServerDriver {
                 .with(DriverCapability::Users)
                 .with(DriverCapability::Routines)
                 .with(DriverCapability::Schemas)
-                .with(DriverCapability::Sequences),
+                .with(DriverCapability::Sequences)
+                .with(DriverCapability::EntityRelationships),
             database_editor: self.database_editor(),
             connection_form: ConnectionFormSpec {
                 // 常规 + TLS + 隧道 + 高级. SQL Server's own field is 验证 on 常规 plus the
