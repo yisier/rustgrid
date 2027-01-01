@@ -199,6 +199,7 @@ fn route_one(
             Point::new(parent.right(), parent_y),
             Point::new(child.left(), child_y),
             index,
+            rects,
         );
         (Side::Right, Side::Left, points)
     } else if child.right() + 2.0 * STUB <= parent.left() {
@@ -206,6 +207,7 @@ fn route_one(
             Point::new(parent.left(), parent_y),
             Point::new(child.right(), child_y),
             index,
+            rects,
         );
         (Side::Left, Side::Right, points)
     } else {
@@ -234,17 +236,72 @@ fn route_one(
     }
 }
 
-/// A Z-shaped line between two facing sides; the vertical leg moves a little per relation so
-/// parallel lines of a busy table do not sit on top of each other.
-fn facing(start: Point, end: Point, index: usize) -> Vec<Point> {
+/// A Z-shaped line between two facing sides. Its vertical leg goes through free space between
+/// the boxes when there is any (closest to the middle), so it does not run hidden under another
+/// table; it also moves a little per relation so parallel lines of a busy table stay apart.
+fn facing(start: Point, end: Point, index: usize, rects: &[Rect]) -> Vec<Point> {
     if (start.y - end.y).abs() < 0.5 {
         return vec![start, end];
     }
     let low = start.x.min(end.x) + STUB;
     let high = start.x.max(end.x) - STUB;
+    let (low, high) = (low.min(high), high.max(low));
     let jitter = ((index % 5) as f32 - 2.0) * 5.0;
-    let mid = ((start.x + end.x) / 2.0 + jitter).clamp(low.min(high), high.max(low));
-    vec![start, Point::new(mid, start.y), Point::new(mid, end.y), end]
+    let mid = ((start.x + end.x) / 2.0 + jitter).clamp(low, high);
+    let (top, bottom) = (start.y.min(end.y), start.y.max(end.y));
+    let x = free_column(low, high, top, bottom, mid, rects).unwrap_or(mid);
+    vec![start, Point::new(x, start.y), Point::new(x, end.y), end]
+}
+
+/// Clearance kept between a vertical line leg and a box.
+const CLEARANCE: f32 = 8.0;
+
+/// The x in `[low, high]` closest to `prefer` where a vertical segment from `top` to `bottom`
+/// crosses no box, or `None` when every x is blocked. `O(boxes log boxes)`.
+pub(crate) fn free_column(
+    low: f32,
+    high: f32,
+    top: f32,
+    bottom: f32,
+    prefer: f32,
+    rects: &[Rect],
+) -> Option<f32> {
+    let mut blocked: Vec<(f32, f32)> = rects
+        .iter()
+        .filter(|rect| rect.top() < bottom && rect.bottom() > top)
+        .map(|rect| (rect.left() - CLEARANCE, rect.right() + CLEARANCE))
+        .filter(|&(left, right)| left < high && right > low)
+        .collect();
+    if blocked.is_empty() {
+        return Some(prefer);
+    }
+    blocked.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Merge, then walk the free gaps between the blocked intervals.
+    let mut merged: Vec<(f32, f32)> = Vec::with_capacity(blocked.len());
+    for (left, right) in blocked {
+        match merged.last_mut() {
+            Some(last) if left <= last.1 => last.1 = last.1.max(right),
+            _ => merged.push((left, right)),
+        }
+    }
+    let mut best: Option<f32> = None;
+    let mut consider = |from: f32, to: f32| {
+        let (from, to) = (from.max(low), to.min(high));
+        if from > to {
+            return;
+        }
+        let candidate = prefer.clamp(from, to);
+        if best.is_none_or(|b| (candidate - prefer).abs() < (b - prefer).abs()) {
+            best = Some(candidate);
+        }
+    };
+    let mut cursor = low;
+    for &(left, right) in &merged {
+        consider(cursor, left);
+        cursor = cursor.max(right);
+    }
+    consider(cursor, high);
+    best
 }
 
 /// The shortest distance from `point` to the polyline `points`.
@@ -443,6 +500,57 @@ mod tests {
                 assert!((x - edge.x).abs() <= STUB, "{glyph:?}");
             }
         }
+    }
+
+    #[test]
+    fn vertical_leg_avoids_boxes_in_between() {
+        let graph = graph(&[("orders", "user_id", "users", "id", false)]);
+        let metrics = BoxMetrics::default();
+        let layouts = layouts(&graph, &metrics);
+        // A third box sits right in the middle of the gap between the two.
+        let mut rects = vec![
+            rect_at(&layouts[0], 0.0, 0.0),
+            rect_at(&layouts[1], 700.0, 300.0),
+        ];
+        let blocker = Rect::new(300.0, -50.0, 160.0, 500.0);
+        rects.push(blocker);
+        let edge = &route_edges(&graph, &metrics, &layouts, &rects[..2])[0];
+        let mid_x = edge.points[1].x;
+        assert!(
+            (blocker.left()..=blocker.right()).contains(&mid_x),
+            "without the blocker the leg runs through the middle ({mid_x})"
+        );
+        let blocked = super::facing(edge.points[0], *edge.points.last().unwrap(), 0, &rects);
+        let x = blocked[1].x;
+        assert!(
+            x < blocker.left() - CLEARANCE + 0.01 || x > blocker.right() + CLEARANCE - 0.01,
+            "the leg at {x} must avoid {blocker:?}"
+        );
+    }
+
+    #[test]
+    fn free_column_picks_the_nearest_gap() {
+        let rects = [
+            Rect::new(100.0, 0.0, 100.0, 100.0),
+            Rect::new(260.0, 0.0, 100.0, 100.0),
+        ];
+        // Gap between the boxes is 208..252; preferring 230 stays there.
+        assert_eq!(
+            free_column(0.0, 500.0, 10.0, 50.0, 230.0, &rects),
+            Some(230.0)
+        );
+        // Preferring a blocked x moves to the nearest free edge.
+        assert_eq!(
+            free_column(0.0, 500.0, 10.0, 50.0, 150.0, &rects),
+            Some(92.0)
+        );
+        // Boxes outside the vertical span do not block.
+        assert_eq!(
+            free_column(0.0, 500.0, 200.0, 300.0, 150.0, &rects),
+            Some(150.0)
+        );
+        // Fully blocked.
+        assert_eq!(free_column(110.0, 190.0, 10.0, 50.0, 150.0, &rects), None);
     }
 
     #[test]
