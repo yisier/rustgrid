@@ -520,9 +520,10 @@ impl AppView {
                         }),
                     ));
                 }
-                // Schema-qualified engines draw one schema at a time, from the schema row.
-                if !schema_engine && self.driver_supports(ci, DriverCapability::EntityRelationships)
-                {
+                // The database row draws every user schema at once (Navicat-style). Schema engines
+                // also offer a one-schema diagram on each schema row, but a PostgreSQL database
+                // whose tree is shown flat has no schema row, so this entry must not depend on it.
+                if self.driver_supports(ci, DriverCapability::EntityRelationships) {
                     items = items.child(self.context_item(
                         "db-er-diagram",
                         t!("database.er_diagram").to_string(),
