@@ -10,6 +10,66 @@
 английские строки — в [`CHANGELOG.md`](CHANGELOG.md), китайские — в
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md).
 
+## [0.2.1] - 2027-01-01
+
+### Добавлено
+
+- Подключения: «Вставить подключение (URL)» в меню импорта и в дереве подключений принимает
+  JDBC-, R2DBC- и `scheme://`-адреса поддерживаемых движков
+  ([#187](https://github.com/yisier/rustgrid/pull/187), автор — [@balkin](https://github.com/balkin)).
+- Интерфейс командной строки: контекстные меню подключения и базы данных открывают вкладку в
+  стиле терминала с выполнением SQL, таблицами ASCII, историей, автодополнением и
+  прокруткой; результаты MyCat `mycat_config` теперь тоже отображаются
+  ([#173](https://github.com/yisier/rustgrid/issues/173),
+  [#177](https://github.com/yisier/rustgrid/issues/177),
+  [#178](https://github.com/yisier/rustgrid/pull/178), автор — [@tobinSen](https://github.com/tobinSen)).
+- Запросы: «Открыть», «Открыть локальный SQL», «Недавние файлы» и «Сохранить локально»
+  (`.sql`) управляют сохранёнными и локальными файлами запросов
+  ([#179](https://github.com/yisier/rustgrid/pull/179), автор — [@mingruankeji](https://github.com/mingruankeji)).
+
+### Изменено
+
+- Запросы: в разделе «Параметры → Выполнение SQL» появился параметр «Лимит строк результата
+  запроса» (`0` — без ограничения): лишние строки отбрасываются, а движок по возможности
+  запрашивает не больше нужного; дополнение после FROM/JOIN и в списках таблиц через запятую
+  предлагает таблицы и их столбцы
+  ([#169](https://github.com/yisier/rustgrid/issues/169)).
+- Поиск: дерево подключений, списки объектов и выпадающие списки игнорируют разделители слов
+  (`_`, `-`, `.`, пробелы), поэтому `order item` находит `order_item`
+  ([#171](https://github.com/yisier/rustgrid/issues/171)).
+- Конструктор таблиц: редакторы предпросмотра, DDL и триггеров следуют шрифту редактора SQL;
+  щелчок по другой таблице на вкладке DDL сразу открывает её DDL и загружает только нужные
+  данные ([#180](https://github.com/yisier/rustgrid/issues/180),
+  [#181](https://github.com/yisier/rustgrid/pull/181), автор — [@tobinSen](https://github.com/tobinSen)).
+- Сетка: кнопки панелей фильтра и сортировки приведены к общему стилю, а нижняя панель
+  скрыта, пока нет условий и правил
+  ([#182](https://github.com/yisier/rustgrid/issues/182),
+  [#184](https://github.com/yisier/rustgrid/issues/184),
+  [#185](https://github.com/yisier/rustgrid/pull/185), автор — [@tobinSen](https://github.com/tobinSen)).
+- Редактор SQL: добавлен размер шрифта 13.5px.
+- Документация: обновлены руководство по параметрам и снимки экрана, а сайт запоминает
+  выбранный язык при переходе между страницами.
+
+### Исправлено
+
+- MySQL: полная аутентификация `caching_sha2_password` после смены метода использует новый
+  nonce; пустые пароли и пакеты плагина в стиле MariaDB работают без TLS
+  ([#165](https://github.com/yisier/rustgrid/issues/165)).
+- MySQL: подключения MyCat сворачивают пробелы в DDL и убирают префикс выбранной схемы, а
+  списки таблиц дедуплицируются, поэтому изменения в конструкторе таблиц выполняются
+  ([#170](https://github.com/yisier/rustgrid/issues/170),
+  [#175](https://github.com/yisier/rustgrid/pull/175), автор — [@tobinSen](https://github.com/tobinSen)).
+- MySQL: метаданные кодировок и сопоставлений MyCat сначала выбирают базу данных, поэтому
+  списки параметров конструктора загружаются
+  ([#180](https://github.com/yisier/rustgrid/issues/180),
+  [#181](https://github.com/yisier/rustgrid/pull/181), автор — [@tobinSen](https://github.com/tobinSen)).
+- Редактор SQL: `APPLY` подсвечивается только в диалектах, где это ключевое слово, а новые
+  запросы и редакторы конструктора сразу используют диалект подключения
+  ([#166](https://github.com/yisier/rustgrid/issues/166),
+  [#167](https://github.com/yisier/rustgrid/pull/167), автор — [@muhlisgursoy](https://github.com/muhlisgursoy)).
+- Сборка: исправлены падения тестов и ошибка clippy в macOS
+  ([#190](https://github.com/yisier/rustgrid/pull/190), автор — [@balkin](https://github.com/balkin)).
+
 ## [0.1.33] - 2026-12-30
 
 ### Изменено

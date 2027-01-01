@@ -6,6 +6,58 @@
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.1] - 2027-01-01
+
+### 新增
+
+- 连接：导入连接菜单和连接树上的“粘贴连接 (URL)”支持受支持引擎的 JDBC、R2DBC 和
+  `scheme://` 连接 URL
+  （[#187](https://github.com/yisier/rustgrid/pull/187)，由 [@balkin](https://github.com/balkin) 提交）。
+- 命令行界面：连接和数据库右键菜单可打开终端风格页签，支持执行 SQL、ASCII 表格输出、
+  历史记录、SQL 补全与滚动；MyCat 的 `mycat_config` 结果也可正常显示
+  （[#173](https://github.com/yisier/rustgrid/issues/173)、
+  [#177](https://github.com/yisier/rustgrid/issues/177)、
+  [#178](https://github.com/yisier/rustgrid/pull/178)，由 [@tobinSen](https://github.com/tobinSen) 提交）。
+- 查询：“打开”“打开本地 SQL”“最近文件”和“保存到本地”（`.sql`）可管理已保存查询和
+  本地查询文件
+  （[#179](https://github.com/yisier/rustgrid/pull/179)，由 [@mingruankeji](https://github.com/mingruankeji) 提交）。
+
+### 变更
+
+- 查询：选项 → SQL 执行新增“查询结果行数上限”（0 表示不限制），超出时截断结果，并在
+  支持的引擎上让服务端限制行数；FROM/JOIN 及逗号分隔多表补全改为优先提供表名和对应字段
+  （[#169](https://github.com/yisier/rustgrid/issues/169)）。
+- 搜索：连接树、对象列表和选择器忽略 `_`、`-`、`.`、空格等分隔符，输入 `order item`
+  也能找到 `order_item`（[#171](https://github.com/yisier/rustgrid/issues/171)）。
+- 表设计器：预览、DDL 和触发器编辑器跟随 SQL 编辑器字体；DDL 页签下点击其他表直接切到
+  其 DDL，并只加载所需数据
+  （[#180](https://github.com/yisier/rustgrid/issues/180)、
+  [#181](https://github.com/yisier/rustgrid/pull/181)，由 [@tobinSen](https://github.com/tobinSen) 提交）。
+- 表格：筛选/排序面板按钮样式统一，暂无筛选条件或排序规则时隐藏底部栏
+  （[#182](https://github.com/yisier/rustgrid/issues/182)、
+  [#184](https://github.com/yisier/rustgrid/issues/184)、
+  [#185](https://github.com/yisier/rustgrid/pull/185)，由 [@tobinSen](https://github.com/tobinSen) 提交）。
+- SQL 编辑器：新增 13.5px 字号选项。
+- 文档：更新设置指南和截图，网站切换语言后跳转不再丢失所选语言。
+
+### 修复
+
+- MySQL：认证切换后的 `caching_sha2_password` 完整认证改用新 nonce，空密码及 MariaDB
+  风格插件数据包在未勾选 TLS 时也能正常登录
+  （[#165](https://github.com/yisier/rustgrid/issues/165)）。
+- MySQL：MyCat 连接会折叠 DDL 空白并去掉当前逻辑库前缀，同时对表列表去重，表设计器
+  修改可正常执行
+  （[#170](https://github.com/yisier/rustgrid/issues/170)、
+  [#175](https://github.com/yisier/rustgrid/pull/175)，由 [@tobinSen](https://github.com/tobinSen) 提交）。
+- MySQL：MyCat 的字符集/排序规则元数据查询先选择数据库，表设计器选项列表可正常加载
+  （[#180](https://github.com/yisier/rustgrid/issues/180)、
+  [#181](https://github.com/yisier/rustgrid/pull/181)，由 [@tobinSen](https://github.com/tobinSen) 提交）。
+- SQL 编辑器：`APPLY` 仅在支持它的方言中高亮，新建查询和设计器编辑器首帧即使用正确
+  方言（[#166](https://github.com/yisier/rustgrid/issues/166)、
+  [#167](https://github.com/yisier/rustgrid/pull/167)，由 [@muhlisgursoy](https://github.com/muhlisgursoy) 提交）。
+- 构建：修复测试失败和 macOS 下的 clippy 报错
+  （[#190](https://github.com/yisier/rustgrid/pull/190)，由 [@balkin](https://github.com/balkin) 提交）。
+
 ## [0.1.33] - 2026-12-30
 
 ### 变更

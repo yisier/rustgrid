@@ -4623,7 +4623,7 @@ pub(super) enum ObjectPickerAction {
 }
 
 /// Whether the object list's search shows this entry: a case-insensitive match on its name
-/// ignoring word separators (`asn detail` and `asndetail` both find `asn_detail`), or the whole
+/// ignoring word separators (`order item` and `orderitem` both find `order_item`), or the whole
 /// list while the box is empty.
 pub(super) fn backup_object_visible(entry: &BackupObjectEntry, search: &str) -> bool {
     name_search_matches(search, &entry.name)

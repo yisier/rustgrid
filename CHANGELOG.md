@@ -10,6 +10,63 @@ UI labels are quoted as the app shows them, so this file quotes the English stri
 [`CHANGELOG_zh.md`](CHANGELOG_zh.md) and [`CHANGELOG_ru.md`](CHANGELOG_ru.md) quote the 简体中文 and
 Russian ones.
 
+## [0.2.1] - 2027-01-01
+
+### Added
+
+- Connections: `Paste Connection (URL)` in the import menus and on the connection tree accepts
+  JDBC, R2DBC and `scheme://` URLs for supported engines
+  ([#187](https://github.com/yisier/rustgrid/pull/187) by [@balkin](https://github.com/balkin)).
+- Command Line Interface: connection and database context menus open a terminal-style tab that
+  runs SQL, prints ASCII tables, keeps history, and offers SQL completion and scrolling; MyCat
+  `mycat_config` results now display as well
+  ([#173](https://github.com/yisier/rustgrid/issues/173),
+  [#177](https://github.com/yisier/rustgrid/issues/177),
+  [#178](https://github.com/yisier/rustgrid/pull/178) by [@tobinSen](https://github.com/tobinSen)).
+- Query: `Open`, `Open Local SQL`, `Recent Files` and `Save to Local File` (`.sql`) manage saved
+  and local query files ([#179](https://github.com/yisier/rustgrid/pull/179) by [@mingruankeji](https://github.com/mingruankeji)).
+
+### Changed
+
+- Query: Options → SQL Execution adds a `Query row limit` setting (`0` = no limit) that cuts large
+  results and asks the server for fewer rows where supported; FROM/JOIN and comma-separated
+  table-list completion now offers table names and their columns
+  ([#169](https://github.com/yisier/rustgrid/issues/169)).
+- Search: connection tree, object lists and pickers ignore word separators (`_`, `-`, `.`,
+  spaces), so `order item` finds `order_item`
+  ([#171](https://github.com/yisier/rustgrid/issues/171)).
+- Table Designer: preview, DDL and trigger editors follow the SQL editor font; clicking another
+  table while viewing DDL switches directly to its DDL and loads only the needed data
+  ([#180](https://github.com/yisier/rustgrid/issues/180),
+  [#181](https://github.com/yisier/rustgrid/pull/181) by [@tobinSen](https://github.com/tobinSen)).
+- Grid: filter and sort panel action buttons match the app style, and the footer is hidden while
+  there are no conditions or rules
+  ([#182](https://github.com/yisier/rustgrid/issues/182),
+  [#184](https://github.com/yisier/rustgrid/issues/184),
+  [#185](https://github.com/yisier/rustgrid/pull/185) by [@tobinSen](https://github.com/tobinSen)).
+- SQL editor: adds a 13.5px font size option.
+- Documentation: refreshes the settings guide and screenshots, and the website remembers the
+  chosen language across navigation.
+
+### Fixed
+
+- MySQL: `caching_sha2_password` full authentication after an auth switch uses the new nonce, and
+  empty passwords and MariaDB-style plugin packets work without TLS
+  ([#165](https://github.com/yisier/rustgrid/issues/165)).
+- MySQL: MyCat connections collapse DDL whitespace and drop the selected schema qualifier, and
+  deduplicate table listings, so table designer changes succeed
+  ([#170](https://github.com/yisier/rustgrid/issues/170),
+  [#175](https://github.com/yisier/rustgrid/pull/175) by [@tobinSen](https://github.com/tobinSen)).
+- MySQL: MyCat charset and collation metadata queries select a database first, so designer option
+  lists load ([#180](https://github.com/yisier/rustgrid/issues/180),
+  [#181](https://github.com/yisier/rustgrid/pull/181) by [@tobinSen](https://github.com/tobinSen)).
+- SQL editor: `APPLY` is highlighted only on dialects that support it, and new query and designer
+  editors use the connection's dialect from the first render
+  ([#166](https://github.com/yisier/rustgrid/issues/166),
+  [#167](https://github.com/yisier/rustgrid/pull/167) by [@muhlisgursoy](https://github.com/muhlisgursoy)).
+- Build: fixes failing tests and a macOS clippy error
+  ([#190](https://github.com/yisier/rustgrid/pull/190) by [@balkin](https://github.com/balkin)).
+
 ## [0.1.33] - 2026-12-30
 
 ### Changed

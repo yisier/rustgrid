@@ -293,6 +293,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Full history and tags, so `git describe` can find the previous release tag.
+          fetch-depth: 0
 
       # Fail early when the tag and the workspace version disagree (they feed the updater).
       - name: Check version matches the tag
@@ -366,6 +369,42 @@ jobs:
               echo "- [$label](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/${file})"
             done
           } > release-notes.md
+          cat release-notes.md
+
+      # Credit everyone who committed between the previous release tag and this one. The list comes
+      # from the compare API so commit author emails map to their GitHub accounts; bot accounts are
+      # skipped. `changelog.rs` only checks for the marker above, so the extra section is safe.
+      - name: Add contributors to the release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch --tags --force --quiet
+          previous=$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)
+          if [ -z "$previous" ]; then
+            previous=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=50" \
+              --jq ".[] | select(.tag_name != \"${GITHUB_REF_NAME}\" and (.draft | not)) | .tag_name" \
+              | head -n 1 || true)
+          fi
+          if [ -z "$previous" ]; then
+            echo "No previous release tag; skipping the contributors section."
+            exit 0
+          fi
+          echo "Collecting contributors from ${previous}..${GITHUB_REF_NAME}"
+          logins=$(gh api \
+            "repos/${GITHUB_REPOSITORY}/compare/${previous}...${GITHUB_REF_NAME}" \
+            --paginate \
+            --jq '.commits[].author | select(. != null) | .login' \
+            | grep -v '\[bot\]$' | sort -fu || true)
+          {
+            echo
+            echo "### Contributors"
+            echo
+            while IFS= read -r login; do
+              [ -n "$login" ] || continue
+              echo "- [@${login}](https://github.com/${login})"
+            done <<< "$logins"
+          } >> release-notes.md
           cat release-notes.md
 
       - name: Create GitHub Release

@@ -87,7 +87,10 @@ never in UI code) and **small install size is a hard requirement**.
   UI labels as in `locales/en.yml`), `CHANGELOG_zh.md` Chinese, `CHANGELOG_ru.md` Russian
   (`CHANGELOG_<locale>.md`; app falls back to English when missing/lagging). Tag must equal
   workspace version. 更新日志 (Options → About) shows the *newer* release's section, never this
-  build's own, and hides the section while this build is newest.
+  build's own, and hides the section while this build is newest. Changelog entries credit PR
+  authors with GitHub profile links; the release workflow appends a `Contributors` list (commit
+  authors since the previous tag, bots excluded) to every release body — never omit it on a
+  release.
 - Dependencies: don't reinvent the wheel; prefer mature, small crates. SQL work uses
   `sqlparser`/`sqlformat` (no custom lexer/formatter). Use gpui-kit components; genuinely
   missing widgets go under `src/app/ui/` with upstream Apache-2.0 attribution. Release profile:

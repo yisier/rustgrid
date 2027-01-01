@@ -2,8 +2,8 @@
 //!
 //! Database object names are commonly built from words joined by `_` (or `-`, `.`, `:` when an
 //! engine qualifies or namespaces them), but typing those characters is awkward — `_` in
-//! particular needs Shift. Searches therefore ignore word separators on both sides: `asn_detail`,
-//! `asn detail` and `asndetail` all compare as `asndetail` and find the table `asn_detail`.
+//! particular needs Shift. Searches therefore ignore word separators on both sides: `order_item`,
+//! `order item` and `orderitem` all compare as `orderitem` and find the table `order_item`.
 
 /// A prepared search query over object names. Build once per list rebuild and reuse for every
 /// name instead of re-folding the query for each candidate.
@@ -60,51 +60,51 @@ mod tests {
     #[test]
     fn spaces_and_missing_underscores_both_find_an_underscored_table() {
         for query in [
-            "asn_detail",
-            "asn detail",
-            "asndetail",
-            "ASN DETAIL",
-            "  asn   detail  ",
-            "asn",
-            "detail",
-            "asn det",
+            "order_item",
+            "order item",
+            "orderitem",
+            "ORDER ITEM",
+            "  order   item  ",
+            "order",
+            "item",
+            "order it",
         ] {
             assert!(
-                name_search_matches(query, "asn_detail"),
-                "{query:?} should find asn_detail"
+                name_search_matches(query, "order_item"),
+                "{query:?} should find order_item"
             );
         }
-        assert!(name_search_matches("asn detail", "asn_detail_items"));
-        assert!(!name_search_matches("asnother", "asn_detail"));
+        assert!(name_search_matches("order item", "order_item_lines"));
+        assert!(!name_search_matches("orderother", "order_item"));
     }
 
     #[test]
     fn other_word_separators_compare_equal_too() {
-        assert!(name_search_matches("asn-detail", "asn_detail"));
-        assert!(name_search_matches("asndetail", "asn-detail"));
+        assert!(name_search_matches("order-item", "order_item"));
+        assert!(name_search_matches("orderitem", "order-item"));
         assert!(name_search_matches("my table", "my.table"));
-        assert!(name_search_matches("shop asn detail", "shop.asn_detail"));
-        assert!(name_search_matches("shopasndetail", "shop.asn_detail"));
+        assert!(name_search_matches("shop order item", "shop.order_item"));
+        assert!(name_search_matches("shoporderitem", "shop.order_item"));
         assert!(name_search_matches("sys dict", "sys_dict:values"));
         assert!(name_search_matches("表 详情", "表_详情"));
     }
 
     #[test]
     fn word_order_still_matters() {
-        assert!(!name_search_matches("detail asn", "asn_detail"));
+        assert!(!name_search_matches("item order", "order_item"));
     }
 
     #[test]
     fn an_empty_query_matches_everything() {
-        assert!(name_search_matches("", "asn_detail"));
-        assert!(name_search_matches("   ", "asn_detail"));
+        assert!(name_search_matches("", "order_item"));
+        assert!(name_search_matches("   ", "order_item"));
     }
 
     #[test]
     fn punctuation_only_queries_keep_their_literal_meaning() {
-        assert!(name_search_matches("_", "asn_detail"));
-        assert!(!name_search_matches("_", "asndetail"));
-        assert!(name_search_matches(".", "shop.asn_detail"));
-        assert!(!name_search_matches(".", "asn_detail"));
+        assert!(name_search_matches("_", "order_item"));
+        assert!(!name_search_matches("_", "orderitem"));
+        assert!(name_search_matches(".", "shop.order_item"));
+        assert!(!name_search_matches(".", "order_item"));
     }
 }
