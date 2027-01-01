@@ -38,8 +38,9 @@ never in UI code) and **small install size is a hard requirement**.
   `CLIENT_DEPRECATE_EOF`, `select_database`, `server_version_string`), `libsqlite3-sys`
   (SQLCipher + libtomcrypt, no OpenSSL/Perl), `oracledb`/`tiberius` (rustls `ring`, no aws-lc),
   `image`/`moxcms` (drop unused codecs, stub colour stack), `mongodb` 3.10.2 (MongoDB 3.6 floor +
-  pre-4.4 SCRAM round). Each has `RUSTGRID_PATCHES.md`; don't unpatch casually or edit
-  `~/.cargo/registry`.
+  pre-4.4 SCRAM round), `gpui-component` (completion rows/icons/tooltips, content-fitted resizable
+  popup) and `gpui-base` (CJK word boundaries for double-click). Each has
+  `RUSTGRID_PATCHES.md`; don't unpatch casually or edit `~/.cargo/registry`.
 - `crates/rustgrid-app` — binary `RustGrid`. `src/app/` splits views by feature; new view code
   goes in its submodule, **not** `src/app/mod.rs` (`AppView` state, `Render`, tests).
   `src/app/ui/` owns shared chrome + gpui-kit wrappers. Child `Entity` views use
@@ -75,6 +76,8 @@ never in UI code) and **small install size is a hard requirement**.
   (`rustgrid-odbc/tests/live_dameng*`): `RUSTGRID_DAMENG_*` + `DM_HOME`; MySQL-compatible:
   `RUSTGRID_OCEANBASE_*`, `RUSTGRID_STARROCKS_*`, `RUSTGRID_UDAL_*` (see test files). The
   `*_PASSWORD` variable is the trigger; host/port/user/database defaults live in each test.
+- GPUI UI tests must press Cmd/Ctrl shortcuts with `cx.simulate_keystrokes("secondary-c")` /
+  `"secondary-z"`, never `"ctrl-c"` — the kit binds them to Cmd on macOS and Ctrl elsewhere.
 - **Never bump the workspace version yourself** (only when the maintainer asks; don't tag,
   re-tag, delete releases, or publish). A bump must add that version's section to **both**
   `CHANGELOG.md` and `CHANGELOG_zh.md` in the same commit: the release workflow fails without
@@ -91,6 +94,12 @@ never in UI code) and **small install size is a hard requirement**.
   `lto`, `strip`, `opt-level = "z"`, `codegen-units = 1`, `panic = "abort"`; Windows/Linux UPX
   `--best` (not `--lzma`), macOS not UPX-packed; one TLS provider (`rustls` `ring`); enable only
   needed sqlx/redis/clickhouse features.
+
+## Commits
+
+- Link a commit to an issue by putting `#<number>` in the message with an explicit verb, e.g.
+  `git commit -m "Add user login validation. Related to #123"` — GitHub then shows the commit on
+  the issue timeline. Use a closing verb (`Fixes #123`) only when the commit closes the issue.
 
 ## Architecture & extensibility
 
@@ -149,19 +158,27 @@ never in UI code) and **small install size is a hard requirement**.
   commits via `finish_type_edit`). All designer grids use
   `TableDesignView::render_grid_scaffold`: `uniform_list` has no wheel handler, so a capture
   canvas moves selection via `scroll_to_item`; never set scroll offsets directly
-  (`design_scroll_extent` from row count).
+  (`design_scroll_extent` from row count). The designer's 预览 / DDL / trigger SQL editors follow
+  the Options → 编辑器 SQL editor font; switching tables while the DDL tab is active loads the new
+  table's DDL directly.
 - **i18n**: all user-facing strings via `t!`; add new keys to **all six** locale files
   (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `ru`). `t!` returns `Cow` — `.to_string()` before gpui.
-- **Keymap**: every user-facing shortcut is a `keymap::Command` in `src/app/keymap.rs` (id in
-  `settings.json`, label, group, context, defaults) — never a bare `KeyBinding`. Contexts:
-  `PAGE_CONTEXT` (F5 `general.refresh_page`, deeper `grid.refresh` wins), `QUERY_EDITOR_CONTEXT`
-  (Ctrl/Cmd+S), `ROW_FORM_CONTEXT` (`form.save`), `TableDesigner`, `GridStatus`,
-  `QUERY_LIST_CONTEXT`. Every list page offers 刷新 in toolbar and context menu.
+- **Keymap**: rebindable user commands are `keymap::Command` entries in `src/app/keymap.rs` (id in
+  `settings.json`, label, group, context, defaults), never bare `KeyBinding`s. Fixed editing
+  mechanics that must not move (Tab/Up/Down in grid/designer cell editors, Tab accepting SQL/CLI
+  completions) are bare `KeyBinding`s installed in `AppView::new` (contexts like
+  `GRID_CELL_INPUT_CONTEXT`, `DESIGNER_CELL_INPUT_CONTEXT`, `QUERY_EDITOR_INPUT_CONTEXT`,
+  `CLI_INPUT_CONTEXT`). Command contexts: `PAGE_CONTEXT` (F5 `general.refresh_page`, deeper
+  `grid.refresh` wins), `QUERY_EDITOR_CONTEXT` (Ctrl/Cmd+S), `ROW_FORM_CONTEXT` (`form.save`),
+  `DESIGNER_CONTEXT` (`"TableDesigner"`), `GRID_STATUS_CONTEXT`, `QUERY_LIST_CONTEXT`,
+  `TREE_CONTEXT`, `GRID_CONTEXT`, `OBJECT_LIST_CONTEXT`. Every list page offers 刷新 in toolbar
+  and context menu.
 - **SQL text is lexed once** in `src/app/sql_lex.rs` (highlighting, comments `--`/`//`/`#` on
   MySQL, unclosed `/*` to end, DDL rewrite, MySQL script split with `DELIMITER`). Completion
   sets explicit `CompletionTextEdit::Edit` on every item anchored at
   `SqlCompletionContext::prefix_start..caret` (gpui otherwise replaces after the trigger
-  keystroke).
+  keystroke). Completion handles `FROM`/`JOIN` and comma-separated table lists
+  (`sql::completion_context`).
 - **Config**: always `rustgrid_config::ConfigStore`; bump the matching `*_VERSION` and extend
   `migrate()` on schema changes. Secrets only in encrypted `secrets.json`/`secret.key`. Keymap
   overrides, grid field layouts, colours/remarks, group tree, UI state live in `settings.json`.
@@ -335,21 +352,36 @@ never in UI code) and **small install size is a hard requirement**.
   serial + `scroll_to_item`). Temporal fields reuse the picker.
 - **Query tabs**: query grids are normal `GridState`s in `AppView::grids` with `sql = Some` and
   `show_toolbar = false`; `QueryTab::grid_id` links back; paging is client-side
-  (`page_size = rows.len()`); reload re-runs stored SQL. `Connection::execute_query` returns
-  metadata only: re-attach catalog `primary_key`/`data_type` on first run **and every reload**
-  (`run_query` + `reload_query`) or edits degrade to all-column keys (1292). Editable only when
-  `sqlparser` infers one table (`sql::infer_single_table`). Result grids use compact result
-  toolbar (right end 单元格编辑器; panel starts 160px, split grows via
-  `ensure_query_result_height_for_grid`, grip clamped to keep toolbar/footer/rows visible; write
-  reload keeps selection). Result tabs (信息 + one tag per result set) scroll with ◀/▶ measured
-  post-layout (`QueryTab::result_tabs`). **导出结果**: one result, or multi-select -> one `.xlsx`
-  workbook (one sheet each; other formats one file each). **Group queries** (from selected tree
-  group) run same SQL on every member connection, one result page per connection; missing
-  password/connect/statement errors show in that connection's page (never global dialog); no
-  database selected so each runs in own default context; closed members connect without tree
-  expansion; saved under `queries/_groups/<group-id>/<name>.sql`. Saved queries: Save/Ctrl+S
-  overwrites bound `.sql` silently; prompts only if unsaved or bound file moved/deleted; Queries
-  main tab lists sortable 3-column table scoped by tree selection.
+  (`page_size = rows.len()`); reload re-runs stored SQL. Options → SQL Execution `query_row_limit`
+  (default 0 = no limit) caps each result set (`cap_result_rows`) and `sql::limit_query_sql` adds
+  a server-side `LIMIT`/`TOP`/`FETCH FIRST` only when safe (skips existing limits/TOP, row locks,
+  ClickHouse `SETTINGS`/`FORMAT`, SQL Server `OFFSET`/`INTO`/`UNION`/CTE/`FOR XML`; Generic never
+  rewrites); `row_limit_hit` drives the 信息 tab notice/link, and group queries apply it per target
+  dialect.
+  `Connection::execute_query` returns metadata only: re-attach catalog
+  `primary_key`/`data_type` on first run **and every reload** (`run_query` + `reload_query`) or
+  edits degrade to all-column keys (1292). Editable only when `sqlparser` infers one table
+  (`sql::infer_single_table`). Result grids use compact result toolbar (right end 单元格编辑器;
+  panel starts 160px, split grows via `ensure_query_result_height_for_grid`, grip clamped to keep
+  toolbar/footer/rows visible; write reload keeps selection). Result tabs (信息 + one tag per
+  result set) scroll with ◀/▶ measured post-layout (`QueryTab::result_tabs`). **导出结果**: one
+  result, or multi-select -> one `.xlsx` workbook (one sheet each; other formats one file each).
+  **Group queries** (from selected tree group) run same SQL on every member connection, one
+  result page per connection; missing password/connect/statement errors show in that
+  connection's page (never global dialog); no database selected so each runs in own default
+  context; closed members connect without tree expansion; saved under
+  `queries/_groups/<group-id>/<name>.sql`. Saved queries: Save/Ctrl+S overwrites an internal
+  saved query in place silently; external `.sql` files and new queries open the save dialog
+  (`begin_save_query`), whose 保存到本地 button uses a file picker (`save_query_locally`). 打开
+  selects an internal saved query or opens a local `.sql` (`begin_open_query`/`browse_sql_file`);
+  recent local files (`recent_sql_files`, max 10) live in `settings.json`. The Queries main tab
+  lists a sortable 3-column table scoped by tree selection.
+- **Command-line tab** (`app/cli.rs`, opened from connection/database context menus): each prompt
+  line runs through `Connection::execute_query` and appends an ASCII table to scrollback (renders
+  at most 1000 rows; clips each cell at 80 display columns); history and context completion live
+  in `CliTabState`/`CliCompletionState`; Tab opens/accepts completions, Enter only accepts while
+  the completion menu is open and otherwise runs, clicking the pane refocuses the prompt;
+  scrollback windows rows using fixed `CLI_LINE_HEIGHT`.
 - **Trees/object list/tabs/lists**: object list (Tables/Views) is column-major, wraps right into
   columns by viewport height, scrolls horizontally via `overflow_x_scroll` wrapped in
   `ScrollableMask::vertical_wheel` + own hscrollbar (`render_object_hscrollbar`; gpui-pre paints
@@ -362,15 +394,19 @@ never in UI code) and **small install size is a hard requirement**.
   Functions goes stale). Tree search matches only already-loaded data (no catalog queries):
   groups/paths, connections/`group.connection`, tables by bare/`schema.table`/
   `database.schema.table`, schemas, remarks; prune unmatched branches (only 表/视图 shown while
-  filtering); Down/Up in search focuses results; Esc/✕ restores. Groups persist in `settings.json`
-  (`ConnectionGroup`/`GroupEntry` by profile id; `reconcile_tree` prunes/appends; drag reorder
-  before/after/into with deferred indicator, never into descendant; delete keeps children;
-  F2 rename; new group 新分组 edits in place). Tree row colour/remark stored locally in
+  filtering); Down/Up in search focuses results; Esc/✕ restores. All name searches (tree, object
+  lists, query list, backup/sync pickers) use `app/name_search.rs` (`NameSearch` built once per
+  list rebuild): case-insensitive, ignore word separators `_`/`-`/`.`/`:`/spaces on both sides
+  with word order preserved; punctuation-only queries match literally. Groups persist in
+  `settings.json` (`ConnectionGroup`/`GroupEntry` by profile id; `reconcile_tree` prunes/appends;
+  drag reorder before/after/into with deferred indicator, never into descendant; delete keeps
+  children; F2 rename; new group 新分组 edits in place). Tree row colour/remark stored locally in
   `settings.json` (colour tints subtree + tabs). Tab strip sizes 260px..120px then scrolls with
   arrows/wheel; drag reorder uses gpui `on_drag` preview, `drag_over` edge, auto-scroll, reorder
   once in `on_drop` via deferred listeners (never notify tab bar inside its own listener); close
-  right context menu. File drop uses `app/file_drop.rs` `classify_dropped_file` (SQLite only so
-  far). List pages share `ListSelection` (`src/list_select.rs` + `app/list_ops.rs`: click/
+  right context menu. File drop (`app/file_drop.rs` `classify_dropped_file`) opens a SQLite
+  database as a connection or a `.sql` file in a query tab (without running it). List pages share
+  `ListSelection` (`src/list_select.rs` + `app/list_ops.rs`: click/
   Ctrl-click/Shift-click/rubber-band), detail metrics (`DETAIL_ROW_HEIGHT` 28, header 32,
   `DETAIL_BADGE_SIZE` 18), sortable columns (`DetailSort`/`SortKey`), fitted drag-resizable
   columns (`ui::DetailColumns`), layout toggle per `VIEW_PAGE_*` (defaults 平铺网格; Tables key
@@ -390,7 +426,10 @@ never in UI code) and **small install size is a hard requirement**.
   AES-128-CBC (`libcckeylibcckey`/`libcciv libcciv `) else v1 Blowfish; 导出连接 encrypts
   passwords with XChaCha20-Poly1305 under fixed built-in key (`password_protection: "builtin"`)
   only when 导出密码 is ticked; DataGrip import accepts `.idea/dataSources.xml` or clipboard,
-  returns structured diagnostics, rejects unknown path macros. PostgreSQL extension manager
+  returns structured diagnostics, rejects unknown path macros. Pasted connection URLs
+  (`SourceFormat::ConnectionUrl`, `looks_like_connection_url`) accept JDBC/R2DBC/`scheme://` DSNs
+  for PostgreSQL/MySQL/MariaDB/ClickHouse (multi-host keeps the first host; PostgreSQL `hostaddr`
+  is rejected). PostgreSQL extension manager
   (database menu when `DriverCapability::Extensions`): driver owns SQL via
   `list_extensions`/`apply_extension`/`extension_sql`; `supports_extension_cascade` hides CASCADE
   on PG 9.3–9.5; success reloads extensions + tables/routines/schemas; disconnect closes window.
@@ -412,7 +451,11 @@ never in UI code) and **small install size is a hard requirement**.
   `vendor/sqlx-mysql` never negotiates `CLIENT_DEPRECATE_EOF` (UDAL sends plain OK after
   metadata). Query editor `execute_query` uses text protocol on a pinned pooled connection and
   classifies result sets by leading keyword (`returns_result_set` -> `raw_sql.fetch_all`, else
-  `execute`); keep keyword list in sync. Pure column reorder is invisible to `ColumnDef` diff:
+  `execute`); keep keyword list in sync. **MyCat** (detected by `mycat` in `VERSION()` or
+  `1047 Prepare unsupported!` probe; falls back to text protocol + `needs_database`): `mycat_sql`
+  collapses whitespace and drops the selected schema qualifier for MyCat's DDL parser, `SHOW FULL
+  TABLES` rows are deduplicated, and `mycat_config ...` must use the multi-result path because it
+  returns either a result set or an OK packet. Pure column reorder is invisible to `ColumnDef` diff:
   `schema_sql` compares relative order (`reordered_column_names`) and emits `MODIFY COLUMN ...
   FIRST/AFTER`. Grants read `information_schema.*_PRIVILEGES` incl. `IS_GRANTABLE`; keep unknown
   `PRIVILEGE_TYPE` (e.g. `USAGE` from `GRANT USAGE ON db.* WITH GRANT OPTION`) and show grant
@@ -546,12 +589,14 @@ never in UI code) and **small install size is a hard requirement**.
 
 ## Implemented scope
 
-Connections (groups, colours/remarks, import/export incl. DataGrip, tunnels/TLS, file drop for
-SQLite); databases/schemas; tables/views (editable paginated grid + form, filter/sort/field
-layout/freeze, find/replace, copy/paste, context actions incl. copy table + Script As);
-per-engine table designer; SQL editor (highlight/completion/Beautify/Explain/multi-statement,
-saved/group queries, Run/Dump SQL File, result export); users/privileges; routines/view
-designers; PostgreSQL extensions; sequences; `.rgbak` backup/restore; cross-engine sync; spatial
-WKT + geometry panel. Deliberately disabled stubs: unsupported table toolbar
-`Design/New/Delete Table` buttons and query editor `Query Builder`/`Snippets` — leave disabled
-unless asked. Out of scope: engines beyond those listed above.
+Connections (groups, colours/remarks, import/export incl. DataGrip + pasted JDBC/R2DBC/DSN URLs,
+tunnels/TLS, file drop for SQLite + `.sql`); databases/schemas; tables/views (editable paginated
+grid + form, filter/sort/field layout/freeze, find/replace, copy/paste, context actions incl.
+copy table + Script As); per-engine table designer; SQL editor (highlight/completion with
+FROM/JOIN tables, Beautify/Explain/multi-statement, saved/group queries, open/save local `.sql` +
+recent files, Run/Dump SQL File, result export, query row limit); command-line tab;
+users/privileges; routines/view designers; PostgreSQL extensions; sequences; `.rgbak`
+backup/restore; cross-engine sync; spatial WKT + geometry panel. Word-separator-insensitive
+name search applies to trees, object lists and pickers. Deliberately disabled stubs: unsupported
+table toolbar `Design/New/Delete Table` buttons and query editor `Query Builder`/`Snippets` —
+leave disabled unless asked. Out of scope: engines beyond those listed above.
